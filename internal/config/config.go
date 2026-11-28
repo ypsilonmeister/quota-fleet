@@ -371,6 +371,7 @@ func (s SelectorConfig) EffectiveMode() string {
 type QuotaConfig struct {
 	Pace              PaceConfig     `yaml:"pace"`
 	Cooldown          CooldownConfig `yaml:"cooldown"`
+	Requeue           RequeueConfig  `yaml:"requeue"`
 	UsageFile         string         `yaml:"usage_file"`
 	UsageFormat       string         `yaml:"usage_format"`
 	StaleAfter        string         `yaml:"stale_after"`
@@ -716,6 +717,7 @@ type PoolConfig struct {
 	WeeklyHours    float64        `yaml:"weekly_hours"`
 	ReservePercent float64        `yaml:"reserve_percent"`
 	Cooldown       CooldownConfig `yaml:"cooldown"`
+	Requeue        RequeueConfig  `yaml:"requeue"`
 	Provider       string         `yaml:"provider"`
 	Unmeasured     bool           `yaml:"unmeasured"`
 	ShortWindow    *bool          `yaml:"short_window"`
@@ -815,6 +817,9 @@ func (c *Config) Validate() error {
 
 	var errs []error
 	if err := c.validateCooldown(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.validateRequeue(); err != nil {
 		errs = append(errs, err)
 	}
 
