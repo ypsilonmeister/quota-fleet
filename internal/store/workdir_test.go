@@ -39,7 +39,8 @@ func TestValidateWorkdir(t *testing.T) {
 		{"linux dot-dot segment", WorkdirOSLinux, "/home/worker/agent-work/../x", false, `".." segments`},
 		{"linux trailing dot-dot", WorkdirOSLinux, "/home/worker/..", false, `".." segments`},
 		{"linux double slash", WorkdirOSLinux, "//server/share", false, `leading "//"`},
-		{"linux backslash", WorkdirOSLinux, `/home/worker\x`, false, "backslashes"},
+		{"linux backslash in name (review r1)", WorkdirOSLinux, `/srv/projects/team\archive`, true, ""},
+		{"linux backslash dot-dot", WorkdirOSLinux, `/srv/a\..\etc`, false, `".." segments`},
 		{"linux windows drive", WorkdirOSLinux, `C:\work`, false, `start with "/"`},
 		{"linux env var", WorkdirOSLinux, "$HOME/work", false, `start with "/"`},
 		{"linux newline", WorkdirOSLinux, "/srv/a\nb", false, "control characters"},
@@ -72,6 +73,7 @@ func TestValidateWorkdir(t *testing.T) {
 		// Unknown host: either absolute form, nothing else.
 		{"unknown posix", WorkdirOSUnknown, "/srv/work", true, ""},
 		{"unknown windows", WorkdirOSUnknown, `C:\work`, true, ""},
+		{"unknown posix backslash in name", WorkdirOSUnknown, `/srv/projects/team\archive`, true, ""},
 		{"unknown tilde", WorkdirOSUnknown, "~/work", false, `"~" is not expanded`},
 		{"unknown relative", WorkdirOSUnknown, "work", false, "C:\\work"},
 		{"unknown drive relative", WorkdirOSUnknown, "C:work", false, `start with "/"`},

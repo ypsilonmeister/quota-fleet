@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -253,5 +254,156 @@ func TestCreateChainRejectsInvalidWorkdir(t *testing.T) {
 		if body := wdBody(t, resp); resp.StatusCode != http.StatusCreated {
 			t.Errorf("workspace %v: status = %d, want 201 (%s)", ws, resp.StatusCode, body)
 		}
+	}
+}
+
+// Review r1: a linux directory name may contain a backslash. Such an external absolute
+// path is registered as before (the sandbox policy simply never relaxes it).
+func TestCreateJobAcceptsLinuxBackslashName(t *testing.T) {
+	_, _, ts := newTestServer(t, Options{InstanceID: "test-workdir", Config: workdirTestConfig()})
+	wd := `/srv/projects/team\archive`
+	resp := doJSON(t, http.MethodPost, ts.URL+"/jobs", "", CreateJobRequest{
+		RequestID: "req-bs", Title: "backslash", Agent: "claude", Host: "ubuntu-vm", Workdir: wd,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("status = %d, want 201 (%s)", resp.StatusCode, wdBody(t, resp))
+	}
+	if got := decodeResp[CreateJobResponse](t, resp); got.Job.Workdir != wd {
+		t.Fatalf("workdir = %q, want %q", got.Job.Workdir, wd)
+	}
+}
+
+// Review r1: a job registered before Issue #34 with a ~ workdir must still be returned by
+// a resend with the same request_id and body (docs/02 idempotency), in every gate mode.
+// A new request_id with the same workdir is still rejected.
+func TestCreateJobResendOfLegacyTildeJob(t *testing.T) {
+	for _, mode := range []string{config.GateModeOff, config.GateModeDryRun, config.GateModeEnforce} {
+		t.Run(mode, func(t *testing.T) {
+			_, st, ts := newTestServer(t, Options{InstanceID: "test-workdir", Config: workdirTestConfig(), GateMode: mode})
+			ctx := context.Background()
+			// Simulates a row written by main before the rule existed (Store does not validate).
+			legacy, created, err := st.CreateJob(ctx, store.CreateJobParams{
+				RequestID: "req-legacy", Title: "legacy", Agent: "claude", Host: "ubuntu-vm", Workdir: "~/agent-work/example",
+			})
+			if err != nil || !created {
+				t.Fatalf("seed legacy job: created=%v err=%v", created, err)
+			}
+			req := CreateJobRequest{RequestID: "req-legacy", Title: "legacy", Agent: "claude", Host: "ubuntu-vm", Workdir: "~/agent-work/example"}
+			resp := doJSON(t, http.MethodPost, ts.URL+"/jobs", "", req)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("resend status = %d, want 200 (%s)", resp.StatusCode, wdBody(t, resp))
+			}
+			got := decodeResp[CreateJobResponse](t, resp)
+			if got.Created || got.Job.ID != legacy.ID {
+				t.Fatalf("resend = %+v, want existing job %d", got, legacy.ID)
+			}
+			// A request_id differing only in surrounding spaces is a different key for
+			// store.CreateJob, so it is a new registration and is validated.
+			req.RequestID = " req-legacy "
+			if resp := doJSON(t, http.MethodPost, ts.URL+"/jobs", "", req); resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("padded request_id status = %d, want 400 (%s)", resp.StatusCode, wdBody(t, resp))
+			}
+			req.RequestID = "req-legacy-new"
+			if resp := doJSON(t, http.MethodPost, ts.URL+"/jobs", "", req); resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("new request_id status = %d, want 400 (%s)", resp.StatusCode, wdBody(t, resp))
+			}
+			if n := countJobs(t, st); n != 1 {
+				t.Fatalf("jobs = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// Review r1: in enforce mode a hold created before Issue #34 with a ~ workdir is returned
+// (202, created=false) on resend, without a second hold.
+func TestCreateJobResendOfLegacyTildeHold(t *testing.T) {
+	_, st, ts := newTestServer(t, Options{InstanceID: "test-workdir", Config: workdirTestConfig(), GateMode: config.GateModeEnforce})
+	ctx := context.Background()
+	held, created, err := st.HoldJob(ctx, store.HoldJobParams{
+		RequestID: "req-legacy-held",
+		Payload:   store.CreateJobParams{Title: "legacy held", Agent: "claude", Host: "ubuntu-vm", Workdir: "~/agent-work/example"},
+		Pool:      "claude",
+		Reason:    "seeded",
+	})
+	if err != nil || !created {
+		t.Fatalf("seed legacy hold: created=%v err=%v", created, err)
+	}
+	resp := doJSON(t, http.MethodPost, ts.URL+"/jobs", "", CreateJobRequest{
+		RequestID: "req-legacy-held", Title: "legacy held", Agent: "claude", Host: "ubuntu-vm", Workdir: "~/agent-work/example",
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("resend status = %d, want 202 (%s)", resp.StatusCode, wdBody(t, resp))
+	}
+	got := decodeResp[HoldJobResponse](t, resp)
+	if got.Created || got.HeldID != held.ID {
+		t.Fatalf("resend = %+v, want existing hold %s", got, held.ID)
+	}
+	all, err := st.ListHeldJobs(ctx, "", 100)
+	if err != nil || len(all) != 1 || countJobs(t, st) != 0 {
+		t.Fatalf("after resend: held=%d err=%v jobs=%d, want 1 hold and no job", len(all), err, countJobs(t, st))
+	}
+}
+
+// Review r1: a chain run registered before Issue #34 with a ~ workspace.workdir is
+// returned (200) for the same definition and owner, and a different definition under the
+// same request_id is still 409, not 400.
+func TestCreateChainResendOfLegacyTildeRun(t *testing.T) {
+	_, st, ts := newTestServer(t, Options{
+		InstanceID: "test-workdir",
+		Config:     workdirTestConfig(),
+		Chains:     ChainOptions{MaxRoundsCap: 10},
+	})
+	ctx := context.Background()
+	body := chainBody("c-legacy", nil)
+	body["workspace"] = map[string]any{"host": "ubuntu-vm", "workdir": "~/agent-work/chain"}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := chain.ParseDefinition(raw, 10)
+	if err != nil {
+		t.Fatalf("ParseDefinition: %v", err)
+	}
+	defJSON, defHash, err := def.CanonicalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, err := chain.NewRunID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulates a run written by main before the rule existed.
+	run, created, err := st.CreateChainRun(ctx, store.CreateChainRunParams{
+		RequestID: def.RequestID, Title: def.Title, Scope: def.Scope,
+		DefinitionJSON: defJSON, DefinitionHash: defHash, DefinitionVersion: chain.DefinitionVersion,
+		MaxRounds: def.MaxRounds, MaxSteps: chain.MaxSteps(def.MaxRounds), RunID: runID,
+		FirstStep: store.ChainStepImplement,
+		First: store.ChainStepWrite{Params: store.CreateJobParams{
+			Title: "t", Agent: "codex", Host: "ubuntu-vm", Workdir: "~/agent-work/chain", Instructions: "implement",
+		}},
+	})
+	if err != nil || !created {
+		t.Fatalf("seed legacy run: created=%v err=%v", created, err)
+	}
+
+	resp := doJSON(t, http.MethodPost, ts.URL+"/chains", "", body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("resend status = %d, want 200 (%s)", resp.StatusCode, wdBody(t, resp))
+	}
+	detail := decodeResp[ChainDetailResponse](t, resp)
+	if detail.Run.ID != run.ID || detail.Created == nil || *detail.Created {
+		t.Fatalf("resend returned run %q created=%v, want existing %s", detail.Run.ID, detail.Created, run.ID)
+	}
+
+	body["title"] = "changed"
+	resp = doJSON(t, http.MethodPost, ts.URL+"/chains", "", body)
+	if b := wdBody(t, resp); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("changed definition status = %d, want 409 (%s)", resp.StatusCode, b)
+	}
+
+	body["request_id"] = "c-legacy-new"
+	resp = doJSON(t, http.MethodPost, ts.URL+"/chains", "", body)
+	if b := wdBody(t, resp); resp.StatusCode != http.StatusBadRequest || !strings.Contains(b, "workspace.workdir") {
+		t.Fatalf("new chain with ~ workdir status = %d, want 400 (%s)", resp.StatusCode, b)
 	}
 }

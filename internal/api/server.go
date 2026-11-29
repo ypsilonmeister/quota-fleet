@@ -514,8 +514,10 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Issue #34: checked before the Selector and the Gate, so an invalid workdir never
-	// creates a hold, a gate decision or a job.
-	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, req.Host), req.Workdir); err != nil {
+	// creates a hold, a gate decision or a job. The rule applies to new registrations only:
+	// a resend whose request_id already names a job or a hold keeps the idempotent result
+	// of docs/02 (review r1), even when it was registered before the rule existed.
+	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, req.Host), req.Workdir); err != nil && !s.requestIDRegistered(r.Context(), req.RequestID) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -565,6 +567,27 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		Job:     toJobDTO(job),
 		Created: created,
 	})
+}
+
+// requestIDRegistered reports whether request_id already names a job or a held entry.
+// The stored request_id must match byte for byte (store.CreateJob looks it up untrimmed),
+// so the request is guaranteed to resolve to that entry and can never insert a new job.
+// A lookup error counts as "not registered", so the caller falls back to validating.
+func (s *Server) requestIDRegistered(ctx context.Context, requestID string) bool {
+	if strings.TrimSpace(requestID) == "" {
+		return false
+	}
+	if j, err := s.store.GetJobByRequestID(ctx, requestID); err == nil && j.RequestID == requestID {
+		return true
+	}
+	// Only enforce mode answers from held_jobs; in off / dry_run a held row would not stop
+	// store.CreateJob from inserting a new job, so it does not count there.
+	if s.gateMode == config.GateModeEnforce {
+		if h, err := s.store.GetHeldJobByRequestID(ctx, requestID); err == nil && h.RequestID == requestID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, req CreateJobRequest, params store.CreateJobParams, usage *admission.Usage) {

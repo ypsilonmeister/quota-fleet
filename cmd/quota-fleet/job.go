@@ -187,21 +187,24 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Issue #34: --direct bypasses the API, so the workdir is checked here with the same
-	// rule as POST /jobs. Without a readable fleet.yaml the host's OS is unknown and either
-	// absolute form is accepted.
-	localCfg, _ := config.Load(cfgPath)
-	if err := store.ValidateWorkdir(store.WorkdirOSForHost(localCfg, host), workdir); err != nil {
-		fmt.Fprintf(stderr, "job create failed: %v\n", err)
-		return 1
-	}
-
 	st, _, err := openLocalStore(ctx, cfgPath, dbPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "job create failed: %v\n", err)
 		return 1
 	}
 	defer st.Close()
+
+	// Issue #34: --direct bypasses the API, so the workdir is checked here with the same
+	// rule as POST /jobs. Without a readable fleet.yaml the host's OS is unknown and either
+	// absolute form is accepted. Like POST /jobs, a request_id that already names a job
+	// keeps returning that job (review r1).
+	localCfg, _ := config.Load(cfgPath)
+	if err := store.ValidateWorkdir(store.WorkdirOSForHost(localCfg, host), workdir); err != nil {
+		if j, gerr := st.GetJobByRequestID(ctx, requestID); gerr != nil || j.RequestID != requestID {
+			fmt.Fprintf(stderr, "job create failed: %v\n", err)
+			return 1
+		}
+	}
 
 	fmt.Fprintln(stderr, "WARNING: --direct writes to the local SQLite store and bypasses the Quota Gate and Selector")
 	job, created, err := st.CreateJob(ctx, params)

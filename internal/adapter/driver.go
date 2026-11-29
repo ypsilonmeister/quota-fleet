@@ -895,6 +895,12 @@ func SandboxDecision(host config.HostConfig, job *store.Job, resolvedWorkdir str
 	if root == "" {
 		return false, "the host has no workdir_root and the job has no worktree_spec.repo_path"
 	}
+	// Review r1 (Issue #34): on a POSIX host a backslash is an ordinary name character, but
+	// the lexical comparison below treats it as a separator, so a sibling directory named
+	// "<root>\x" would look like it is under <root>. Such a workdir is never relaxed.
+	if !strings.EqualFold(strings.TrimSpace(host.OS), "windows") && (strings.Contains(resolvedWorkdir, `\`) || strings.Contains(root, `\`)) {
+		return false, "on a linux host a backslash is part of a name, not a separator, so a workdir or workdir_root containing one cannot be confirmed to be under workdir_root"
+	}
 	if isSubpath(resolvedWorkdir, root) {
 		return true, ""
 	}

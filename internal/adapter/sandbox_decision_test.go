@@ -9,8 +9,9 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
-// Issue #34: the policy itself is unchanged; SandboxDecision only adds the reason, and
-// ShouldAttachSandboxFlag must agree with it in every case.
+// Issue #34: SandboxDecision adds the reason, and ShouldAttachSandboxFlag must agree with
+// it in every case. The only policy change (review r1) is that a linux workdir containing
+// a backslash is never relaxed, because a backslash is a name character there, not a separator.
 func TestSandboxDecisionReasons(t *testing.T) {
 	absRoot := config.HostConfig{OS: "linux", WorkdirRoot: "/home/worker/agent-work", DenyPaths: []string{"/home/worker/secret"}}
 	tildeRoot := config.HostConfig{OS: "linux", WorkdirRoot: "~/agent-work"}
@@ -38,6 +39,9 @@ func TestSandboxDecisionReasons(t *testing.T) {
 		{"dot-dot escape", absRoot, &store.Job{}, "/home/worker/agent-work/../x", false, "not under the host's workdir_root"},
 		{"root itself", absRoot, &store.Job{}, "/home/worker/agent-work/", false, "workdir_root itself"},
 		{"windows other drive", winRoot, &store.Job{}, `D:\Users\worker\agent-work\t1`, false, "not under the host's workdir_root"},
+		{"linux backslash sibling of root (review r1)", absRoot, &store.Job{}, `/home/worker/agent-work\t1`, false, "backslash is part of a name"},
+		{"linux backslash outside root (review r1)", absRoot, &store.Job{}, `/srv/projects/team\archive`, false, "backslash is part of a name"},
+		{"linux backslash with worktree keeps worktree rule", absRoot, &store.Job{WorktreeSpec: wt}, `/srv/projects/team\archive`, true, ""},
 		{"no root", noRoot, &store.Job{}, "/srv/x", false, "has no workdir_root"},
 		{"denied workdir", absRoot, &store.Job{WorktreeSpec: wt}, "/home/worker/secret/x", false, "deny_paths"},
 		{"denied repo", absRoot, &store.Job{WorktreeSpec: &store.WorktreeSpec{RepoPath: "/home/worker/secret/r"}}, "/home/worker/agent-work/t", false, "repo_path is inside"},
@@ -83,6 +87,7 @@ func TestSSHAdapterLaunchSandboxNote(t *testing.T) {
 		{"issue 34 tilde workdir on absolute root", &store.Job{ID: 41, Agent: "claude", Host: "penguin", Workdir: "~/agent-work/t41", Instructions: "x"}, false, "different forms"},
 		{"outside root", &store.Job{ID: 42, Agent: "codex", Host: "penguin", Workdir: "/srv/t42", Instructions: "x"}, false, "not under the host's workdir_root"},
 		{"agent without sandbox_flag: no note", &store.Job{ID: 43, Agent: "agy", Host: "penguin", Workdir: "/srv/t43", Instructions: "x"}, false, ""},
+		{"review r1: linux backslash name is launched quoted, without flag", &store.Job{ID: 45, Agent: "claude", Host: "penguin", Workdir: `/home/worker/agent-work\t45`, Instructions: "x"}, false, "backslash is part of a name"},
 		{"default workdir under root", &store.Job{ID: 44, Agent: "claude", Host: "penguin", Instructions: "x"}, true, ""},
 	}
 	for _, tc := range cases {

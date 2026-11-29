@@ -169,12 +169,6 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// Issue #34: every step runs in workspace.workdir, so it is checked once here, before
-	// any run, hold or job is created.
-	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
-		return
-	}
 	defJSON, defHash, err := def.CanonicalJSON()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -194,6 +188,14 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Issue #34: every step runs in workspace.workdir, so it is checked once here, before
+	// any run, hold or job is created. It comes after the request_id lookup so a resend of
+	// an existing run keeps its 200 / 409 result (docs/22, review r1).
+	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
 		return
 	}
 

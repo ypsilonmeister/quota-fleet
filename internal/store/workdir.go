@@ -43,15 +43,20 @@ func WorkdirOSForHost(cfg *config.Config, host string) WorkdirOS {
 // the server cannot know the worker's home directory:
 //
 //   - Linux: starts with a single "/". "~", "~/...", "~user", relative paths, Windows
-//     drive paths, "//..." and backslashes (the policy treats "\" as a separator) are
-//     rejected.
+//     drive paths and "//..." are rejected. A backslash is an ordinary name character on
+//     Linux and is accepted; the sandbox policy never relaxes such a workdir
+//     (adapter.SandboxDecision).
 //   - Windows: a drive letter, ":" and "\" or "/" (C:\work). Drive-relative (C:work),
 //     root-relative (\work), "~", relative, UNC (\\server\share) and device (\\?\, \\.\)
 //     paths are rejected, as are ":" after the drive and the characters <>"|?*.
 //   - Unknown host: accepted if valid for Linux or for Windows.
 //
-// Under every convention ".." segments and control characters are rejected. Errors wrap
-// ErrInvalidInput.
+// Under every convention ".." segments (split on "/" and "\") and control characters are
+// rejected. Errors wrap ErrInvalidInput.
+//
+// Only new registrations are checked: callers skip this when the request_id already
+// names a job, hold or chain run, so a resend of an older request keeps its documented
+// idempotent result (docs/02, docs/22).
 func ValidateWorkdir(osKind WorkdirOS, workdir string) error {
 	wd := strings.TrimSpace(workdir)
 	if wd == "" {
@@ -109,9 +114,6 @@ func checkPOSIXWorkdir(wd string) error {
 	}
 	if strings.HasPrefix(wd, "//") {
 		return fmt.Errorf("a leading \"//\" is ambiguous; use a single \"/\"")
-	}
-	if strings.Contains(wd, `\`) {
-		return fmt.Errorf("backslashes are not allowed in a linux workdir")
 	}
 	return nil
 }

@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
 // Issue #34: --direct bypasses POST /jobs, so it applies the same workdir rule locally,
@@ -78,6 +82,37 @@ pools:
 				t.Fatalf("store was opened before the workdir check: %q", errBuf.String())
 			}
 		})
+	}
+
+	// Review r1: a job written before Issue #34 with a ~ workdir is returned again for the
+	// same request_id (idempotent resend); a new request_id with that workdir is rejected.
+	st, _, err := openLocalStore(context.Background(), cfgPath, "")
+	if err != nil {
+		t.Fatalf("openLocalStore: %v", err)
+	}
+	legacy, _, err := st.CreateJob(context.Background(), store.CreateJobParams{
+		RequestID: "cli-legacy", Title: "legacy", Host: "lin", Workdir: "~/agent-work/example",
+	})
+	st.Close()
+	if err != nil {
+		t.Fatalf("seed legacy job: %v", err)
+	}
+	for _, c := range []struct {
+		reqID string
+		ok    bool
+	}{{"cli-legacy", true}, {"cli-legacy-new", false}} {
+		var out, errBuf bytes.Buffer
+		code := run([]string{
+			"job", "create", "--direct", "--config", cfgPath,
+			"--title", "legacy", "--host", "lin", "--workdir", "~/agent-work/example",
+			"--request-id", c.reqID,
+		}, &out, &errBuf)
+		if (code == 0) != c.ok {
+			t.Fatalf("request_id %q: exit=%d, want ok=%v (stderr=%q)", c.reqID, code, c.ok, errBuf.String())
+		}
+		if c.ok && !strings.Contains(out.String(), "existing job #"+strconv.FormatInt(legacy.ID, 10)) {
+			t.Fatalf("resend output %q does not name existing job %d", out.String(), legacy.ID)
+		}
 	}
 
 	// Without a readable fleet.yaml (only --db) the OS is unknown: ~ is still rejected and
