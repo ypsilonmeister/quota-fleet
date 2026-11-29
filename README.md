@@ -286,6 +286,7 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
      maintenance). Probes that rely on private APIs
      (such as Claude / Codex) are out of scope for this public repository;
      operators supply their own external measurement script writing Schema v1.
+   - For one example of a collection script (a reference sample, not a supported component; it writes the Legacy format, not Schema v1), see [`examples/usage-collector/`](examples/usage-collector/README.md).
    - Before enabling `gate_mode: enforce`, measure end-to-end collect + sync
      latency over 24–48 hours to tune `quota.stale_after`, verify
      `quota-fleet usage validate --config fleet.yaml` exits `0`, and check
