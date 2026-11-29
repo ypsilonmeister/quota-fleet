@@ -314,9 +314,7 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
       ```
       (On Debian or Ubuntu, `venv` may require the `python3-venv` package.)
       The probes expect the CLIs at `~/.local/bin/claude`, `~/.local/bin/codex`,
-      and `~/.local/bin/agy`. For other locations, set `CLAUDE_BIN`, `CODEX_BIN`,
-      or `AGY_BIN` (for example by starting `command` with
-      `"env", "CLAUDE_BIN=/path/to/claude"`).
+      and `~/.local/bin/agy`. For other locations, see step 2.
    2. Copy the example config:
       ```bash
       cp examples/usage-collector/config.example.json examples/usage-collector/config.json
@@ -327,6 +325,18 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
       logged in on the collector host itself, drop SSH:
       `"command": ["/path/to/venv/bin/python", "-"]`. Remove the entries for CLIs
       you do not use.
+
+      If a CLI is installed elsewhere, set `CLAUDE_BIN`, `CODEX_BIN`, or
+      `AGY_BIN` in that service's `command`. Insert `env` and the assignment
+      immediately before the Python path. With SSH, this puts them after the
+      destination, so the variable is set on the host that runs the probe:
+      ```json
+      "command": ["ssh", "my-server", "env", "CLAUDE_BIN=/path/to/claude", "/path/to/venv/bin/python", "-"]
+      ```
+      Without SSH:
+      ```json
+      "command": ["env", "CLAUDE_BIN=/path/to/claude", "/path/to/venv/bin/python", "-"]
+      ```
    3. Run the collector once:
       ```bash
       python3 examples/usage-collector/collect.py
