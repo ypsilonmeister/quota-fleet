@@ -1,0 +1,50 @@
+{
+  "output": "./usage.json",
+  "publish": {
+    "command": null,
+    "gist_id": null
+  },
+  "services": [
+    {
+      "command": [
+        "ssh",
+        "my-server",
+        "/path/to/venv/bin/python",
+        "-"
+      ],
+      "key": "claude",
+      "label": "CLAUDE",
+      "stdin_file": "./probes/probe_claude.py",
+      "timeout": 300,
+      "type": "oauth_usage"
+    },
+    {
+      "command": [
+        "ssh",
+        "my-server",
+        "/path/to/venv/bin/python",
+        "-"
+      ],
+      "key": "codex",
+      "label": "CODEX",
+      "stdin_file": "./probes/probe_codex.py",
+      "timeout": 300,
+      "type": "codex_usage"
+    },
+    {
+      "alt_prefix": "3p",
+      "command": [
+        "ssh",
+        "my-server",
+        "/path/to/venv/bin/python",
+        "-"
+      ],
+      "key": "antigravity",
+      "label": "ANTIGRAVITY",
+      "stdin_file": "./probes/probe_antigravity.py",
+      "timeout": 300,
+      "type": "panel_buckets"
+    }
+  ],
+  "timezone": "+09:00"
+}

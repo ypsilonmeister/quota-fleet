@@ -6,6 +6,8 @@ This document defines the normalized JSON contract (**Schema v1**, `schema_versi
 
 ## 1. Sample Schema v1 JSON
 
+For one example of a collection script (a reference sample, not a supported component; it writes the Legacy format, not the Schema v1 shown below), see [`examples/usage-collector/`](../examples/usage-collector/README.md).
+
 ```json
 {
   "schema_version": 1,

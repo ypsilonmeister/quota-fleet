@@ -280,17 +280,92 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
    **Connecting real collection & public scope**:
    - Deploy snapshots from your collector host using exclusive locking and
      generation protection (`flock` + `quota-fleet usage validate --format v1 --check-deploy --reject-older-than "$DEST"` + atomic `mv`; see [`examples/usage-generator/atomic_deploy.sh`](examples/usage-generator/atomic_deploy.sh) and [docs/23-usage-snapshot.md](docs/23-usage-snapshot.md)).
-   - Reference collectors are not included yet. The Phase 2 plan for this public
+   - Supported reference collectors are not included yet. The Phase 2 plan for this public
      repository, deferred until needed, covers a generic runner and an official
      CLI-based Antigravity (`agy`) probe (which carries PTY/TUI parsing
      maintenance). Probes that rely on private APIs
      (such as Claude / Codex) are out of scope for this public repository;
      operators supply their own external measurement script writing Schema v1.
+   - For one example of a collection script (a reference sample, not a supported component; it writes the Legacy format, not Schema v1), see the [working sample](#working-sample-examplesusage-collector) below.
    - Before enabling `gate_mode: enforce`, measure end-to-end collect + sync
      latency over 24–48 hours to tune `quota.stale_after`, verify
      `quota-fleet usage validate --config fleet.yaml` exits `0`, and check
      failure diagnostics via `usage validate`, `gate check`, `gate held`, and
      `serve` logs (details in [docs/23-usage-snapshot.md](docs/23-usage-snapshot.md)).
+
+   #### Working sample: `examples/usage-collector/`
+
+   [`examples/usage-collector/`](examples/usage-collector/README.md) is a working
+   snapshot producer: probes read the usage panels of the Claude Code, Codex, and
+   Antigravity CLIs, and `collect.py` merges the results into one file. It is a
+   reference implementation, not a supported component. The contract is the
+   snapshot file format that `quota-fleet` reads
+   ([docs/23](docs/23-usage-snapshot.md)), not this script.
+
+   > The sample writes the **Legacy format**, not Schema v1. Set
+   > `usage_format: "legacy"` for it; `"v1"` rejects its output. The Schema v1
+   > smoke test and `atomic_deploy.sh` above do not apply to this file.
+
+   1. On the host where the CLIs are logged in, install `pyte` into a Python
+      virtual environment (the probes need a Unix-like host):
+      ```bash
+      python3 -m venv ~/usage-venv
+      ~/usage-venv/bin/pip install pyte
+      ```
+      (On Debian or Ubuntu, `venv` may require the `python3-venv` package.)
+      The probes expect the CLIs at `~/.local/bin/claude`, `~/.local/bin/codex`,
+      and `~/.local/bin/agy`. For other locations, set `CLAUDE_BIN`, `CODEX_BIN`,
+      or `AGY_BIN` (for example by starting `command` with
+      `"env", "CLAUDE_BIN=/path/to/claude"`).
+   2. Copy the example config:
+      ```bash
+      cp examples/usage-collector/config.example.json examples/usage-collector/config.json
+      ```
+      In each `services` entry of `config.json`, edit `command`: replace
+      `my-server` with your SSH destination and `/path/to/venv/bin/python` with
+      the absolute path of the virtual environment's Python. If the CLIs are
+      logged in on the collector host itself, drop SSH:
+      `"command": ["/path/to/venv/bin/python", "-"]`. Remove the entries for CLIs
+      you do not use.
+   3. Run the collector once:
+      ```bash
+      python3 examples/usage-collector/collect.py
+      ```
+      It writes `examples/usage-collector/usage.json` (the `output` key). A failed
+      probe does not make the command fail: look for `[warn]` lines on stderr.
+   4. Run it periodically, more often than `quota.stale_after` (default `45m`).
+      For example, with cron (if `command` uses SSH, it must work there without an
+      interactive prompt or your shell's SSH agent):
+      ```cron
+      */15 * * * * python3 /path/to/quota-fleet/examples/usage-collector/collect.py >/dev/null 2>>/path/to/collect.log
+      ```
+   5. Point `fleet.yaml` at the output and restart `quota-fleet serve`. Edit the
+      existing `quota:` and `pools:` blocks if you already have them. A
+      Claude-and-Codex example:
+      ```yaml
+      quota:
+        usage_file: "/path/to/quota-fleet/examples/usage-collector/usage.json"
+        usage_format: "legacy"
+        gate_mode: "dry-run"
+      pools:
+        claude:
+          applies_to: [{ agent: claude }]
+        codex:
+          applies_to: [{ agent: codex }]
+      ```
+      In the Legacy format the pool names are fixed: `claude`, `codex`,
+      `agy-gemini`, and `agy-3p` (the last two come from the `antigravity`
+      service). A measured pool must not have `unmeasured: true`. If `serve` runs
+      on another host, deliver the file there (for example with
+      `publish.command`, which receives the JSON on stdin) and point `usage_file`
+      at that copy. Check the result:
+      ```bash
+      ./quota-fleet usage validate --config fleet.yaml
+      ./quota-fleet gate check --config fleet.yaml --pool claude
+      ```
+      Make sure `usage validate` exits `0` before switching to `enforce`: in the
+      Legacy format, `enforce` does not hold a pool that is missing from the file
+      (for example, because its probe has never succeeded).
 
 ## Supported OS boundaries (v1)
 
