@@ -515,11 +515,25 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 	// Issue #34: checked before the Selector and the Gate, so an invalid workdir never
 	// creates a hold, a gate decision or a job. The rule applies to new registrations only:
-	// a resend whose request_id already names a job or a hold keeps the idempotent result
-	// of docs/02 (review r1), even when it was registered before the rule existed.
-	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, req.Host), req.Workdir); err != nil && !s.requestIDRegistered(r.Context(), req.RequestID) {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	// a resend that main answers from an existing row keeps the idempotent result of docs/02
+	// (review r1/r2), even when that row was registered before the rule existed.
+	var deferredWorkdirErr error
+	if werr := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, req.Host), req.Workdir); werr != nil {
+		match, err := s.existingRequestMatch(r.Context(), req.RequestID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		switch match {
+		case requestMatchAnswered:
+			// The existing row is returned below; nothing new can be written.
+		case requestMatchUntrimmedJob:
+			// enforce only: decided after the Gate (handleCreateJobEnforce).
+			deferredWorkdirErr = werr
+		default:
+			writeError(w, http.StatusBadRequest, werr.Error())
+			return
+		}
 	}
 	if err := s.adm.ValidateExplicitPools(req.Pool, req.AltPools); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -545,7 +559,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.gateMode == config.GateModeEnforce {
-		s.handleCreateJobEnforce(w, r, req, params, usage)
+		s.handleCreateJobEnforce(w, r, req, params, usage, deferredWorkdirErr)
 		return
 	}
 
@@ -569,28 +583,68 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// requestIDRegistered reports whether request_id already names a job or a held entry.
-// The stored request_id must match byte for byte (store.CreateJob looks it up untrimmed),
-// so the request is guaranteed to resolve to that entry and can never insert a new job.
-// A lookup error counts as "not registered", so the caller falls back to validating.
-func (s *Server) requestIDRegistered(ctx context.Context, requestID string) bool {
-	if strings.TrimSpace(requestID) == "" {
-		return false
+// requestMatch is how a request_id relates to rows that already exist, judged with the
+// same key the create path of the current gate mode uses to find them.
+type requestMatch int
+
+const (
+	// requestMatchNone: the request would register something new.
+	requestMatchNone requestMatch = iota
+	// requestMatchAnswered: the create path returns an existing job or held entry (or the
+	// existing 409) for this request_id before anything can be written.
+	requestMatchAnswered
+	// requestMatchUntrimmedJob (enforce only): no job or hold under the trimmed id, but a
+	// job stored under the id as sent. The enforce pass path returns that job through
+	// store.CreateJob, while a hold would be a new entry under the trimmed id.
+	requestMatchUntrimmedJob
+)
+
+// existingRequestMatch reports whether request_id already names an entry the create path
+// would return, using that path's own lookup key (review r2):
+//   - off / dry_run: store.CreateJob looks the request_id up as sent (untrimmed);
+//   - enforce: the job and held_jobs lookups before the Gate use the trimmed request_id.
+//
+// A blank request_id never matches. A lookup error other than not-found is returned, so
+// the caller does not treat it as a match.
+func (s *Server) existingRequestMatch(ctx context.Context, requestID string) (requestMatch, error) {
+	trimmed := strings.TrimSpace(requestID)
+	if trimmed == "" {
+		return requestMatchNone, nil
 	}
-	if j, err := s.store.GetJobByRequestID(ctx, requestID); err == nil && j.RequestID == requestID {
-		return true
+	if s.gateMode != config.GateModeEnforce {
+		return matchIf(requestMatchAnswered, lookupErr(s.store.GetJobByExactRequestID(ctx, requestID)))
 	}
-	// Only enforce mode answers from held_jobs; in off / dry_run a held row would not stop
-	// store.CreateJob from inserting a new job, so it does not count there.
-	if s.gateMode == config.GateModeEnforce {
-		if h, err := s.store.GetHeldJobByRequestID(ctx, requestID); err == nil && h.RequestID == requestID {
-			return true
-		}
+	if m, err := matchIf(requestMatchAnswered, lookupErr(s.store.GetJobByRequestID(ctx, trimmed))); err != nil || m != requestMatchNone {
+		return m, err
 	}
-	return false
+	// Any held row under the trimmed id is answered (202, 200 or 409) without a new write.
+	if m, err := matchIf(requestMatchAnswered, lookupErr(s.store.GetHeldJobByRequestID(ctx, trimmed))); err != nil || m != requestMatchNone {
+		return m, err
+	}
+	if requestID != trimmed {
+		return matchIf(requestMatchUntrimmedJob, lookupErr(s.store.GetJobByExactRequestID(ctx, requestID)))
+	}
+	return requestMatchNone, nil
 }
 
-func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, req CreateJobRequest, params store.CreateJobParams, usage *admission.Usage) {
+// lookupErr drops the row of a store lookup and keeps its error.
+func lookupErr[T any](_ T, err error) error { return err }
+
+// matchIf maps a lookup error to m (found), requestMatchNone (not found) or the error.
+func matchIf(m requestMatch, err error) (requestMatch, error) {
+	switch {
+	case err == nil:
+		return m, nil
+	case errors.Is(err, store.ErrNotFound):
+		return requestMatchNone, nil
+	default:
+		return requestMatchNone, err
+	}
+}
+
+// deferredWorkdirErr is non-nil only for requestMatchUntrimmedJob: a hold is then 400, and
+// the pass path returns the existing job store.CreateJob would return, writing nothing.
+func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, req CreateJobRequest, params store.CreateJobParams, usage *admission.Usage, deferredWorkdirErr error) {
 	ctx := r.Context()
 
 	reqID := strings.TrimSpace(req.RequestID)
@@ -664,6 +718,12 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 		s.logger.Printf("WARNING: quota gate enforce evaluation for request_id=%s failed to load snapshot: %v", reqID, dec.SnapshotErr)
 	}
 
+	if dec.Kind == admission.KindHold && deferredWorkdirErr != nil {
+		// Issue #34: the hold would be a new entry under the trimmed request_id.
+		writeError(w, http.StatusBadRequest, deferredWorkdirErr.Error())
+		return
+	}
+
 	if dec.Kind == admission.KindHold {
 		held, heldCreated, err := s.store.HoldJob(ctx, store.HoldJobParams{
 			RequestID:       reqID,
@@ -717,6 +777,21 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 
 	// Not held (healthy pool selected, unmeasured bypass, or provisional unknown only).
 	// When a healthy/bypassed pool is selected, Gate already assigned it to the job.
+	if deferredWorkdirErr != nil {
+		// Issue #34: only the existing job under the untrimmed request_id may be returned.
+		job, err := s.store.GetJobByExactRequestID(ctx, req.RequestID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusBadRequest, deferredWorkdirErr.Error())
+			} else {
+				writeError(w, http.StatusInternalServerError, err.Error())
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, CreateJobResponse{Job: toJobDTO(job), Created: false})
+		return
+	}
+
 	job, created, err := s.store.CreateJob(ctx, dec.Params)
 	if err != nil {
 		s.writeCreateJobError(w, err)

@@ -1134,6 +1134,16 @@ func (s *Store) GetJobByRequestID(ctx context.Context, requestID string) (*Job, 
 	return queryJobByRequestID(ctx, s.readDB, requestID)
 }
 
+// GetJobByExactRequestID is GetJobByRequestID without trimming: it finds the row that
+// CreateJob would return for the same request_id, which CreateJob looks up as sent.
+// A blank request_id is ErrInvalidInput, as in CreateJob.
+func (s *Store) GetJobByExactRequestID(ctx context.Context, requestID string) (*Job, error) {
+	if strings.TrimSpace(requestID) == "" {
+		return nil, fmt.Errorf("%w: request_id must not be empty", ErrInvalidInput)
+	}
+	return queryJobByRequestID(ctx, s.readDB, requestID)
+}
+
 // ListJobs returns a cursor-paginated list of jobs matching filter.Status and optional filters.
 // Status is mandatory; omitting or passing an invalid status returns ErrInvalidInput.
 func (s *Store) ListJobs(ctx context.Context, filter ListJobsFilter) (*ListJobsPage, error) {

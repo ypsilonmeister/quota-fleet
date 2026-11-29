@@ -93,14 +93,30 @@ pools:
 	legacy, _, err := st.CreateJob(context.Background(), store.CreateJobParams{
 		RequestID: "cli-legacy", Title: "legacy", Host: "lin", Workdir: "~/agent-work/example",
 	})
-	st.Close()
 	if err != nil {
+		st.Close()
 		t.Fatalf("seed legacy job: %v", err)
 	}
+	// Review r2: store.CreateJob matches request_id as sent, so a legacy row stored with
+	// surrounding spaces is found by the same padded id and by nothing else.
+	padded, _, err := st.CreateJob(context.Background(), store.CreateJobParams{
+		RequestID: " cli-padded ", Title: "legacy", Host: "lin", Workdir: "~/agent-work/example",
+	})
+	st.Close()
+	if err != nil {
+		t.Fatalf("seed padded legacy job: %v", err)
+	}
 	for _, c := range []struct {
-		reqID string
-		ok    bool
-	}{{"cli-legacy", true}, {"cli-legacy-new", false}} {
+		reqID  string
+		ok     bool
+		wantID int64
+	}{
+		{"cli-legacy", true, legacy.ID},
+		{"cli-legacy-new", false, 0},
+		{" cli-legacy ", false, 0}, // a new key for store.CreateJob
+		{" cli-padded ", true, padded.ID},
+		{"cli-padded", false, 0}, // a new key for store.CreateJob
+	} {
 		var out, errBuf bytes.Buffer
 		code := run([]string{
 			"job", "create", "--direct", "--config", cfgPath,
@@ -110,9 +126,27 @@ pools:
 		if (code == 0) != c.ok {
 			t.Fatalf("request_id %q: exit=%d, want ok=%v (stderr=%q)", c.reqID, code, c.ok, errBuf.String())
 		}
-		if c.ok && !strings.Contains(out.String(), "existing job #"+strconv.FormatInt(legacy.ID, 10)) {
-			t.Fatalf("resend output %q does not name existing job %d", out.String(), legacy.ID)
+		if c.ok && !strings.Contains(out.String(), "existing job #"+strconv.FormatInt(c.wantID, 10)) {
+			t.Fatalf("resend output %q does not name existing job %d", out.String(), c.wantID)
 		}
+	}
+	st, _, err = openLocalStore(context.Background(), cfgPath, "")
+	if err != nil {
+		t.Fatalf("openLocalStore: %v", err)
+	}
+	page, err := st.ListJobs(context.Background(), store.ListJobsFilter{Status: store.StatusQueued, Limit: 1000})
+	st.Close()
+	if err != nil {
+		t.Fatalf("ListJobs: %v", err)
+	}
+	var tildeJobs int
+	for _, j := range page.Jobs {
+		if strings.HasPrefix(j.Workdir, "~") {
+			tildeJobs++
+		}
+	}
+	if tildeJobs != 2 {
+		t.Fatalf("~ jobs after resends = %d, want the 2 seeded rows only", tildeJobs)
 	}
 
 	// Without a readable fleet.yaml (only --db) the OS is unknown: ~ is still rejected and

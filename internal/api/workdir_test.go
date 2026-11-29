@@ -297,10 +297,20 @@ func TestCreateJobResendOfLegacyTildeJob(t *testing.T) {
 			if got.Created || got.Job.ID != legacy.ID {
 				t.Fatalf("resend = %+v, want existing job %d", got, legacy.ID)
 			}
-			// A request_id differing only in surrounding spaces is a different key for
-			// store.CreateJob, so it is a new registration and is validated.
+			// A request_id differing only in surrounding spaces follows each mode's lookup
+			// key (review r2): store.CreateJob (off / dry_run) matches it as sent, so it is a
+			// new registration and is validated; enforce matches the trimmed id and returns
+			// the existing job, as on main.
 			req.RequestID = " req-legacy "
-			if resp := doJSON(t, http.MethodPost, ts.URL+"/jobs", "", req); resp.StatusCode != http.StatusBadRequest {
+			resp = doJSON(t, http.MethodPost, ts.URL+"/jobs", "", req)
+			if mode == config.GateModeEnforce {
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("padded request_id status = %d, want 200 (%s)", resp.StatusCode, wdBody(t, resp))
+				}
+				if got := decodeResp[CreateJobResponse](t, resp); got.Created || got.Job.ID != legacy.ID {
+					t.Fatalf("padded resend = %+v, want existing job %d", got, legacy.ID)
+				}
+			} else if resp.StatusCode != http.StatusBadRequest {
 				t.Fatalf("padded request_id status = %d, want 400 (%s)", resp.StatusCode, wdBody(t, resp))
 			}
 			req.RequestID = "req-legacy-new"

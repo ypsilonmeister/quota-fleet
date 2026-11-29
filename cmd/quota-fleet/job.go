@@ -197,10 +197,14 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	// Issue #34: --direct bypasses the API, so the workdir is checked here with the same
 	// rule as POST /jobs. Without a readable fleet.yaml the host's OS is unknown and either
 	// absolute form is accepted. Like POST /jobs, a request_id that already names a job
-	// keeps returning that job (review r1).
+	// keeps returning that job (review r1). The lookup uses the key store.CreateJob uses,
+	// the request_id as sent (review r2); a lookup error is reported, not skipped.
 	localCfg, _ := config.Load(cfgPath)
 	if err := store.ValidateWorkdir(store.WorkdirOSForHost(localCfg, host), workdir); err != nil {
-		if j, gerr := st.GetJobByRequestID(ctx, requestID); gerr != nil || j.RequestID != requestID {
+		if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
+			if !errors.Is(gerr, store.ErrNotFound) {
+				err = gerr
+			}
 			fmt.Fprintf(stderr, "job create failed: %v\n", err)
 			return 1
 		}
