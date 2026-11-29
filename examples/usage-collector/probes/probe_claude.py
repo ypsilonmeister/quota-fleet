@@ -10,7 +10,8 @@ JSON line), shaped like the old API probe so collect.py is unchanged:
 The panel prints reset times without seconds or year, in the host's local
 timezone; years are inferred (a date well in the past means next year).
 When a window has not started the panel may omit the Resets line, which
-maps to resets_at=null (collect.py normalizes that to a fresh window).
+maps to resets_at=null (collect.py treats that as a fresh window only
+when utilization is 0).
 """
 import os, pty, re, sys, json, time, fcntl, select, struct, termios, subprocess
 from datetime import datetime, timedelta

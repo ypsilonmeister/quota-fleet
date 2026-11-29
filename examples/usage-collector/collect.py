@@ -26,17 +26,23 @@ command (argv list) and an adapter type that understands the probe's JSON:
   bucket (prefix configurable via "alt_prefix") becomes the "alt" line.
 
 Window semantics (the part that bites):
-Subscription "5 hour windows" do not roll on their own. The upstream API
+Subscription "5 hour windows" do not roll on their own. The usage source
 keeps returning the *expired* window (past reset time, old utilization)
-until the service is used again, and right after a rollover it returns
-resets_at=null with utilization=0. Both cases mean "allowance is full,
+until the service is used again, and right after a rollover it may report
+no reset time with utilization=0. Both cases mean "allowance is full,
 window not started". If you render the raw values, your dashboard shows a
-dead window's leftovers forever. The oauth_usage adapter normalizes both
-cases to a fresh 100% line with no reset time.
+dead window's leftovers forever.
+- Expired window: oauth_usage and codex_usage report a fresh 100% line
+  with no reset time.
+- Unstarted window (oauth_usage): resets_at=null is reported as 100% only
+  when utilization is explicitly 0. With utilization above 0 the measured
+  value is kept. A missing window or non-numeric utilization yields an
+  empty sub line; 100% is never made up from missing data.
+Relative "output" and "stdin_file" paths in the config are resolved
+against the config file's directory.
 """
 import json
 import os
-import re
 import subprocess
 import sys
 from datetime import datetime, timezone, timedelta
@@ -53,6 +59,15 @@ def load_config():
     hh, mm = tz_name[1:].split(":")
     cfg["_tz"] = timezone(sign * timedelta(hours=int(hh), minutes=int(mm)))
     cfg.setdefault("output", os.path.join(HERE, "usage.json"))
+    base = os.path.dirname(os.path.abspath(CONFIG_PATH))
+
+    def resolve(path):
+        return os.path.join(base, os.path.expanduser(path))
+
+    cfg["output"] = resolve(cfg["output"])
+    for svc in cfg["services"]:
+        if svc.get("stdin_file"):
+            svc["stdin_file"] = resolve(svc["stdin_file"])
     return cfg
 
 
@@ -84,7 +99,7 @@ def run_probe(svc):
     used so probes may log progress on earlier lines or stderr."""
     stdin_text = None
     if svc.get("stdin_file"):
-        with open(os.path.expanduser(svc["stdin_file"])) as fp:
+        with open(svc["stdin_file"]) as fp:
             stdin_text = fp.read()
     r = run(svc["command"], stdin_text=stdin_text,
             timeout=svc.get("timeout", 180))
@@ -101,25 +116,29 @@ def adapt_oauth_usage(data, now, iso):
     reset = datetime.fromisoformat(wk["resets_at"])
     entry = {"remainingPercent": round(100 - wk["utilization"]),
              "resetAt": iso(reset)}
+    # Always set the sub line, otherwise the merge in main() keeps the
+    # previous window's stale values.
+    entry["subText"] = ""
+    entry["subResetAt"] = ""
     fh = data.get("five_hour") or {}
-    if not fh.get("resets_at"):
-        # Unstarted window: the API returns resets_at=null and
-        # utilization=0 until the service is used again. Set the sub line
-        # explicitly, otherwise the merge in main() keeps the previous
-        # window's stale values.
+    used = fh.get("utilization")
+    if isinstance(used, bool) or not isinstance(used, (int, float)):
+        # No observation (e.g. the probe could not parse the section):
+        # leave the sub line empty rather than inventing a value.
+        return entry
+    fh_reset = (datetime.fromisoformat(fh["resets_at"])
+                if fh.get("resets_at") else None)
+    if fh_reset is not None and fh_reset <= now:
+        # Expired window: the source keeps returning the dead window
+        # until the service is used again, but the allowance has
+        # already reset. Report a fresh, unstarted window.
         entry["subText"] = "5h 100%"
-        entry["subResetAt"] = ""
-    else:
-        fh_reset = datetime.fromisoformat(fh["resets_at"])
-        if fh_reset <= now:
-            # Expired window: the API keeps returning the dead window
-            # until the service is used again, but the allowance has
-            # already reset. Report a fresh, unstarted window.
-            entry["subText"] = "5h 100%"
-            entry["subResetAt"] = ""
-        else:
-            entry["subText"] = f"5h {round(100 - fh['utilization'])}%"
-            entry["subResetAt"] = iso(fh_reset)
+        return entry
+    # Without a reset time, utilization=0 (an unstarted window) reads as
+    # 100%; any other value is kept as measured.
+    entry["subText"] = f"5h {round(100 - used)}%"
+    if fh_reset is not None:
+        entry["subResetAt"] = iso(fh_reset)
     return entry
 
 
@@ -128,8 +147,15 @@ def adapt_codex_usage(data, now, iso):
     wk, fh = rl["secondary_window"], rl["primary_window"]
     reset = datetime.fromtimestamp(wk["reset_at"], tz=timezone.utc)
     fh_reset = datetime.fromtimestamp(fh["reset_at"], tz=timezone.utc)
-    return {"remainingPercent": 100 - wk["used_percent"], "resetAt": iso(reset),
-            "subText": f"5h {100 - fh['used_percent']}%", "subResetAt": iso(fh_reset)}
+    entry = {"remainingPercent": 100 - wk["used_percent"], "resetAt": iso(reset)}
+    if fh_reset <= now:
+        # Expired window: same normalization as in adapt_oauth_usage.
+        entry["subText"] = "5h 100%"
+        entry["subResetAt"] = ""
+    else:
+        entry["subText"] = f"5h {100 - fh['used_percent']}%"
+        entry["subResetAt"] = iso(fh_reset)
+    return entry
 
 
 def adapt_panel_buckets(data, now, iso, svc):
@@ -151,20 +177,23 @@ def adapt_panel_buckets(data, now, iso, svc):
     alt_prefix = svc.get("alt_prefix")
     if alt_prefix:
         tpw = buckets.get(f"{alt_prefix}-weekly")
-        if tpw is not None:
-            tpw_reset = datetime.fromisoformat(
-                tpw["resetTime"].replace("Z", "+00:00"))
-            entry["altPercent"] = round(tpw["remainingFraction"] * 100)
-            entry["altResetAt"] = iso(tpw_reset)
-            entry["altCountdownText"] = countdown_text(tpw_reset, now)
-            entry["altSubText"] = ""
-            entry["altSubResetAt"] = ""
-            tpf = buckets.get(f"{alt_prefix}-5h")
-            if tpf is not None:
-                tpf_reset = datetime.fromisoformat(
-                    tpf["resetTime"].replace("Z", "+00:00"))
-                entry["altSubText"] = f"5h {round(tpf['remainingFraction'] * 100)}%"
-                entry["altSubResetAt"] = iso(tpf_reset)
+        if tpw is None:
+            # Fail the service so the previous alt values are marked stale
+            # instead of passing as a fresh measurement.
+            raise RuntimeError(f"no {alt_prefix}-weekly bucket in probe output")
+        tpw_reset = datetime.fromisoformat(
+            tpw["resetTime"].replace("Z", "+00:00"))
+        entry["altPercent"] = round(tpw["remainingFraction"] * 100)
+        entry["altResetAt"] = iso(tpw_reset)
+        entry["altCountdownText"] = countdown_text(tpw_reset, now)
+        entry["altSubText"] = ""
+        entry["altSubResetAt"] = ""
+        tpf = buckets.get(f"{alt_prefix}-5h")
+        if tpf is not None:
+            tpf_reset = datetime.fromisoformat(
+                tpf["resetTime"].replace("Z", "+00:00"))
+            entry["altSubText"] = f"5h {round(tpf['remainingFraction'] * 100)}%"
+            entry["altSubResetAt"] = iso(tpf_reset)
     return entry
 
 

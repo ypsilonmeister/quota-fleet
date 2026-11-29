@@ -1,4 +1,3 @@
-
 #!/usr/bin/env python3
 """Antigravity usage probe (reference implementation).
 
@@ -13,7 +12,7 @@ no quota API is called from this script: the numbers are the ones the client
 itself displays. Output (stdout, one JSON line):
   {"buckets": {"gemini-weekly": {"remainingFraction": f, "resetTime": isoZ},
                "gemini-5h": {...}, "3p-weekly": {...}, "3p-5h": {...}}}
-matching the shape collect.py's collect_antigravity() consumes.
+matching the shape collect.py's adapt_panel_buckets() consumes.
 When a bucket is full the panel shows no countdown ("Quota available"); the
 reset is then approximated as now + the full window length.
 """
@@ -22,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 import pyte
 
 BASE = os.path.expanduser(os.environ.get("AGY_PROBE_DIR", "~/.agy-usage-probe"))
+os.makedirs(BASE, exist_ok=True)
 AGY = os.path.expanduser(os.environ.get("AGY_BIN", "~/.local/bin/agy"))
 
 
@@ -107,7 +107,9 @@ def grab(section, label):
     i = section.find(label)
     if i < 0:
         return None
-    rest = section[i + len(label):]
+    # Stop at the next limit line: a full bucket has no countdown and must
+    # not pick up the following bucket's values.
+    rest = section[i + len(label):].split("Limit Remaining", 1)[0]
     m = re.search(r"(\d+(?:\.\d+)?)\s*%", rest)
     if not m:
         return None

@@ -280,7 +280,7 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
    **Connecting real collection & public scope**:
    - Deploy snapshots from your collector host using exclusive locking and
      generation protection (`flock` + `quota-fleet usage validate --format v1 --check-deploy --reject-older-than "$DEST"` + atomic `mv`; see [`examples/usage-generator/atomic_deploy.sh`](examples/usage-generator/atomic_deploy.sh) and [docs/23-usage-snapshot.md](docs/23-usage-snapshot.md)).
-   - Reference collectors are not included yet. The Phase 2 plan for this public
+   - Supported reference collectors are not included yet. The Phase 2 plan for this public
      repository, deferred until needed, covers a generic runner and an official
      CLI-based Antigravity (`agy`) probe (which carries PTY/TUI parsing
      maintenance). Probes that rely on private APIs
