@@ -228,6 +228,20 @@ shepherd:
 
 **サンドボックス緩和のポリシー**: `sandbox_flag`（`bypassPermissions` 等）は無条件の既定にしない。付与できるのは、(1) workdir が隔離された worktree であることを WorkdirManager が確認でき、(2) ジョブが「ブランチ内コミットまで・push は指定ブランチのみ（または無し）」の範囲にあり、(3) ホスト設定の `deny_paths`（立入禁止パス等）に触れない、の3条件を満たすときだけとする。これは現行の運用規約（worktree 隔離の範囲でのみ許可）をコード側のガードに写したものである。
 
+**workdir の入力規則と sandbox_flag の診断（Issue #34）**: 実装上の判定（`adapter.SandboxDecision`）は、`deny_paths` に触れず、かつ `worktree_spec.repo_path` があるか、解決済み workdir が `workdir_root` の**真下**にあるとき（文字列として比較。`workdir_root` 自身は不可）だけ `sandbox_flag` を付ける。サーバーはワーカーのホームディレクトリを知らないため、`~/...` の workdir は絶対パスの `workdir_root` の配下と判定できず、以前は登録が通ったまま起動時にフラグが黙って外れていた。
+
+- **登録時の検証**（`store.ValidateWorkdir`）: 空でない `workdir` は、実行先ホストの OS（`hosts.<name>.os`）の規約で絶対パスでなければ **400**（`invalid input: workdir ... must be an absolute path on the <os> host: ...`）。`POST /jobs`（UI・MCP `create_job`・CLI の既定経路はここを通る）、`POST /chains` の `workspace.workdir`、CLI `job create --direct` で同じ関数を使う。Selector・Gate より前に判定するので、不正な入力では保持・Gate 判定記録・ジョブのいずれも作られない。規則は**新規の登録だけ**に適用する。既存行を返す再送は検証せず、docs/02・docs/22 の冪等性どおり既存のジョブ・保持・run（定義や owner が違えば 409）を返す。Issue #34 より前に `~` 形式で登録したリクエストを再送しても 400 にはならない。既存かどうかは、各経路が従来から使う照合キーで判定する（前後の空白の扱いが経路で違うため、一律に trim しない）。
+  - `gate_mode: off`／`dry_run` と CLI `--direct`: `store.CreateJob` と同じく `request_id` を送られたまま（trim せず）照合し、ジョブが一致すれば既存を返す。保持は照合しない（これらのモードでは保持があってもジョブが新規作成されるため）。前後の空白だけが違う `request_id` は別のキーなので新規扱いで検証する。
+  - `gate_mode: enforce`: Gate より前の照合と同じく前後の空白を除いた `request_id` でジョブ、次に保持を照合し、一致すれば従来どおり既存のジョブ（200）・保持（202）・解放済みや取り消し済みの保持（200／409）を返す。どちらにも一致せず、送られたままの `request_id` のジョブだけがある場合（off 等で空白付きのまま保存された行）は、従来どおり Gate を通し、通過なら既存ジョブを 200 で返し、保持になる場合（trim 後の ID で新しい保持ができる場合）は 400 にする。
+  - 空または空白だけの `request_id` は既存とみなさない。照合で DB エラーが起きたときは既存扱いにせず 500（CLI はエラー終了）にする。チェーン（`POST /chains`）は既存 run の照合後に `workspace.workdir` を検証する。
+  - Linux（`os: linux` または未指定）: 先頭が `/` 1 文字。`~`・`~/...`・`~user`・相対パス・`$HOME/...`・Windows のドライブパス・先頭 `//` を拒否。バックスラッシュは Linux では名前の一部なので受理するが、判定側の字句比較が区切り文字として扱うため、バックスラッシュを含む workdir（または `workdir_root`）には `worktree_spec.repo_path` がない限り `sandbox_flag` を付けない。
+  - Windows: `C:\...` または `C:/...`。ドライブ相対（`C:work`）・ルート相対（`\work`、`/work`）・`~`・相対パス・UNC（`\\server\share`）とデバイスパス（`\\?\`、`\\.\`）、ドライブ以降の `:`（代替データストリーム）と `<>"|?*` を拒否。UNC は workdir の対応範囲として明文化されていないため、安全側で拒否する。
+  - fleet.yaml にないホスト（または設定なし）: Linux と Windows のどちらかの規約で絶対パスなら受理（ホスト不明のジョブは起動時に失敗する）。
+  - 共通: `..` のパス要素（`/` と `\` の両方で区切って判定）と制御文字を拒否。`~` をサーバー自身の HOME で展開することはしない。前後の空白は無視し、空なら従来どおり `<workdir_root>/job-<id>` を使う。
+  - `workdir_root` の外にある正当な絶対パスは従来どおり受理する（フラグは付かない）。
+- **起動時の診断**: エージェントに `sandbox_flag` が設定されているのにポリシーが付けなかった場合、Adapter は `LaunchInfo.Meta["sandbox_note"]` に理由を入れ、Launcher が `WARNING: launcher job #<id> (agent=... host=...): sandbox_flag not attached: <理由>` を serve のログに出す。理由は `Launch` が run.sh を作るときと同じ判定から得るので食い違わない。設定キー名だけを含み、パスや `deny_paths` の値は出さない。警告の理由の種類: `workdir_root` が未設定／Linux ホストで workdir か `workdir_root` にバックスラッシュを含む／workdir と `workdir_root` の書き方が違う（片方だけ `~` 始まり）／`workdir_root` 自身／`workdir_root` の外。workdir や `worktree_spec.repo_path` が `deny_paths` 配下の場合は警告ではなく、従来どおり起動そのものがエラー（`ErrDeniedPath`）になり、この警告には到達しない。
+- **互換性と回避策**: 既存のジョブ・保持・チェーン run の workdir は書き換えず、再キューや保持の解除もそのまま通る。`~` 形式の旧データは、ホストの `workdir_root` が絶対パスで `worktree_spec.repo_path` もないときは従来どおりフラグなしで起動し（権限は広がらない）、上記の警告が出る。`workdir_root` も `~` で書いたホストでその配下にある場合や、`worktree_spec.repo_path` がある場合は、従来どおりフラグが付く（`~` に関する判定は変えていない）。`workdir_root: ~/agent-work` のように `~` で書いたホストでは、空の workdir（`~/agent-work/job-<id>`）は従来どおりフラグが付くが、明示する workdir は絶対パスしか受け付けないため配下と判定できない。明示の workdir でフラグを使うホストは `workdir_root` も絶対パス（例: `/home/<user>/agent-work`）で書く。
+
 Adapter の内部構造（決定論的コードとして実装するもの）:
 
 - **Transport**: SSH（ProxyCommand／鍵／known_hosts は設定から）と、**LocalTransport**（`serve` を載せたホスト自身をワーカーにする場合のローカル実行。SSH 自己ループバックを避け、鍵管理と障害点を減らす）。

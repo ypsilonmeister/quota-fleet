@@ -56,7 +56,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 ### 2-2. ツール
 | ツール | 対応 API | 備考 |
 |---|---|---|
-| `create_job` | POST /jobs | 202（保持）も正常結果として held_id と理由を返す |
+| `create_job` | POST /jobs | 202（保持）も正常結果として held_id と理由を返す。`workdir` は実行先ホストの絶対パス（`~`・相対パスは 400 がツールのエラーとして返る。docs/06 の「workdir の入力規則」） |
 | `list_jobs` | GET /jobs | 状態・agent・host・タイトル・親フィルタ |
 | `get_job` | GET /jobs/{id} | 指示文・評価結果を含む |
 | `cancel_job` | POST /jobs/{id}/cancel | draft／queued／waiting のみ |

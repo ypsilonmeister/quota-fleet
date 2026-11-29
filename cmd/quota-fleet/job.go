@@ -114,7 +114,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&title, "title", "", "job title (required)")
 	fs.StringVar(&agent, "agent", "", "agent name")
 	fs.StringVar(&host, "host", "", "target worker host")
-	fs.StringVar(&workdir, "workdir", "", "working directory")
+	fs.StringVar(&workdir, "workdir", "", "absolute working directory on the host (~ and relative paths are rejected; empty uses <workdir_root>/job-<id>)")
 	fs.StringVar(&instructions, "instructions", "", "job instructions")
 	fs.StringVar(&acceptance, "acceptance", "", "acceptance criteria")
 	fs.StringVar(&requestID, "request-id", "", "idempotency request_id (auto-generated if omitted)")
@@ -193,6 +193,22 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer st.Close()
+
+	// Issue #34: --direct bypasses the API, so the workdir is checked here with the same
+	// rule as POST /jobs. Without a readable fleet.yaml the host's OS is unknown and either
+	// absolute form is accepted. Like POST /jobs, a request_id that already names a job
+	// keeps returning that job (review r1). The lookup uses the key store.CreateJob uses,
+	// the request_id as sent (review r2); a lookup error is reported, not skipped.
+	localCfg, _ := config.Load(cfgPath)
+	if err := store.ValidateWorkdir(store.WorkdirOSForHost(localCfg, host), workdir); err != nil {
+		if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
+			if !errors.Is(gerr, store.ErrNotFound) {
+				err = gerr
+			}
+			fmt.Fprintf(stderr, "job create failed: %v\n", err)
+			return 1
+		}
+	}
 
 	fmt.Fprintln(stderr, "WARNING: --direct writes to the local SQLite store and bypasses the Quota Gate and Selector")
 	job, created, err := st.CreateJob(ctx, params)
