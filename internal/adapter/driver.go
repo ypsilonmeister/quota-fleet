@@ -871,22 +871,44 @@ func (d AgentDriver) effectivePromptStyle() PromptStyle {
 //  2. The job is isolated either via an explicit worktree_spec (repo_path set) OR
 //     by running in a workdir strictly under host.WorkdirRoot.
 func ShouldAttachSandboxFlag(host config.HostConfig, job *store.Job, resolvedWorkdir string) bool {
+	allow, _ := SandboxDecision(host, job, resolvedWorkdir)
+	return allow
+}
+
+// SandboxDecision is ShouldAttachSandboxFlag with the reason the flag is withheld
+// (Issue #34). The reason is empty when allow is true. It names config keys, never path
+// values or deny_paths entries, so it can be logged as is.
+func SandboxDecision(host config.HostConfig, job *store.Job, resolvedWorkdir string) (allow bool, reason string) {
 	if job == nil {
-		return false
+		return false, "no job"
 	}
 	if isPathDenied(resolvedWorkdir, host.DenyPaths) {
-		return false
+		return false, "workdir is inside the host's deny_paths"
 	}
 	if job.WorktreeSpec != nil && strings.TrimSpace(job.WorktreeSpec.RepoPath) != "" {
 		if isPathDenied(job.WorktreeSpec.RepoPath, host.DenyPaths) {
-			return false
+			return false, "worktree_spec.repo_path is inside the host's deny_paths"
 		}
-		return true
+		return true, ""
 	}
-	if strings.TrimSpace(host.WorkdirRoot) != "" && isSubpath(resolvedWorkdir, host.WorkdirRoot) {
-		return true
+	root := strings.TrimSpace(host.WorkdirRoot)
+	if root == "" {
+		return false, "the host has no workdir_root and the job has no worktree_spec.repo_path"
 	}
-	return false
+	if isSubpath(resolvedWorkdir, root) {
+		return true, ""
+	}
+	if isTildePath(root) != isTildePath(resolvedWorkdir) {
+		return false, "workdir and the host's workdir_root are written in different forms (one starts with ~), so the workdir cannot be confirmed to be under workdir_root; write both as absolute paths"
+	}
+	if normalizeRemotePath(resolvedWorkdir) == normalizeRemotePath(root) {
+		return false, "workdir is the host's workdir_root itself, not a directory under it, and the job has no worktree_spec.repo_path"
+	}
+	return false, "workdir is not under the host's workdir_root and the job has no worktree_spec.repo_path"
+}
+
+func isTildePath(p string) bool {
+	return strings.HasPrefix(strings.TrimSpace(p), "~")
 }
 
 func applyCommandOverride(tmpl, override string) string {

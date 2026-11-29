@@ -114,7 +114,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&title, "title", "", "job title (required)")
 	fs.StringVar(&agent, "agent", "", "agent name")
 	fs.StringVar(&host, "host", "", "target worker host")
-	fs.StringVar(&workdir, "workdir", "", "working directory")
+	fs.StringVar(&workdir, "workdir", "", "absolute working directory on the host (~ and relative paths are rejected; empty uses <workdir_root>/job-<id>)")
 	fs.StringVar(&instructions, "instructions", "", "job instructions")
 	fs.StringVar(&acceptance, "acceptance", "", "acceptance criteria")
 	fs.StringVar(&requestID, "request-id", "", "idempotency request_id (auto-generated if omitted)")
@@ -184,6 +184,15 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 
 	if strings.TrimSpace(apiURL) != "" {
 		fmt.Fprintln(stderr, "job create failed: --url cannot be combined with --direct")
+		return 1
+	}
+
+	// Issue #34: --direct bypasses the API, so the workdir is checked here with the same
+	// rule as POST /jobs. Without a readable fleet.yaml the host's OS is unknown and either
+	// absolute form is accepted.
+	localCfg, _ := config.Load(cfgPath)
+	if err := store.ValidateWorkdir(store.WorkdirOSForHost(localCfg, host), workdir); err != nil {
+		fmt.Fprintf(stderr, "job create failed: %v\n", err)
 		return 1
 	}
 

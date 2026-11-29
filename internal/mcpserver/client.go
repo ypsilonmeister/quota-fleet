@@ -1021,7 +1021,7 @@ type CreateJobInput struct {
 	Draft              bool          `json:"draft,omitempty" jsonschema:"Create job in draft status instead of queued"`
 	Agent              string        `json:"agent,omitempty" jsonschema:"Agent name (e.g. claude, codex, agy)"`
 	Host               string        `json:"host,omitempty" jsonschema:"Target worker host name"`
-	Workdir            string        `json:"workdir,omitempty" jsonschema:"Working directory on the worker host"`
+	Workdir            string        `json:"workdir,omitempty" jsonschema:"Absolute working directory on the worker host (/home/u/work on linux, C:\\work on windows). ~, relative, drive-relative and UNC paths are rejected. Omit to use <workdir_root>/job-<id>"`
 	WorktreeSpec       *WorktreeSpec `json:"worktree_spec,omitempty" jsonschema:"Optional git worktree specification"`
 	TargetRef          string        `json:"target_ref,omitempty" jsonschema:"Target git ref or branch"`
 	Instructions       string        `json:"instructions,omitempty" jsonschema:"Task instructions for the worker agent"`

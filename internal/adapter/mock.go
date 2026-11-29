@@ -36,6 +36,8 @@ type MockBehavior struct {
 	ExitCodeUnknown bool
 	// Evidence, if non-nil, overrides the default Evidence returned by CollectEvidence.
 	Evidence *Evidence
+	// LaunchMeta entries are added to the LaunchInfo.Meta returned by Launch.
+	LaunchMeta map[string]string
 }
 
 // MockOptions configures a new MockAdapter.
@@ -183,14 +185,18 @@ func (m *MockAdapter) Launch(ctx context.Context, job *store.Job) (LaunchInfo, e
 		m.maxRunning = m.activeRunning
 	}
 
+	meta := map[string]string{
+		"adapter": "mock",
+		"agent":   job.Agent,
+		"host":    job.Host,
+	}
+	for k, v := range beh.LaunchMeta {
+		meta[k] = v
+	}
 	return LaunchInfo{
 		PID:       pid,
 		SessionID: sessionID,
-		Meta: map[string]string{
-			"adapter": "mock",
-			"agent":   job.Agent,
-			"host":    job.Host,
-		},
+		Meta:      meta,
 	}, nil
 }
 

@@ -228,6 +228,17 @@ shepherd:
 
 **サンドボックス緩和のポリシー**: `sandbox_flag`（`bypassPermissions` 等）は無条件の既定にしない。付与できるのは、(1) workdir が隔離された worktree であることを WorkdirManager が確認でき、(2) ジョブが「ブランチ内コミットまで・push は指定ブランチのみ（または無し）」の範囲にあり、(3) ホスト設定の `deny_paths`（立入禁止パス等）に触れない、の3条件を満たすときだけとする。これは現行の運用規約（worktree 隔離の範囲でのみ許可）をコード側のガードに写したものである。
 
+**workdir の入力規則と sandbox_flag の診断（Issue #34）**: 実装上の判定（`adapter.SandboxDecision`）は、`deny_paths` に触れず、かつ `worktree_spec.repo_path` があるか、解決済み workdir が `workdir_root` の**真下**にあるとき（文字列として比較。`workdir_root` 自身は不可）だけ `sandbox_flag` を付ける。サーバーはワーカーのホームディレクトリを知らないため、`~/...` の workdir は絶対パスの `workdir_root` の配下と判定できず、以前は登録が通ったまま起動時にフラグが黙って外れていた。
+
+- **登録時の検証**（`store.ValidateWorkdir`）: 空でない `workdir` は、実行先ホストの OS（`hosts.<name>.os`）の規約で絶対パスでなければ **400**（`invalid input: workdir ... must be an absolute path on the <os> host: ...`）。`POST /jobs`（UI・MCP `create_job`・CLI の既定経路はここを通る）、`POST /chains` の `workspace.workdir`、CLI `job create --direct` で同じ関数を使う。Selector・Gate より前に判定するので、不正な入力では保持・Gate 判定記録・ジョブのいずれも作られない。request_id が既存でも、不正な workdir は effort と同様に 400 になる（既存ジョブを返すのは入力が正当なときだけ）。
+  - Linux（`os: linux` または未指定）: 先頭が `/` 1 文字。`~`・`~/...`・`~user`・相対パス・`$HOME/...`・Windows のドライブパス・先頭 `//`・バックスラッシュ（判定側が区切り文字として扱うため）を拒否。
+  - Windows: `C:\...` または `C:/...`。ドライブ相対（`C:work`）・ルート相対（`\work`、`/work`）・`~`・相対パス・UNC（`\\server\share`）とデバイスパス（`\\?\`、`\\.\`）、ドライブ以降の `:`（代替データストリーム）と `<>"|?*` を拒否。UNC は workdir の対応範囲として明文化されていないため、安全側で拒否する。
+  - fleet.yaml にないホスト（または設定なし）: Linux と Windows のどちらかの規約で絶対パスなら受理（ホスト不明のジョブは起動時に失敗する）。
+  - 共通: `..` のパス要素と制御文字を拒否。`~` をサーバー自身の HOME で展開することはしない。前後の空白は無視し、空なら従来どおり `<workdir_root>/job-<id>` を使う。
+  - `workdir_root` の外にある正当な絶対パスは従来どおり受理する（フラグは付かない）。
+- **起動時の診断**: エージェントに `sandbox_flag` が設定されているのにポリシーが付けなかった場合、Adapter は `LaunchInfo.Meta["sandbox_note"]` に理由を入れ、Launcher が `WARNING: launcher job #<id> (agent=... host=...): sandbox_flag not attached: <理由>` を serve のログに出す。理由は `Launch` が run.sh を作るときと同じ判定から得るので食い違わない。設定キー名だけを含み、パスや `deny_paths` の値は出さない。理由の種類: `deny_paths` に触れる／`workdir_root` が未設定／workdir と `workdir_root` の書き方が違う（片方だけ `~` 始まり）／`workdir_root` 自身／`workdir_root` の外。
+- **互換性と回避策**: 既存のジョブ・保持・チェーン run の workdir は書き換えず、再キューや保持の解除もそのまま通る。`~` 形式の旧データは従来どおりフラグなしで起動し（権限は広がらない）、上記の警告が出る。`workdir_root: ~/agent-work` のように `~` で書いたホストでは、空の workdir（`~/agent-work/job-<id>`）は従来どおりフラグが付くが、明示する workdir は絶対パスしか受け付けないため配下と判定できない。明示の workdir でフラグを使うホストは `workdir_root` も絶対パス（例: `/home/<user>/agent-work`）で書く。
+
 Adapter の内部構造（決定論的コードとして実装するもの）:
 
 - **Transport**: SSH（ProxyCommand／鍵／known_hosts は設定から）と、**LocalTransport**（`serve` を載せたホスト自身をワーカーにする場合のローカル実行。SSH 自己ループバックを避け、鍵管理と障害点を減らす）。

@@ -169,6 +169,12 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Issue #34: every step runs in workspace.workdir, so it is checked once here, before
+	// any run, hold or job is created.
+	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
+		return
+	}
 	defJSON, defHash, err := def.CanonicalJSON()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

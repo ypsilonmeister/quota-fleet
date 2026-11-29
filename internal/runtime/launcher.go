@@ -111,5 +111,8 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 
 		launched++
 		l.logger.Printf("launcher started job #%d (%q) pid=%d", job.ID, job.Title, info.PID)
+		if note := info.Meta[adapter.LaunchMetaSandboxNote]; note != "" {
+			l.logger.Printf("WARNING: launcher job #%d (agent=%s host=%s): %s", job.ID, job.Agent, job.Host, note)
+		}
 	}
 }

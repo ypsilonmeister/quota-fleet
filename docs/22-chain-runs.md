@@ -37,7 +37,7 @@ steps:
 ```
 
 - 工程の雛形に書けるのは `title`・`agent`（必須）・`model`・`pool`・`alt_pools`・`instructions`・`acceptance_criteria`・`target_ref` だけ。それ以外のキー（`request_id`・`parent_id`・`draft`・`workdir` など）は **400**（未知キーを拒否するデコード）。
-- `workspace.workdir` は必須（`worktree_spec` だけの定義は 400）。workdir が空のジョブは Adapter が `WorkdirRoot/job-<id>` を工程ごとに割り当てるため、`worktree_spec` だけでは工程ごとに別の worktree になり、implement の変更を review が見られない。`worktree_spec` を併記した場合、最初の工程が workdir に worktree を作り、後続の工程は既存の worktree（`<workdir>/.git`）をそのまま使う。
+- `workspace.workdir` は必須（`worktree_spec` だけの定義は 400）。`workspace.host` の OS の規約で絶対パスでなければ 400（`~`・相対パス・Windows のドライブ相対など。規則は docs/06 の「workdir の入力規則」、Issue #34）。workdir が空のジョブは Adapter が `WorkdirRoot/job-<id>` を工程ごとに割り当てるため、`worktree_spec` だけでは工程ごとに別の worktree になり、implement の変更を review が見られない。`worktree_spec` を併記した場合、最初の工程が workdir に worktree を作り、後続の工程は既存の worktree（`<workdir>/.git`）をそのまま使う。
 - 変数は `{{round}}`・`{{prev.job_id}}`・`{{run.id}}`・`{{run.scope}}`、review だけ `{{verdict.path}}`・`{{verdict.nonce}}`、fix と publish だけ `{{verdict.reviewed_commit}}`。未知・その工程で使えない変数は登録時に 400（生成時も同じ `chain.Expand` を通る）。
 - **review の instructions には `{{verdict.path}}` と `{{verdict.nonce}}` が必須**（v2 に無い追加の検証。書けないと必ず `verdict_unavailable` で止まるため）。
 - 上限: 本文 64 KiB、`instructions` 1 本 32 KiB。

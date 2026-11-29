@@ -513,6 +513,12 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Issue #34: checked before the Selector and the Gate, so an invalid workdir never
+	// creates a hold, a gate decision or a job.
+	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, req.Host), req.Workdir); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := s.adm.ValidateExplicitPools(req.Pool, req.AltPools); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
