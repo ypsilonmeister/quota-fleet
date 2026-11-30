@@ -3,7 +3,7 @@
 Issue #26 の実装メモ。正本は設計ドラフト v2（Issue #26 コメント issuecomment-7180863188）。本書はそのうち **C1**（v2 §2〜§9、§11、§13）として実装した内容と、実装で決めた細部・v2 との差分を書く。
 
 - 実装: `internal/chain`（定義・テンプレート展開・分岐関数・verdict 検証）、`internal/admission`（Selector→Gate の判定の切り出し）、`internal/store/chain.go`・`held_release.go`（永続化と 1 トランザクションの遷移）、`internal/runtime/chain_driver.go`（定期スイープ）、`internal/runtime/shepherd_verdict.go`（verdict の取り込み）、`internal/api/chains.go`、`cmd/quota-fleet/chain.go`。
-- §15 の未決事項はすべて決定済み（2026-11-26 ゆうや承認）: `stall_after` 既定 24h・停滞は報告のみ／§3.4 の既存ジョブへの接続は C1 に入れない／publish の `reviewed_commit` 確認は工程側の責務／`POST /chains/{id}/cancel` は作成者にも許可。
+- §15 の未決事項はすべて決定済み（2026-11-26 メンテナ承認）: `stall_after` 既定 24h・停滞は報告のみ／§3.4 の既存ジョブへの接続は C1 に入れない／publish の `reviewed_commit` 確認は工程側の責務／`POST /chains/{id}/cancel` は作成者にも許可。
 - C1 に入れていないもの: resume、Decision 1 の並走、イベント起床、§3.4 の接続（`start: review|fix`・`start_after_job_id`）、supersede の API、任意の工程グラフ。既存の `parent_id` による昇格・波及キャンセルはそのまま（併存）。
 
 ## 1. 形と終了性

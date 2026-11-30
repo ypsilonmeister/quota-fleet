@@ -1,6 +1,6 @@
 # 06 — 参照実装と自宅サーバー移行の設計（改訂ドラフト v2）
 
-- 状態: **改訂ドラフト v2（2026-11-23、つむぎ作成）。かせ（別系統モデル）の独立レビュー（必須修正8件・推奨7件）を反映済み。採用判断はゆうや。**
+- 状態: **改訂ドラフト v2（2026-11-23、つむぎ作成）。かせ（別系統モデル）の独立レビュー（必須修正8件・推奨7件）を反映済み。採用判断はメンテナ。**
 - 改訂履歴: v1（2026-11-23 初版）→ v2（同日、レビュー反映。変更点の対応表は付録B）。
 - 目的: 現行の Space「AIおてつだい便」＋フック＋cron で組んだジョブ基盤を、単独で動くオープンソース実装として切り出し、自宅 Ubuntu（常時稼働）で運用できる形にする。
 - 動機: 現行の土台は約2時間で入れ替わる Muse の VM で、基盤としては脆い。加えて、現行の見回り役（Shepherd／Reconciler）は LLM エージェントの定時実行であり、キューが空でも枠を消費する（2026-11-23 に起床ゲートで応急対処済み）。決定論的コード化でこの2点を同時に解く。
@@ -82,11 +82,11 @@ flowchart TD
 | 配布 | 静的バイナリ1個を置くだけ。利用者の環境構築がほぼゼロ | venv／依存解決が利用者負担。バージョン差異の事故が起きやすい |
 | 常駐運用 | goroutine で Dispatcher／Shepherd／Reconciler／HTTP を1プロセスに同居させやすい。systemd 管理が単純 | 可能だが、常駐＋並行＋信号処理の足回りは自前実装が増える |
 | 並行と CAS | 標準の並行モデルが claim 競合・リース管理と相性が良い | GIL 前提の設計配慮が要る（プロセス分割で回避は可能） |
-| 既存資産との相性 | clipboard-translator が Go 製で、ゆうやの保守経験と CI 資産（テスト・配布）が流用できる | 現行の Quota Collector（collect.py）とフック周辺が Python／シェル。ただし Collector は §5 のとおりプラグイン分離するため、本体言語に引きずられない |
+| 既存資産との相性 | clipboard-translator が Go 製で、メンテナの保守経験と CI 資産（テスト・配布）が流用できる | 現行の Quota Collector（collect.py）とフック周辺が Python／シェル。ただし Collector は §5 のとおりプラグイン分離するため、本体言語に引きずられない |
 | 開発速度 | 中（型とコンパイルの分だけ遅いが、状態機械のような正確さが要る部分では手戻りが減る） | 速い（試作向き） |
 | OSS としての受け手 | エージェント CLI 界隈は Go 製が多く、コントリビュータ層と重なる | データ・自動化界隈には強い |
 
-**推奨: Go 単一バイナリ。** 理由は3つ。(1) これは「置いて忘れる」基盤であり、配布と常駐の単純さが保守性を決める。(2) 状態遷移・CAS・リースといった正確さが要る中核は、型とコンパイル時検査の恩恵が大きい。(3) 保守者（ゆうや）の主戦場の1つが Go で、clipboard-translator の運用資産がそのまま効く。
+**推奨: Go 単一バイナリ。** 理由は3つ。(1) これは「置いて忘れる」基盤であり、配布と常駐の単純さが保守性を決める。(2) 状態遷移・CAS・リースといった正確さが要る中核は、型とコンパイル時検査の恩恵が大きい。(3) メンテナの主戦場の1つが Go で、clipboard-translator の運用資産がそのまま効く。
 
 - **SQLite ドライバは純 Go 実装（例: `modernc.org/sqlite`）とし、`CGO_ENABLED=0` の静的バイナリを維持する**。CGO 必須のドライバ（`mattn/go-sqlite3`）は静的ビルドとクロスコンパイルの利点を損なうため採らない。
 
@@ -290,18 +290,18 @@ Quota Gate 側の修正もここに含める: 全体の `updated_at` だけで�
 
 ロールバック: Phase 4 の切り戻しは上記の手順どおり。新系のジョブ履歴は Store ファイルごと保全し、切り戻しても失われない。
 
-## 7. 未決事項・ゆうやの判断が要る点
+## 7. 未決事項・メンテナの判断が要る点
 
-1. **Evaluator の評価方式**: **確定（2026-11-23 ゆうや決定）**。(A) を採る: 決定論の型つきチェック（`file_exists:`／`file_nonempty:`／`contains:`／`command:`）を基本とし、型で書けない条件の意味判定には生成型 LLM ではなく判定専用モデル **Gemini Decision 1**（`gemini-decision-1`、Decisions API の noul 質問、確率しきい値で合否）を使う。Decision 1 は yui-social の validation で実績があり、安価で利用枠を食わない。API 不通・キー未設定時は合格にも不合格にもせず再評価し、連続失敗で理由つき Fail にする（silent fallback 禁止）。実装は Phase 3-1 の後に完了（`internal/evaluator`）。
+1. **Evaluator の評価方式**: **確定（2026-11-23 メンテナ決定）**。(A) を採る: 決定論の型つきチェック（`file_exists:`／`file_nonempty:`／`contains:`／`command:`）を基本とし、型で書けない条件の意味判定には生成型 LLM ではなく判定専用モデル **Gemini Decision 1**（`gemini-decision-1`、Decisions API の noul 質問、確率しきい値で合否）を使う。Decision 1 は yui-social の validation で実績があり、安価で利用枠を食わない。API 不通・キー未設定時は合格にも不合格にもせず再評価し、連続失敗で理由つき Fail にする（silent fallback 禁止）。実装は Phase 3-1 の後に完了（`internal/evaluator`）。
 2. **実装言語**: 本書は Go を推奨。Python での試作先行を望む場合は Phase 1 の範囲が変わる。
 3. **`submit` アクション（draft → queued）の要否**: 現行は未実装で困っていない。参照実装でも draft は「登録前の下書き置き場」としてだけ残し、submit を持たない選択肢がある。
-4. **Shepherd の責務範囲**: **確定（2026-11-26 ゆうや決定、Issue #26）**。Shepherd は「評価、チェーン工程が宣言した成果物（review の verdict）の取り込み、complete/fail、納品」までとし、後続ジョブは登録しない。後続の登録は次のどちらかが行う。
+4. **Shepherd の責務範囲**: **確定（2026-11-26 メンテナ決定、Issue #26）**。Shepherd は「評価、チェーン工程が宣言した成果物（review の verdict）の取り込み、complete/fail、納品」までとし、後続ジョブは登録しない。後続の登録は次のどちらかが行う。
    - **チェーン実行（`POST /chains`）**: 新しい部品 **Chain Driver**（§1 部品 12）が、前工程が終端になった後に、分岐の確定・工程履歴・ジョブまたは保持の挿入・ポインタ更新を 1 トランザクションで行う。起動契機は定期スイープだけ。分岐は Shepherd が完了と同じトランザクションで保存した verdict だけで決める（docs/22）。
    - **手動の `parent_id` チェーン**: Coordinator が登録する（分岐のない単発の後続に限る運用とする）。
 
    PR の作成は、チェーンの publish 工程（エージェントのジョブ）または Coordinator が行い、Shepherd は行わない。
 5. **Reconciler の claimed 介入の既定値**: 検証レポートは仕様準拠の `report-only` を既定に提案し、v1 の本書は現行実績を尊重して `salvage` を既定に提案した。OSS の既定としては誤判定・勝手な reset のリスクが小さい **`report-only` を既定とし、自宅運用の `fleet.yaml` で `salvage` を有効にする**案を推奨に改める。どちらにするか。
-6. **short 窓が null（リセット直後）の健全判定**: **確定（2026-11-26 ゆうや決定、Issue #36 / [docs/23-usage-snapshot.md](23-usage-snapshot.md)）**。明示的で妥当な利用率 0（残量 100%）の数値観測がある場合だけ 100% とし、短期オブジェクト欠落・キー欠落・明示 `null` は欠測（`weekly > 0` なら `short_window_missing`、Schema v1 `enforce` で Hold）として扱う。短期窓の有無は `fleet.yaml` の `pools.<name>.short_window`（既定 `true`）で管理する。
+6. **short 窓が null（リセット直後）の健全判定**: **確定（2026-11-26 メンテナ決定、Issue #36 / [docs/23-usage-snapshot.md](23-usage-snapshot.md)）**。明示的で妥当な利用率 0（残量 100%）の数値観測がある場合だけ 100% とし、短期オブジェクト欠落・キー欠落・明示 `null` は欠測（`weekly > 0` なら `short_window_missing`、Schema v1 `enforce` で Hold）として扱う。短期窓の有無は `fleet.yaml` の `pools.<name>.short_window`（既定 `true`）で管理する。
 7. **部品間通信**: Shepherd 等を同一プロセス内の goroutine にするか、HTTP API 経由の別プロセスにするか。前者は単純、後者は部品単位の再起動と差し替えが効く。本書は同一プロセスを既定としつつ、Store アクセスを API 互換の内部インターフェースに寄せておくことを提案。
 8. **自宅サーバーの運用境界**: (a) HTTP API の公開方法（tailnet 直接＋Bearer トークン／Tailscale Serve の HTTPS／SSH ポートフォワード）、(b) 納品の橋渡し方式（Webhook 押し込み／Coordinator 側ポーリング。Phase 0 の通信検証結果に依存）、(c) 自宅 Ubuntu から各ワーカーホストへの専用 SSH 鍵を新規発行してよいか、(d) SQLite DB のバックアップ先と保持期間。
 9. **Quota Collector の移管範囲**: 現行の収集（collect.py）はウィジェット向け配信も兼ねている。自宅 Ubuntu へ統合移管するか並存させるか。また、OSS に含めない非公開プロバイダ実測プラグインをどこで管理するか（別プライベートリポジトリ等）。

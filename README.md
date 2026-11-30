@@ -8,6 +8,14 @@ subscription quota** pool is measured as exhausted.
 This repository holds the implementation and its design documents, including the
 operating rules for an implement → review → fix pipeline.
 
+> **Vendor terms:** agents run through each vendor's official CLI, under your own
+> logged-in account. quota-fleet does not switch accounts or reuse CLI login
+> credentials. Use it within each vendor's terms.
+>
+> Unofficial personal project, not affiliated with Anthropic, OpenAI, or Google.
+>
+> Most design docs in `docs/` are written in Japanese (01–05 and 23 are English).
+
 ![quota-fleet web UI dashboard: job counts by status, quota per pool with one pool exhausted, running jobs, held jobs and recent deliveries](docs/images/ui-dashboard.png)
 
 <sub>The real web UI of a local `quota-fleet serve`, filled with sample data:

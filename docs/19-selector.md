@@ -21,7 +21,7 @@ selector:
 
 agent と model の両方が明示されているジョブは Selector を呼ばず、`selection_mode=explicit` で記録する（record / apply のとき）。
 
-推奨手順: off → record で一致率を見る（selected_* と実際の agent/model を比較）→ 問題なければ apply。昇格はゆうやが判断する（docs/10 §6）。
+推奨手順: off → record で一致率を見る（selected_* と実際の agent/model を比較）→ 問題なければ apply。昇格はメンテナが判断する（docs/10 §6）。
 
 ## 3. 登録 API
 `POST /jobs` で `agent` / `model` / `pool` が任意。追加のヒント:
