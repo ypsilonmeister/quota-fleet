@@ -45,6 +45,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runMCP(args[1:], stdout, stderr)
 	case "chain":
 		return runChain(args[1:], stdout, stderr)
+	case "--version", "version":
+		printVersion(stdout)
+		return 0
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
@@ -68,6 +71,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet mcp config [--format all|claude-code|json|http] [--url http://127.0.0.1:8737] [--binary quota-fleet]")
 	fmt.Fprintln(w, "  quota-fleet config check [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet status [--config fleet.yaml] [--db path/to/fleet.db]")
+	fmt.Fprintln(w, "  quota-fleet version | --version")
 }
 
 func resolveDefaultConfigPath() string {
