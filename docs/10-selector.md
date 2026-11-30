@@ -3,7 +3,7 @@
 > **実装済み（2026-11-25）**: S1（記録のみ）と S2（未指定時の自動適用）は docs/19-selector.md のとおり実装した（Issue #21）。S3 と本書 §7 の未決事項は未着手。
 
 
-ジョブ登録時に agent／model／pool が未指定の場合、Gate の手前で「役割×重さ」と利用枠の実測から自動で選ぶ仕組みの設計（2026-11-23 ゆうや要望、2026-11-24 作成）。
+ジョブ登録時に agent／model／pool が未指定の場合、Gate の手前で「役割×重さ」と利用枠の実測から自動で選ぶ仕組みの設計（2026-11-23 メンテナ要望、2026-11-24 作成）。
 
 ## 1. 原則
 - **明示指定が常に優先**する。Selector は未指定のときだけ動く。
@@ -20,7 +20,7 @@
 ## 3. モデル対応表（2026-11-24、ubuntu-vm の `agy models` で実地確認）
 - agy / pool agy-gemini: Neon (low/medium/high/xhigh)、Carbon (low/medium/high)、Argon (low/medium/high)、Hydrogen (low/medium/high/xhigh)、Gemini 3.8 Flash (low/medium/high)、Orchestrator (Neon)=`gemini-pro-orchestrator-neon`、Orchestrator (Carbon)=`gemini-pro-orchestrator`、Orchestrator (Argon)=`gemini-pro-orchestrator-argon`
 - agy / pool agy-3p: Claude Opus 5.5 (low/medium/high)、Claude Sonnet 5.5 (low/medium/high)、GPT-OSS 120B (medium)
-- claude (Claude Code CLI) / pool claude: `claude-haiku-5-5`、`claude-sonnet-5-5`、`claude-opus-5-5`（いずれもプローブ確認済みの ID。Haiku は 2026-11-24 に ゆうや の指摘を受けてプローブで確認）。effort は `--effort` で low / medium / high / xhigh / max の5段（2026-11-24、claude 2.1.325 の --help で実地確認）。Fable 5.2 は usage credits 専用（残高0）のため現行の fleet では対象外。
+- claude (Claude Code CLI) / pool claude: `claude-haiku-5-5`、`claude-sonnet-5-5`、`claude-opus-5-5`（いずれもプローブ確認済みの ID。Haiku は 2026-11-24 にメンテナの指摘を受けてプローブで確認）。effort は `--effort` で low / medium / high / xhigh / max の5段（2026-11-24、claude 2.1.325 の --help で実地確認）。Fable 5.2 は usage credits 専用（残高0）のため現行の fleet では対象外。
 - codex / pool codex: `gpt-6.2-sol`（既定、プローブ確認済み）、`gpt-6.2-astra`（難しい一貫作業向け、2026-11-24 にプローブで稼働確認。カタログには旧世代の `gpt-6-astra` も残るが、現行は 6.2 系を使う）
 - Orchestrator は司令塔モデルと実行役モデルを分けて指定できる（2026-11-23 の Antigravity 更新）。候補構成: 司令塔 = Neon High、実行役 = Hydrogen High。launch テンプレでペアを渡せるようにする拡張が要る（§6）。
 - Carbon はプラン依存（Google AI Ultra / Enterprise 向けとされる）で、契約が変われば `agy models` から消え得る。Argon は fleet では未測定プール扱い（Gate の対象外）。そのため Heavy の agy 候補は **Neon xhigh を実用上の主力**とし、Carbon / Argon は見えているときに限る機会的な候補とする（2026-11-24、Claude の指摘を受けて追記）。
@@ -48,7 +48,7 @@
 - **S1（記録のみ）**: Selector の提案を計算して記録するが適用はしない。コーディネーターの手動選択と比較し、一致率と外し方を見る（shadow 判定と同じ進め方）。
 - **S2（未指定時の自動適用）**: role が明確なジョブ（review / judge 等）から自動適用を始める。
 - **S3（チェーン自動編成）**: 親子チェーン全体（実装→レビュー→判定）の agent 割り当てを Selector が編成する。
-- 各段階の昇格はデータを見て ゆうや が判断する。
+- 各段階の昇格はデータを見てメンテナが判断する。
 
 ## 7. 未決事項
 - role / weight ヒントの API 形状（create_job のフィールド追加か、title の規約か）。

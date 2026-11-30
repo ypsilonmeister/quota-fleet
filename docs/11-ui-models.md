@@ -1,6 +1,6 @@
 # 11 UI のモデル選択と Pool 自動判定の設計
 
-登録フォームの agent / model / pool の扱いを、利用者の実感に合わせるための設計（2026-11-24 ゆうや指摘: 「Agent と Pool は一緒じゃない？」「model も pick list で選びたい」「model list は1日一度自動更新させたい」）。
+登録フォームの agent / model / pool の扱いを、利用者の実感に合わせるための設計（2026-11-24 メンテナ指摘: 「Agent と Pool は一緒じゃない？」「model も pick list で選びたい」「model list は1日一度自動更新させたい」）。
 
 ## 1. 前提の整理
 - Pool は独立した選択肢ではなく、**agent と model から決まる**（fleet.yaml の pools.applies_to が agent × model_family の対応を既に持っている）。フォームで両方を選ばせるのは冗長で、組み合わせミスの元である。
