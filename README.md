@@ -103,6 +103,18 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
 >   [reactive cooldown](docs/03-quota-gate.md#reactive-pool-cooldown)),
 >   acceptance Evaluator, and file/webhook Notifier (code implemented;
 >   production cut-over criteria in docs/06 are tracked separately).
+> - **Rate-limit (429) requeue**
+>   ([docs/03](docs/03-quota-gate.md#rate-limit-requeue); opt-in via
+>   `quota.requeue.enabled: true`, default `false`; requires
+>   `gate_mode: enforce` and cooldown on a configured pool): a claimed job whose
+>   failed run is detected as a provider quota or rate-limit error goes back to
+>   `queued` instead of `failed`. These retries are counted in
+>   `rate_limit_retries`, separately from `attempts`, up to `max_retries`
+>   (default 3) per job; the next hit fails the job. The only backoff is the
+>   [pool cooldown](docs/03-quota-gate.md#reactive-pool-cooldown) (by default
+>   5 minutes, doubling up to 60 minutes), and the job can move to a healthy
+>   declared `alt_pools` entry. A chain run's publish step is not requeued
+>   unless it sets `on_rate_limit: requeue`.
 > - **Embedded web UI** at `/ui/` ([docs/07](docs/07-ui-and-mcp.md)): model
 >   pick list and automatic pool derivation ([docs/11](docs/11-ui-models.md)).
 > - **MCP server**: stdio (`quota-fleet mcp`, [docs/07](docs/07-ui-and-mcp.md))
@@ -154,7 +166,58 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
 
 ## Quickstart
 
-1. **Get the binary** (single static Go binary, `CGO_ENABLED=0`):
+The steps below run the server, so follow them on Linux (including Windows
+WSL2). See [Supported OS boundaries](#supported-os-boundaries-v1) for what each
+OS can do.
+
+1. **Get the binary** (single static Go binary, `CGO_ENABLED=0`). Download a
+   release archive or build from source.
+
+   #### Download a binary (recommended)
+
+   From [GitHub Releases](https://github.com/ypsilonmeister/quota-fleet/releases),
+   download `checksums.txt` and the archive for your OS and architecture into a
+   new, empty directory. `<version>` is the release tag without the leading `v`.
+
+   | OS / architecture | Archive |
+   |---|---|
+   | Linux amd64 | `quota-fleet_<version>_linux_amd64.tar.gz` |
+   | Linux arm64 | `quota-fleet_<version>_linux_arm64.tar.gz` |
+   | macOS Intel | `quota-fleet_<version>_darwin_amd64.tar.gz` |
+   | macOS Apple Silicon | `quota-fleet_<version>_darwin_arm64.tar.gz` |
+   | Windows amd64 | `quota-fleet_<version>_windows_amd64.zip` |
+
+   In that directory, verify the SHA-256 checksum and extract. On Linux (for
+   arm64, replace `amd64` with `arm64`):
+   ```bash
+   sha256sum --ignore-missing -c checksums.txt &&
+     tar -xzf quota-fleet_*_linux_amd64.tar.gz
+   ```
+   On macOS (for Intel, replace `arm64` with `amd64`):
+   ```bash
+   shasum -a 256 --ignore-missing -c checksums.txt &&
+     tar -xzf quota-fleet_*_darwin_arm64.tar.gz
+   ```
+   On Windows (PowerShell):
+   ```powershell
+   $archive = Get-Item .\quota-fleet_*_windows_amd64.zip
+   $line = Select-String -Path .\checksums.txt -SimpleMatch $archive.Name
+   if ((Get-FileHash $archive -Algorithm SHA256).Hash -eq ($line.Line -split '\s+')[0]) {
+     Expand-Archive -Path $archive -DestinationPath .
+   } else {
+     Write-Error 'Checksum mismatch: archive not extracted.'
+   }
+   ```
+   The archive contains the `quota-fleet` binary (`quota-fleet.exe` on
+   Windows), `README.md`, and `LICENSE`. Run the following steps from this
+   directory. The `examples/` scripts and `docs/` files referred to below are
+   not in the archive; get them from the
+   [repository](https://github.com/ypsilonmeister/quota-fleet).
+
+   #### Build from source
+
+   With the Go version in `go.mod` or later, run this in a clone of the
+   repository:
    ```bash
    CGO_ENABLED=0 go build -o quota-fleet ./cmd/quota-fleet
    ```
@@ -387,10 +450,16 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
 
 ## Supported OS boundaries (v1)
 
-- **`quota-fleet serve` and local worker execution**: Linux (including Windows
-  **WSL2**).
-- **Native macOS / Windows**: CLI and MCP client connections to a remote
-  `quota-fleet serve` instance only (native local `serve` is out of scope for v1).
+| OS | Release binary | `quota-fleet serve` and local worker execution |
+|---|---|---|
+| Linux amd64 / arm64 | Yes | Yes |
+| macOS Intel / Apple Silicon | Yes | No: CLI and MCP client only |
+| Windows amd64 | Yes | No: CLI and MCP client only |
+
+- Windows **WSL2** counts as Linux: use the Linux archive there to run the
+  server.
+- On native macOS and Windows, the CLI and MCP client connect to a remote
+  `quota-fleet serve` instance (native local `serve` is out of scope for v1).
 
 ## Why this exists
 
@@ -416,7 +485,8 @@ the missing control plane around them.
    only *hints* that work exists; dispatchers, workers, a shepherd and a
    reconciler keep the queue moving even when individual pieces die, are
    duplicated, or lose messages. Claims are compare-and-swap; delivery is
-   at-least-once; failed jobs are never retried automatically.
+   at-least-once; failed jobs are never retried automatically (the opt-in
+   rate-limit requeue returns a job to `queued` instead of failing it).
 
 2. **Quota-aware scheduling** ([quota gate](docs/03-quota-gate.md))
    Before a job is queued, the gate checks *measured* remaining quota for
