@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
@@ -150,7 +149,8 @@ func (l *LocalFileAccess) ReadFile(ctx context.Context, relOrAbsPath string) ([]
 	return os.ReadFile(fullPath)
 }
 
-// RunCommand executes command locally via `sh -c` in workdir, cleaning up the process group on cancellation.
+// RunCommand executes command locally via `sh -c` in workdir, cleaning up the process group on cancellation
+// where the platform supports it.
 func (l *LocalFileAccess) RunCommand(ctx context.Context, command string) (ExecResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
@@ -160,14 +160,7 @@ func (l *LocalFileAccess) RunCommand(ctx context.Context, command string) (ExecR
 	if wd := strings.TrimSpace(l.workdir); wd != "" {
 		cmd.Dir = wd
 	}
-	// Run in its own process group so timeouts clean up any child processes.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
+	killProcessGroupOnCancel(cmd)
 	cmd.WaitDelay = 2 * time.Second
 
 	var stdoutBuf, stderrBuf bytes.Buffer
