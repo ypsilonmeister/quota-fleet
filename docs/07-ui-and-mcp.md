@@ -54,6 +54,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 - `entries` に登録（`registration`）、定期解放（`periodic_release`）、手動解放（`manual_release`）を表示する。入口の記録がない過去の解放は `unclassified_release`、レート制限後の再キュー時の切替と、発動記録と登録時の判定を識別できない dry-run の cooldown 行は `other` に入る。解放については、判定履歴に記録された成功分が対象。
 - `decisions` は保存された判定の総数。 `shadow_samples` は pace の比較と候補内訳が記録された判定数。 `multiple_healthy` はその中で pace の対象となる健全なプールが複数あった判定数。 `multiple_healthy_percent` の分母は `shadow_samples` で、観測がなければ `null`。
 - `different_from_actual` は pace の提案と実選択が異なった件数。 `compared_to_actual` が比較対象数で、Gate が選択を適用した enforce の shadow 記録を数える。
+- `multi_compared_to_actual` は上記の比較対象のうち健全な pace 候補が複数あった判定数。 `multi_different_from_actual` はその中で pace の提案と実選択が異なった件数。
 - `weekly_floored` と `short_floored` は、候補のうち少なくとも 1 プールが週次のしきい値（2%、有効な reserve が高ければその値）または 5 時間窓の 5% に達した判定数。同じ判定が両方に入ることがある。窓別の情報がない初期ログで floor に達した判定数は `unspecified_floor`。
 - `pools` の `eligible` は健全な pace 候補として現れた判定数。 `actual` と `shadow` は比較対象での実選択と shadow 選択の件数。 `multi_actual` と `multi_shadow` は、複数の健全な pace 候補があった比較対象に絞った選択件数。
 

@@ -20,16 +20,18 @@ type GatePaceSummary struct {
 }
 
 type GatePaceEntry struct {
-	Decisions              int                      `json:"decisions"`
-	ShadowSamples          int                      `json:"shadow_samples"`
-	MultipleHealthy        int                      `json:"multiple_healthy"`
-	MultipleHealthyPercent *float64                 `json:"multiple_healthy_percent"`
-	ComparedToActual       int                      `json:"compared_to_actual"`
-	DifferentFromActual    int                      `json:"different_from_actual"`
-	WeeklyFloored          int                      `json:"weekly_floored"`
-	ShortFloored           int                      `json:"short_floored"`
-	UnspecifiedFloor       int                      `json:"unspecified_floor"`
-	Pools                  map[string]*GatePacePool `json:"pools"`
+	Decisions                int                      `json:"decisions"`
+	ShadowSamples            int                      `json:"shadow_samples"`
+	MultipleHealthy          int                      `json:"multiple_healthy"`
+	MultipleHealthyPercent   *float64                 `json:"multiple_healthy_percent"`
+	ComparedToActual         int                      `json:"compared_to_actual"`
+	DifferentFromActual      int                      `json:"different_from_actual"`
+	MultiComparedToActual    int                      `json:"multi_compared_to_actual"`
+	MultiDifferentFromActual int                      `json:"multi_different_from_actual"`
+	WeeklyFloored            int                      `json:"weekly_floored"`
+	ShortFloored             int                      `json:"short_floored"`
+	UnspecifiedFloor         int                      `json:"unspecified_floor"`
+	Pools                    map[string]*GatePacePool `json:"pools"`
 }
 
 type GatePacePool struct {
@@ -158,11 +160,15 @@ func (e *GatePaceEntry) observe(mode, selected, reason string) {
 	actualPool.Actual++
 	shadowPool.Shadow++
 	if multiple {
+		e.MultiComparedToActual++
 		actualPool.MultiActual++
 		shadowPool.MultiShadow++
 	}
 	if selected != shadow {
 		e.DifferentFromActual++
+		if multiple {
+			e.MultiDifferentFromActual++
+		}
 	}
 }
 
