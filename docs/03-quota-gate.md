@@ -146,7 +146,11 @@ All keys can be overridden under `pools.<pool>.requeue`. A pool that sets
   is given back and the requeue is counted in `rate_limit_retries`.
 - The wait is the pool cooldown: `retry_after` mirrors the cooldown deadline
   and is cleared when the cooldown is cleared (manually or by snapshot
-  recovery). There is no separate per-job backoff.
+  recovery). When a recognized provider usage-limit message includes an explicit
+  retry-after time (for example, Codex `"try again at 8:05 PM"` or Claude
+  `"resets 8pm (Asia/Tokyo)"`), that time sets the cooldown and `retry_after`
+  deadline; past, out-of-range, or unparseable times fall back to the configured
+  cooldown backoff (default 5m to 60m). There is no separate per-job backoff.
 - Before a requeued job is claimed again, the Gate is evaluated on the current
   usage snapshot and cooldowns, exactly as at admission. Exhausted, cooling,
   stale or unreadable (v1) pools keep it queued without spending a retry.

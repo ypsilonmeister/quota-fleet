@@ -28,6 +28,7 @@ type ShepherdOptions struct {
 	LauncherNotify chan<- struct{}
 	Interval       time.Duration
 	MaxEvalRetries int
+	Now            func() time.Time
 	Logger         *log.Logger
 }
 
@@ -48,6 +49,7 @@ type Shepherd struct {
 	launcherNotify chan<- struct{}
 	interval       time.Duration
 	maxEvalRetries int
+	now            func() time.Time
 	logger         *log.Logger
 
 	evalMu          sync.Mutex
@@ -68,6 +70,10 @@ func NewShepherd(opts ShepherdOptions) *Shepherd {
 	if maxEvalRetries <= 0 {
 		maxEvalRetries = config.DefaultEvaluatorMaxEvalRetries
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = log.Default()
@@ -81,6 +87,7 @@ func NewShepherd(opts ShepherdOptions) *Shepherd {
 		launcherNotify: opts.LauncherNotify,
 		interval:       interval,
 		maxEvalRetries: maxEvalRetries,
+		now:            nowFn,
 		logger:         logger,
 		evalFailures:   make(map[int64]evalFailureState),
 		finishing:      make(map[int64]bool),

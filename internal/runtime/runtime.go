@@ -168,6 +168,7 @@ func New(opts Options) (*Runtime, error) {
 		LauncherNotify: notifyCh,
 		Interval:       shepherdInterval,
 		MaxEvalRetries: opts.MaxEvalRetries,
+		Now:            opts.Now,
 		Logger:         logger,
 	})
 	chainInterval := opts.ChainSweepInterval

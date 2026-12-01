@@ -360,3 +360,214 @@ func TestRuntimeNewGatesRequeuedJobsAfterRequeueDisabled(t *testing.T) {
 		t.Fatalf("ClaimByID after recovery: job=%+v ok=%v err=%v", got, ok, err)
 	}
 }
+
+// Issue #78: Codex usage limit output with exit code 1 and "try again at ..." is
+// classified as a rate limit, requeued with the parsed retry_after, keeps children
+// waiting, falls back to backoff on past/unparseable times, fails normally on
+// non-rate-limit errors, fails and cancels children once max_retries is exhausted,
+// and applies equally to chain publish steps with on_rate_limit: requeue.
+func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
+	t.Run("codex usage limit requeues with parsed retry_after and preserves waiting child", func(t *testing.T) {
+		e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
+		parent, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "parent", Title: "parent", Agent: "codex"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		child, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "child", Title: "child", Agent: "codex", ParentID: &parent.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := e.claim()
+		if j == nil || j.ID != parent.ID {
+			t.Fatalf("claim = %+v", j)
+		}
+		wantAt := time.Now().Add(2 * time.Hour).Truncate(time.Minute)
+		msg := "ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at " + wantAt.Format("3:04 PM") + "."
+		e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
+		if _, err := e.mock.Launch(e.ctx, j); err != nil {
+			t.Fatal(err)
+		}
+		got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
+		if got == nil || got.Status != store.StatusQueued || got.RateLimitRetries != 1 || got.Attempts != 0 {
+			t.Fatalf("finish = %+v", got)
+		}
+		if got.RetryAfter == nil || !got.RetryAfter.Equal(wantAt.UTC()) {
+			t.Fatalf("retry_after = %v, want %v", got.RetryAfter, wantAt.UTC())
+		}
+		cds, err := e.st.ListCooldowns(e.ctx)
+		if err != nil || len(cds) != 1 || !cds[0].ActiveUntil.Equal(wantAt.UTC()) {
+			t.Fatalf("cooldowns = %+v err=%v, want active_until=%v", cds, err, wantAt.UTC())
+		}
+		if c, err := e.st.GetJob(e.ctx, child.ID); err != nil || c.Status != store.StatusWaiting {
+			t.Fatalf("child = %+v %v", c, err)
+		}
+		if d := e.notify.Deliveries(); len(d) != 0 {
+			t.Fatalf("requeued job must not be delivered: %+v", d)
+		}
+	})
+
+	t.Run("past or unparseable retry time falls back to cooldown backoff", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			msg  string
+		}{
+			{
+				name: "past timestamp",
+				msg:  "You've hit your usage limit. Try again at " + time.Now().Add(-1*time.Hour).Format("Jan 2, 2006 3:04 PM") + ".",
+			},
+			{
+				name: "unparseable phrase",
+				msg:  "You've hit your usage limit. Try again at some later point.",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
+				if _, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "j", Title: "j", Agent: "codex"}); err != nil {
+					t.Fatal(err)
+				}
+				j := e.claim()
+				before := time.Now().UTC()
+				e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: tc.msg}})
+				if _, err := e.mock.Launch(e.ctx, j); err != nil {
+					t.Fatal(err)
+				}
+				got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
+				after := time.Now().UTC()
+				if got == nil || got.Status != store.StatusQueued || got.RetryAfter == nil {
+					t.Fatalf("finish = %+v", got)
+				}
+				// Default initial cooldown backoff is 5m.
+				minWant := before.Add(4*time.Minute + 50*time.Second)
+				maxWant := after.Add(5*time.Minute + 10*time.Second)
+				if got.RetryAfter.Before(minWant) || got.RetryAfter.After(maxWant) {
+					t.Fatalf("retry_after = %v, want fallback backoff in [%v, %v]", got.RetryAfter, minWant, maxWant)
+				}
+			})
+		}
+	})
+
+	t.Run("non-rate-limit exit 1 and test failures still fail and cancel children", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			report string
+		}{
+			{name: "generic exit 1", report: "build failed: undefined symbol"},
+			{name: "go test failure", report: "--- FAIL: TestQuota\nFAIL\tinternal/runtime\t0.02s"},
+			{name: "loose limit substring", report: "error: memory limit reached during build"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
+				parent, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "p", Title: "p", Agent: "codex"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				child, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "c", Title: "c", Agent: "codex", ParentID: &parent.ID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				j := e.claim()
+				e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: tc.report}})
+				if _, err := e.mock.Launch(e.ctx, j); err != nil {
+					t.Fatal(err)
+				}
+				got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
+				if got == nil || got.Status != store.StatusFailed || got.RateLimitRetries != 0 {
+					t.Fatalf("finish = %+v, want failed without requeue", got)
+				}
+				if c, err := e.st.GetJob(e.ctx, child.ID); err != nil || c.Status != store.StatusCancelled {
+					t.Fatalf("child = %+v %v, want cancelled", c, err)
+				}
+			})
+		}
+	})
+
+	t.Run("exhausting max_retries transitions to failed and cancels children only then", func(t *testing.T) {
+		e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
+		maxRetries := 2
+		e.cfg.Quota.Requeue.MaxRetries = &maxRetries
+		parent, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "p", Title: "p", Agent: "codex"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		child, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "c", Title: "c", Agent: "codex", ParentID: &parent.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := "You've hit your usage limit. Try again at " + time.Now().Add(2*time.Hour).Format("3:04 PM") + "."
+		for retry := 1; retry <= maxRetries; retry++ {
+			j := e.claim()
+			if j == nil || j.ID != parent.ID {
+				t.Fatalf("retry %d: claim = %+v", retry, j)
+			}
+			e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
+			if _, err := e.mock.Launch(e.ctx, j); err != nil {
+				t.Fatal(err)
+			}
+			got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
+			if got == nil || got.Status != store.StatusQueued || got.RateLimitRetries != retry {
+				t.Fatalf("retry %d: finish = %+v", retry, got)
+			}
+			if c, err := e.st.GetJob(e.ctx, child.ID); err != nil || c.Status != store.StatusWaiting {
+				t.Fatalf("retry %d: child = %+v %v, want waiting", retry, c, err)
+			}
+			if _, err := e.st.ClearCooldown(e.ctx, "codex"); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Next hit exhausts max_retries: job fails and waiting child is cancelled now.
+		j := e.claim()
+		if j == nil || j.ID != parent.ID {
+			t.Fatalf("final claim = %+v", j)
+		}
+		e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
+		if _, err := e.mock.Launch(e.ctx, j); err != nil {
+			t.Fatal(err)
+		}
+		got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
+		if got == nil || got.Status != store.StatusFailed {
+			t.Fatalf("exhausted finish = %+v, want failed", got)
+		}
+		if !strings.Contains(got.LastError, "rate limit retries exhausted (2/2)") {
+			t.Fatalf("last_error = %q", got.LastError)
+		}
+		if c, err := e.st.GetJob(e.ctx, child.ID); err != nil || c.Status != store.StatusCancelled {
+			t.Fatalf("child after exhaustion = %+v %v, want cancelled", c, err)
+		}
+		if d := e.notify.Deliveries(); len(d) != 1 {
+			t.Fatalf("deliveries = %+v, want 1", d)
+		}
+	})
+
+	t.Run("chain publish step with on_rate_limit requeue is requeued on usage limit", func(t *testing.T) {
+		e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
+		run, _, err := e.st.CreateChainRun(e.ctx, store.CreateChainRunParams{
+			RequestID: "run-publish", Owner: "owner", Title: "chain", Scope: "o/r#78",
+			DefinitionJSON: "{}", DefinitionHash: "h-pub", DefinitionVersion: 1,
+			MaxRounds: 1, MaxSteps: 3, FirstStep: store.ChainStepPublish,
+			First: store.ChainStepWrite{Params: store.CreateJobParams{
+				Title: "publish", Agent: "codex", Pool: "codex", OnRateLimit: store.OnRateLimitRequeue,
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := e.claim()
+		if j == nil || j.ChainRunID != run.ID {
+			t.Fatalf("claim = %+v", j)
+		}
+		wantAt := time.Now().Add(2 * time.Hour).Truncate(time.Minute)
+		msg := "You've hit your usage limit. Try again at " + wantAt.Format("3:04 PM") + "."
+		e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
+		if _, err := e.mock.Launch(e.ctx, j); err != nil {
+			t.Fatal(err)
+		}
+		got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
+		if got == nil || got.Status != store.StatusQueued || got.RateLimitRetries != 1 {
+			t.Fatalf("publish finish = %+v, want queued", got)
+		}
+		if got.RetryAfter == nil || !got.RetryAfter.Equal(wantAt.UTC()) {
+			t.Fatalf("publish retry_after = %v, want %v", got.RetryAfter, wantAt.UTC())
+		}
+	})
+}

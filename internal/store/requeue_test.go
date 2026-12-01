@@ -643,3 +643,82 @@ func TestStaleRequeueVerdictIsNotReused(t *testing.T) {
 		})
 	}
 }
+
+func TestRequeueOnRateLimitWithRetryAfter(t *testing.T) {
+	t.Run("future retry_after sets job and cooldown deadline", func(t *testing.T) {
+		e := newRequeueEnv(t, true, 3)
+		j := e.add(CreateJobParams{RequestID: "a", Pool: "p"})
+		c := e.claim()
+		want := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Second)
+		out, err := e.st.RequeueOnRateLimitWithRetryAfter(e.ctx, c.ID, c.ClaimedBy, "agent exited with code 1: You've hit your usage limit", "overall: FAIL", "codex:quota_limit", &want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.Requeued || out.Job.Status != StatusQueued {
+			t.Fatalf("not requeued: %+v", out)
+		}
+		if out.Job.RetryAfter == nil || !out.Job.RetryAfter.Equal(want) {
+			t.Fatalf("retry_after = %v, want %v", out.Job.RetryAfter, want)
+		}
+		cds, err := e.st.ListCooldowns(e.ctx)
+		if err != nil || len(cds) != 1 || !cds[0].ActiveUntil.Equal(want) {
+			t.Fatalf("cooldowns = %+v err=%v, want active_until=%v", cds, err, want)
+		}
+		if got := e.job(j.ID); got.RetryAfter == nil || !got.RetryAfter.Equal(want) {
+			t.Fatalf("stored retry_after = %v, want %v", got.RetryAfter, want)
+		}
+	})
+
+	t.Run("past retry_after falls back to cooldown backoff", func(t *testing.T) {
+		e := newRequeueEnv(t, true, 3)
+		e.add(CreateJobParams{RequestID: "a", Pool: "p"})
+		c := e.claim()
+		past := time.Now().UTC().Add(-10 * time.Minute)
+		before := time.Now().UTC()
+		out, err := e.st.RequeueOnRateLimitWithRetryAfter(e.ctx, c.ID, c.ClaimedBy, "usage limit", "overall: FAIL", "codex:quota_limit", &past)
+		after := time.Now().UTC()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.Requeued || out.Job.RetryAfter == nil {
+			t.Fatalf("not requeued: %+v", out)
+		}
+		minWant := before.Add(4*time.Minute + 50*time.Second)
+		maxWant := after.Add(5*time.Minute + 10*time.Second)
+		if out.Job.RetryAfter.Before(minWant) || out.Job.RetryAfter.After(maxWant) {
+			t.Fatalf("retry_after = %v, want fallback backoff in [%v, %v]", out.Job.RetryAfter, minWant, maxWant)
+		}
+	})
+
+	t.Run("concurrent hit extends active cooldown when parsed retry_after is later", func(t *testing.T) {
+		e := newRequeueEnv(t, true, 3)
+		e.add(CreateJobParams{RequestID: "a", Pool: "p"})
+		e.add(CreateJobParams{RequestID: "b", Pool: "p"})
+		j1 := e.claim()
+		j2 := e.claim()
+		if j1 == nil || j2 == nil {
+			t.Fatalf("expected two concurrent claims: j1=%v j2=%v", j1, j2)
+		}
+		// First job hits without retry_after (5m backoff).
+		out1, err := e.st.RequeueOnRateLimitWithRetryAfter(e.ctx, j1.ID, j1.ClaimedBy, "429", "overall: FAIL", "codex:http_429", nil)
+		if err != nil || !out1.Requeued {
+			t.Fatalf("j1: out=%+v err=%v", out1, err)
+		}
+		// Concurrent second job hits with an explicit 3h retry_after.
+		later := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Second)
+		out2, err := e.st.RequeueOnRateLimitWithRetryAfter(e.ctx, j2.ID, j2.ClaimedBy, "usage limit", "overall: FAIL", "codex:quota_limit", &later)
+		if err != nil || !out2.Requeued {
+			t.Fatalf("j2: out=%+v err=%v", out2, err)
+		}
+		if out2.Job.RetryAfter == nil || !out2.Job.RetryAfter.Equal(later) {
+			t.Fatalf("j2 retry_after = %v, want %v", out2.Job.RetryAfter, later)
+		}
+		cds, err := e.st.ListCooldowns(e.ctx)
+		if err != nil || len(cds) != 1 {
+			t.Fatalf("cooldowns = %+v err=%v", cds, err)
+		}
+		if cds[0].ConsecutiveHits != 1 || !cds[0].ActiveUntil.Equal(later) {
+			t.Fatalf("cooldown = %+v, want hits=1 active_until=%v", cds[0], later)
+		}
+	})
+}
