@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
@@ -92,6 +93,9 @@ func (c *hostChecker) sweep(ctx context.Context, only string) {
 		c.reportIncidents(ctx)
 	}
 	c.wake()
+	if only == "" {
+		c.reportPreparationLimits(ctx)
+	}
 }
 
 func (c *hostChecker) probe(ctx context.Context, h store.HostGateState) error {
@@ -175,6 +179,33 @@ func (c *hostChecker) reportIncidents(ctx context.Context) {
 				continue
 			}
 			c.report(ctx, h, "host_hold_24h", fmt.Sprintf("host %s held=%v unreconciled=%v", host, held, unresolved), now)
+		}
+	}
+}
+
+func (c *hostChecker) reportPreparationLimits(ctx context.Context) {
+	pending, err := c.store.PendingPreparationLimitReports(ctx)
+	if err != nil {
+		c.logger.Printf("host gate list preparation limits: %v", err)
+		return
+	}
+	for host, reports := range pending {
+		ids := make([]int64, 0, len(reports))
+		keys := make([]string, 0, len(reports))
+		for _, report := range reports {
+			ids = append(ids, report.JobID)
+			keys = append(keys, report.Key)
+		}
+		key := fmt.Sprintf("host-gate:prepare-limit:%x", sha256.Sum256([]byte(strings.Join(keys, "\n"))))
+		if err := reportChecked(ctx, c.notifier, Report{
+			DedupKey: key, EventID: key, Kind: "host_hold_expired", Timestamp: time.Now().UTC(),
+			Message: fmt.Sprintf("host %s jobs %v reached the preparation failure limit. Inspect preparation, then resume-preparation or cancel.", host, ids),
+		}); err != nil {
+			c.logger.Printf("host gate report %q: %v", key, err)
+			continue
+		}
+		if err := c.store.MarkPreparationLimitsReported(ctx, reports); err != nil {
+			c.logger.Printf("host gate record report %q: %v", key, err)
 		}
 	}
 }

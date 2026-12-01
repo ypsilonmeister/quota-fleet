@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -221,5 +222,79 @@ func TestStagingDisconnectPreservesDescendants(t *testing.T) {
 				t.Errorf("child after staging disconnect: %#v %v", got, err)
 			}
 		})
+	}
+}
+
+type preparationLimitNotifier struct {
+	recordingNotifier
+	fail bool
+}
+
+func (n *preparationLimitNotifier) Report(ctx context.Context, report Report) error {
+	if err := n.recordingNotifier.Report(ctx, report); err != nil {
+		return err
+	}
+	if n.fail {
+		return errors.New("notification sink unavailable")
+	}
+	return nil
+}
+
+func TestHostGateReportsPreparationLimitsByHostAndRetries(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	cfg := &config.Config{
+		Hosts:    map[string]config.HostConfig{"worker": {OS: "linux"}},
+		HostGate: config.HostGateConfig{PrepareRetry: true},
+	}
+	st, err := store.Open(ctx, path, store.Options{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	var ids []int64
+	for i := range 2 {
+		job, _, err := st.CreateJob(ctx, store.CreateJobParams{
+			RequestID: fmt.Sprintf("job-%d", i), Title: "job", Host: "worker",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, job.ID)
+		for range config.HostGatePrepareLimit {
+			claim, ok, err := st.Claim(ctx, 3)
+			if err != nil || !ok || claim.ID != job.ID {
+				t.Fatalf("claim %d: %v %v", job.ID, ok, err)
+			}
+			if _, err := st.RetryPreparation(ctx, claim, false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, "UPDATE host_gate SET backoff_until=0 WHERE host='worker'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	notifier := &preparationLimitNotifier{fail: true}
+	checker := &hostChecker{store: st, notifier: notifier, logger: discardLogger()}
+	checker.reportPreparationLimits(ctx)
+	notifier.fail = false
+	checker.reportPreparationLimits(ctx)
+	checker.reportPreparationLimits(ctx)
+	reports := notifier.Reports()
+	if len(reports) != 2 {
+		t.Fatalf("expected one failed and one delivered report, got %#v", reports)
+	}
+	if reports[0].EventID == "" || reports[0].EventID != reports[1].EventID {
+		t.Fatalf("event ID changed on retry: %#v", reports)
+	}
+	if reports[1].Kind != "host_hold_expired" || !strings.Contains(reports[1].Message, fmt.Sprintf("host worker jobs %v", ids)) {
+		t.Fatalf("expected both jobs in one host report: %#v", reports[1])
 	}
 }

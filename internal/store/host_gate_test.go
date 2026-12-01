@@ -222,6 +222,14 @@ func TestHostGatePreparationRetryAndUncertainLaunch(t *testing.T) {
 		if err != nil || reset.Status != StatusQueued || reset.Attempts != 0 || reset.ID != j.ID || reset.Host != j.Host {
 			t.Fatalf("prepare reset: %#v %v", reset, err)
 		}
+		pending, err := st.PendingPreparationLimitReports(ctx)
+		want := 0
+		if failure == config.HostGatePrepareLimit {
+			want = 1
+		}
+		if err != nil || len(pending["a"]) != want {
+			t.Fatalf("pending after %d failures: %v %v", failure, pending, err)
+		}
 		h, err := st.HostGateStates(ctx)
 		if err != nil || h["a"].BackoffUntil-h["a"].BackoffAt != int64(60<<(failure-1)) {
 			t.Fatalf("backoff at failure %d: %#v %v", failure, h["a"], err)
@@ -235,6 +243,17 @@ func TestHostGatePreparationRetryAndUncertainLaunch(t *testing.T) {
 	}
 	if _, ok, err := st.ClaimByID(ctx, parent.ID, 3); ok || !errors.Is(err, ErrHostGateBlocked) {
 		t.Fatalf("review limit after backoff: %v %v", ok, err)
+	}
+	pending, err := st.PendingPreparationLimitReports(ctx)
+	if err != nil || len(pending["a"]) != 1 || pending["a"][0].JobID != parent.ID {
+		t.Fatalf("pending limit: %v %v", pending, err)
+	}
+	if err := st.MarkPreparationLimitsReported(ctx, pending["a"]); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = st.PendingPreparationLimitReports(ctx)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("reported limit is still pending: %v %v", pending, err)
 	}
 	got, err := st.GetJob(ctx, child.ID)
 	if err != nil || got.Status != StatusWaiting || *got.ParentID != parent.ID {
@@ -374,5 +393,51 @@ func TestHostGateReleasedQuotaHoldOmittedFromPace(t *testing.T) {
 	observeHostForTest(t, st, "a", time.Now(), true)
 	if loads, err := st.ActivePoolLoads(ctx); err != nil || loads["p"] != 1 {
 		t.Fatalf("recovered host missing from pace: %v %v", loads, err)
+	}
+}
+
+func TestHostGateOutageKeepsJobsOnOriginalHostUntilRecovery(t *testing.T) {
+	ctx := context.Background()
+	st := hostGateTestStore(t, filepath.Join(t.TempDir(), "fleet.db"), "enforce", true)
+	at := time.Now().Add(-time.Minute)
+	for i := range 2 {
+		observeHostForTest(t, st, "a", at.Add(time.Duration(i)*time.Second), false)
+		observeHostForTest(t, st, "b", at.Add(time.Duration(i)*time.Second), true)
+	}
+
+	var held []*Job
+	for i := range 8 {
+		held = append(held, hostGateJob(t, st, fmt.Sprintf("outage-%d", i), "a", nil))
+	}
+	child := hostGateJob(t, st, "child", "a", &held[0].ID)
+	healthy := hostGateJob(t, st, "healthy", "b", nil)
+	job, ok, err := st.Claim(ctx, 3)
+	if err != nil || !ok || job.ID != healthy.ID {
+		t.Fatalf("healthy host claim behind held jobs: %#v %v %v", job, ok, err)
+	}
+	if job, ok, err := st.Claim(ctx, 3); err != nil || ok {
+		t.Fatalf("outage job claimed despite spare capacity: %#v %v %v", job, ok, err)
+	}
+	for _, original := range held {
+		if _, ok, err := st.ClaimByID(ctx, original.ID, 3); ok || !errors.Is(err, ErrHostGateBlocked) {
+			t.Fatalf("explicit claim for %d: %v %v", original.ID, ok, err)
+		}
+		got, err := st.GetJob(ctx, original.ID)
+		if err != nil || got.Status != StatusQueued || got.Host != "a" || got.Attempts != 0 {
+			t.Fatalf("held job changed: %#v %v", got, err)
+		}
+	}
+	if got, err := st.GetJob(ctx, child.ID); err != nil || got.Status != StatusWaiting {
+		t.Fatalf("child changed during outage: %#v %v", got, err)
+	}
+
+	observeHostForTest(t, st, "a", at.Add(2*time.Second), true)
+	if _, ok, err := st.Claim(ctx, 3); err != nil || ok {
+		t.Fatalf("released after a single success: %v %v", ok, err)
+	}
+	observeHostForTest(t, st, "a", at.Add(3*time.Second), true)
+	job, ok, err = st.Claim(ctx, 3)
+	if err != nil || !ok || job.ID != held[0].ID || job.Host != "a" {
+		t.Fatalf("same job was not released on its original host: %#v %v %v", job, ok, err)
 	}
 }
