@@ -174,11 +174,16 @@ func (s *Store) RecoverCooldowns(ctx context.Context, snap *quota.Snapshot, opts
 	return nil
 }
 
-func (s *Store) recordCooldown(ctx context.Context, conn *sql.Conn, job *Job, pattern string, now time.Time) (*quota.CooldownState, bool, error) {
+func (s *Store) recordCooldown(ctx context.Context, conn *sql.Conn, job *Job, pattern string, now time.Time, retryAfter *time.Time) (*quota.CooldownState, bool, error) {
 	pool := s.cooldownPool(job.Pool, job.Agent, job.Model)
 	p, enabled := s.CooldownPolicy(pool)
 	if !enabled {
 		return nil, false, nil
+	}
+	var parsedUntil time.Time
+	hasRetryAfter := retryAfter != nil && retryAfter.After(now)
+	if hasRetryAfter {
+		parsedUntil = retryAfter.UTC()
 	}
 	c, err := scanCooldown(conn.QueryRowContext(ctx, "SELECT "+cooldownColumns+" FROM pool_cooldowns WHERE pool=?", pool))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -186,6 +191,11 @@ func (s *Store) recordCooldown(ctx context.Context, conn *sql.Conn, job *Job, pa
 	}
 	at := formatTime(now)
 	if c.Active(now) && (job.ClaimedAt == nil || !job.ClaimedAt.After(c.TriggeredAt)) {
+		if hasRetryAfter && parsedUntil.After(c.ActiveUntil) {
+			c.ActiveUntil = parsedUntil
+			_, err = conn.ExecContext(ctx, `UPDATE pool_cooldowns SET active_until=?, last_job_id=?, last_agent=?, last_pattern=?, updated_at=? WHERE pool=?`, formatTime(parsedUntil), job.ID, job.Agent, pattern, at, pool)
+			return &c, false, err
+		}
 		_, err = conn.ExecContext(ctx, `UPDATE pool_cooldowns SET last_job_id=?, last_agent=?, last_pattern=?, updated_at=? WHERE pool=?`, job.ID, job.Agent, pattern, at, pool)
 		return &c, false, err
 	}
@@ -203,6 +213,9 @@ func (s *Store) recordCooldown(ctx context.Context, conn *sql.Conn, job *Job, pa
 		}
 	}
 	until := now.Add(duration)
+	if hasRetryAfter && parsedUntil.After(until) {
+		until = parsedUntil
+	}
 	c = quota.CooldownState{Pool: pool, ActiveUntil: until, TriggeredAt: now, ConsecutiveHits: hits, LastJobID: &job.ID, LastAgent: job.Agent, LastPattern: pattern, UpdatedAt: now}
 	_, err = conn.ExecContext(ctx, `INSERT INTO pool_cooldowns (`+cooldownColumns+`) VALUES (?,?,?,?,?,?,?,NULL,'',?)
 	ON CONFLICT(pool) DO UPDATE SET active_until=excluded.active_until, triggered_at=excluded.triggered_at,

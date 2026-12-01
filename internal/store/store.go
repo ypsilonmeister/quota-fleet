@@ -794,7 +794,7 @@ func (s *Store) FailWithCooldown(ctx context.Context, jobID int64, claimToken, r
 
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
 		var err error
-		out, err = s.failClaimedTx(ctx, conn, changes, jobID, claimToken, reason, resultText, pattern, time.Now().UTC())
+		out, err = s.failClaimedTx(ctx, conn, changes, jobID, claimToken, reason, resultText, pattern, time.Now().UTC(), nil)
 		return err
 	})
 	if err != nil {
@@ -805,7 +805,7 @@ func (s *Store) FailWithCooldown(ctx context.Context, jobID int64, claimToken, r
 
 // failClaimedTx moves a claimed job to failed inside an open write transaction, cascades
 // the cancellation to waiting descendants, and records a pool cooldown when pattern is set.
-func (s *Store) failClaimedTx(ctx context.Context, conn *sql.Conn, changes *[]statusChange, jobID int64, claimToken, reason, resultText, pattern string, now time.Time) (*FailResult, error) {
+func (s *Store) failClaimedTx(ctx context.Context, conn *sql.Conn, changes *[]statusChange, jobID int64, claimToken, reason, resultText, pattern string, now time.Time, retryAfter *time.Time) (*FailResult, error) {
 	out := &FailResult{}
 	nowStr := formatTime(now)
 
@@ -846,7 +846,7 @@ func (s *Store) failClaimedTx(ctx context.Context, conn *sql.Conn, changes *[]st
 		return nil, err
 	}
 	if pattern != "" && s.CooldownsEnabled() {
-		c, started, err := s.recordCooldown(ctx, conn, job, pattern, now)
+		c, started, err := s.recordCooldown(ctx, conn, job, pattern, now, retryAfter)
 		if err != nil {
 			return nil, err
 		}

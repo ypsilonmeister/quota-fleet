@@ -15,32 +15,63 @@ import (
 )
 
 var rateLimitPatterns = map[string]*regexp.Regexp{
-	"claude": regexp.MustCompile(`(?i)(you've hit your.*limit|usage limit reached|rate_limit_error|api error:\s*429|anthropic.*429.*too many requests)`),
-	"codex":  regexp.MustCompile(`(?i)(you've hit your usage limit|usage_limit_reached|rate_limit_exceeded|exceeded your current quota|status\s*429.*too many requests|http[/ ]?[\d.]*\s+429)`),
-	"agy":    regexp.MustCompile(`(?i)(RESOURCE_EXHAUSTED|quota exceeded|rate.?limit.*exceeded|429 too many requests|status[:= ]+429)`),
+	// Note: Claude's monthly/channel spend limits are intentionally included (matching base
+	// behavior); requeue attempts remain bounded by max_retries and pool cooldown.
+	"claude": regexp.MustCompile(`(?i)(you(?:['’]ve| have) (?:hit|reached) your (?:(?:(?:org(?:anization)?|channel|account|workspace)['’]s\s+)?(?:(?:5[- ]hour|weekly|daily|monthly|session|message|usage|credit|spend|extra|individual|opus|sonnet|haiku|fable|fast|rate)\s+)*limit\b|team['’]s pooled group budget\b)|usage limit reached|rate_limit_error|api error:\s*429|anthropic.*429.*too many requests)`),
+	"codex":  regexp.MustCompile(`(?i)(you(?:['’]ve| have) hit your usage limit|usage_limit_reached|rate_limit_exceeded|exceeded your current quota|status\s*429.*too many requests|http[/ ]?[\d.]*\s+429)`),
+	"agy":    regexp.MustCompile(`(?i)(RESOURCE_EXHAUSTED|you have exhausted your capacity on this model|quota exceeded|rate[-_ ]?limits?(?:\s+(?:for\s+this\s+model|has\s+been))?\s+exceeded|rate_limit_exceeded|429 too many requests|status[:= ]+429)`),
 	"":       regexp.MustCompile(`(?i)(429 too many requests|rate_limit_exceeded|rate_limit_error|usage_limit_reached|RESOURCE_EXHAUSTED)`),
 }
 
-var nonProviderOutput = regexp.MustCompile(`(?i)^\s*(--- FAIL:|FAIL\b|[+-]{1,3}\s|npm\b|gh:|(?:curl|wget|fetch|tool output)\b|\x60)|\b(?:api\.github\.com|registry\.npmjs\.org|npm ERR!)\b`)
+var nonProviderOutput = regexp.MustCompile(`(?i)^\s*(?:--- FAIL:|FAIL\b|(?-i:FAILED\b)|AssertionError:|[+-]{1,3}\s|npm\b|gh:|(?:curl|wget|fetch|tool output)\b|\x60|[^\s:]*[/\\][^\s:]+:\d+(?::\d+)?:|[^\s:/\\]+\.(?:go|md|txt|json|ya?ml|toml|py|ts|tsx|js|jsx|rs|java|rb|sh|c|cc|cpp|h|hpp|sql|html|css|log|rst|xml|csv|env|conf|cfg|ini|lock|mod|sum):\d+(?::\d+)?:)|\b(?:api\.github\.com|registry\.npmjs\.org|npm ERR!)\b`)
 
 var quotedOutput = regexp.MustCompile(`^\s*["']`)
 var jsonField = regexp.MustCompile(`^\s*"[^"]+"\s*:`)
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+var exitCodePrefixRe = regexp.MustCompile(`^agent exited with code \d+:\s*`)
 
-// Detect only in the final CLI output. Custom patterns replace the built-in set.
-func detectRateLimit(agent string, cfg config.AgentConfig, state adapter.RunState, ev adapter.Evidence, evaluatorFailed bool) string {
+type rateLimitMatch struct {
+	Pattern    string
+	RetryAfter *time.Time
+}
+
+func canonicalRateLimitProvider(agent string) string {
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "claude":
+		return "claude"
+	case "codex":
+		return "codex"
+	case "agy", "gemini":
+		return "agy"
+	default:
+		return ""
+	}
+}
+
+func stripANSI(s string) string {
+	if !strings.ContainsRune(s, '\x1b') {
+		return s
+	}
+	return ansiEscapeRe.ReplaceAllString(s, "")
+}
+
+// Detect only in the final CLI output (falling back to lastError when evidence logs
+// are empty). Custom patterns replace the built-in set.
+func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunState, ev adapter.Evidence, evaluatorFailed bool, lastError string, now time.Time) rateLimitMatch {
 	if state.ExitCodeUnknown {
 		if !evaluatorFailed {
-			return ""
+			return rateLimitMatch{}
 		}
 	} else {
 		if state.ExitCode == 0 {
-			return ""
+			return rateLimitMatch{}
 		}
 		if slices.Contains(cfg.RateLimitExitCodes, state.ExitCode) {
-			return fmt.Sprintf("exit_code:%d", state.ExitCode)
+			return rateLimitMatch{Pattern: fmt.Sprintf("exit_code:%d", state.ExitCode)}
 		}
 	}
-	pattern := rateLimitPatterns[agent]
+	provider := canonicalRateLimitProvider(agent)
+	pattern := rateLimitPatterns[provider]
 	if pattern == nil {
 		pattern = rateLimitPatterns[""]
 	}
@@ -49,8 +80,18 @@ func detectRateLimit(agent string, cfg config.AgentConfig, state adapter.RunStat
 		customPatterns[i], _ = regexp.Compile(raw) // fleet.yaml validation reports invalid patterns
 	}
 
-	for _, tail := range []string{ev.ErrLogTail, ev.FinalReport} {
+	tails := []string{ev.ErrLogTail, ev.FinalReport}
+	// Never classify evaluator failure summaries (e.g. "acceptance criteria failed: ...")
+	// as provider rate-limit output when the agent produced no logs.
+	if !evaluatorFailed && strings.TrimSpace(ev.ErrLogTail) == "" && strings.TrimSpace(ev.FinalReport) == "" && strings.TrimSpace(lastError) != "" {
+		tails = append(tails, exitCodePrefixRe.ReplaceAllString(lastError, ""))
+	}
+
+	for _, tail := range tails {
 		tail = strings.TrimRight(tail, "\r\n")
+		if tail == "" {
+			continue
+		}
 		var longFinalLine string
 		if len(tail) > 4096 {
 			start := len(tail) - 4096
@@ -60,7 +101,7 @@ func detectRateLimit(agent string, cfg config.AgentConfig, state adapter.RunStat
 				if _, rest, ok := strings.Cut(clipped, "\n"); ok {
 					clipped = rest
 				} else {
-					longFinalLine = tail[strings.LastIndexByte(tail[:start], '\n')+1:]
+					longFinalLine = strings.TrimRight(stripANSI(tail[strings.LastIndexByte(tail[:start], '\n')+1:]), "\r")
 				}
 			}
 			tail = clipped
@@ -68,6 +109,9 @@ func detectRateLimit(agent string, cfg config.AgentConfig, state adapter.RunStat
 		lines := strings.Split(tail, "\n")
 		if len(lines) > 30 {
 			lines = lines[len(lines)-30:]
+		}
+		for i := range lines {
+			lines[i] = strings.TrimRight(stripANSI(lines[i]), "\r")
 		}
 		for i := len(lines) - 1; i >= 0; i-- {
 			line := lines[i]
@@ -82,52 +126,69 @@ func detectRateLimit(agent string, cfg config.AgentConfig, state adapter.RunStat
 				}
 				// Codex command output can contain arbitrary HTTP headers.
 				// Require an error envelope for generic HTTP status signatures.
-				match := pattern.FindString(line)
-				if match != "" {
+				matchLoc := pattern.FindStringIndex(line)
+				if matchLoc != nil {
+					match := line[matchLoc[0]:matchLoc[1]]
 					normalized := strings.ToLower(match)
+					lowerLine := strings.ToLower(line)
 					if strings.HasPrefix(normalized, "http") &&
-						!strings.Contains(strings.ToLower(line), "error") &&
-						!strings.Contains(strings.ToLower(line), "openai") {
+						!strings.Contains(lowerLine, "error") &&
+						!strings.Contains(lowerLine, "openai") {
 						continue
+					}
+					if normalized == "quota exceeded" && strings.Contains(lowerLine, "disk quota exceeded") {
+						continue
+					}
+					var retryAfter *time.Time
+					if isTrustedRetryAfterLine(line, matchLoc[0]) {
+						retryAfter = parseProviderRetryAfter(provider, lines, i, now)
 					}
 					switch {
 					case strings.Contains(normalized, "429"):
-						return agent + ":http_429"
+						return rateLimitMatch{Pattern: agent + ":http_429", RetryAfter: retryAfter}
 					default:
-						return agent + ":quota_limit"
+						return rateLimitMatch{Pattern: agent + ":quota_limit", RetryAfter: retryAfter}
 					}
 				}
 			} else {
 				for j, re := range customPatterns {
 					if re != nil && re.MatchString(line) {
-						return fmt.Sprintf("custom:%d", j+1)
+						return rateLimitMatch{
+							Pattern:    fmt.Sprintf("custom:%d", j+1),
+							RetryAfter: parseProviderRetryAfter(provider, lines, i, now),
+						}
 					}
 				}
 			}
 		}
 	}
-	return ""
+	return rateLimitMatch{}
 }
 
 func (s *Shepherd) failExited(ctx context.Context, job *store.Job, state adapter.RunState, ev adapter.Evidence, evaluatorFailed bool, reason, result string) (*store.FailResult, error) {
-	pattern := ""
+	var match rateLimitMatch
 	if cfg := s.config; cfg != nil {
 		pool := job.Pool
 		if pool == "" {
 			pool = quota.ResolvePoolByAppliesTo(cfg.Pools, job.Agent, job.Model)
 		}
 		if _, defined := cfg.Pools[pool]; defined && cfg.CooldownFor(pool).Enabled {
-			pattern = detectRateLimit(job.Agent, cfg.Agents[job.Agent], state, ev, evaluatorFailed)
+			nowFn := s.now
+			if nowFn == nil {
+				nowFn = time.Now
+			}
+			match = classifyRateLimit(job.Agent, cfg.Agents[job.Agent], state, ev, evaluatorFailed, reason, nowFn())
 		}
 	}
+	pattern := match.Pattern
 	var (
 		out *store.FailResult
 		err error
 	)
 	if pattern != "" {
-		// Issue #56: the Store decides in one transaction whether the job goes back to
+		// Issue #56 / #78: the Store decides in one transaction whether the job goes back to
 		// queued (policy, retry budget, chain run state) or fails as before.
-		out, err = s.store.RequeueOnRateLimit(ctx, job.ID, job.ClaimedBy, reason, result, pattern)
+		out, err = s.store.RequeueOnRateLimitWithRetryAfter(ctx, job.ID, job.ClaimedBy, reason, result, pattern, match.RetryAfter)
 	} else {
 		out, err = s.store.FailWithCooldown(ctx, job.ID, job.ClaimedBy, reason, result, pattern)
 	}

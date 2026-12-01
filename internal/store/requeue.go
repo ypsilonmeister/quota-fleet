@@ -74,6 +74,13 @@ func jobChainStep(ctx context.Context, conn *sql.Conn, jobID int64) (string, err
 //
 // FailResult.Requeued tells the caller whether the job is still live (no delivery).
 func (s *Store) RequeueOnRateLimit(ctx context.Context, jobID int64, claimToken, reason, resultText, pattern string) (*FailResult, error) {
+	return s.RequeueOnRateLimitWithRetryAfter(ctx, jobID, claimToken, reason, resultText, pattern, nil)
+}
+
+// RequeueOnRateLimitWithRetryAfter behaves like RequeueOnRateLimit, using the later of
+// retryAfterAt (when non-nil) and the exponential cooldown backoff as the cooldown and
+// retry_after deadline (Issue #78).
+func (s *Store) RequeueOnRateLimitWithRetryAfter(ctx context.Context, jobID int64, claimToken, reason, resultText, pattern string, retryAfterAt *time.Time) (*FailResult, error) {
 	var out *FailResult
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
 		out = nil
@@ -94,14 +101,14 @@ func (s *Store) RequeueOnRateLimit(ctx context.Context, jobID int64, claimToken,
 		pool := s.cooldownPool(job.Pool, job.Agent, job.Model)
 		dec := s.requeueDecision(job, pool, step)
 		if !dec.Requeue || pattern == "" {
-			out, err = s.failClaimedTx(ctx, conn, changes, jobID, claimToken, reason, resultText, pattern, now)
+			out, err = s.failClaimedTx(ctx, conn, changes, jobID, claimToken, reason, resultText, pattern, now, retryAfterAt)
 			return err
 		}
 
 		if terminal, runStatus, err := jobChainRunTerminal(ctx, conn, jobID); err != nil {
 			return err
 		} else if terminal {
-			c, started, err := s.recordCooldown(ctx, conn, job, pattern, now)
+			c, started, err := s.recordCooldown(ctx, conn, job, pattern, now, retryAfterAt)
 			if err != nil {
 				return err
 			}
@@ -118,11 +125,11 @@ func (s *Store) RequeueOnRateLimit(ctx context.Context, jobID int64, claimToken,
 
 		if job.RateLimitRetries >= dec.MaxRetries {
 			exhausted := fmt.Sprintf("rate limit retries exhausted (%d/%d): %s", job.RateLimitRetries, dec.MaxRetries, reason)
-			out, err = s.failClaimedTx(ctx, conn, changes, jobID, claimToken, exhausted, resultText, pattern, now)
+			out, err = s.failClaimedTx(ctx, conn, changes, jobID, claimToken, exhausted, resultText, pattern, now, retryAfterAt)
 			return err
 		}
 
-		c, started, err := s.recordCooldown(ctx, conn, job, pattern, now)
+		c, started, err := s.recordCooldown(ctx, conn, job, pattern, now, retryAfterAt)
 		if err != nil {
 			return err
 		}
@@ -132,6 +139,8 @@ func (s *Store) RequeueOnRateLimit(ctx context.Context, jobID int64, claimToken,
 		if c != nil {
 			lastError += " [" + c.Reason() + "]"
 			retryAfter = formatTime(c.ActiveUntil)
+		} else if retryAfterAt != nil && retryAfterAt.After(now) {
+			retryAfter = formatTime(retryAfterAt.UTC())
 		}
 		res, err := conn.ExecContext(ctx, `
 			UPDATE jobs
