@@ -657,7 +657,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 			}
 		})
 
-		t.Run("genuine provider error on_rate_limit fail still respects non-weekly 24h cap", func(t *testing.T) {
+		t.Run("genuine provider error with explicit date within 7d applies parsed cooldown", func(t *testing.T) {
 			e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
 			if _, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "real-fail", Title: "real-fail", Agent: "codex", OnRateLimit: store.OnRateLimitFail}); err != nil {
 				t.Fatal(err)
@@ -677,10 +677,66 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 			if err != nil || len(cds) != 1 {
 				t.Fatalf("cooldowns = %+v err=%v", cds, err)
 			}
-			if wait := time.Until(cds[0].ActiveUntil); wait > time.Hour {
-				t.Fatalf("non-weekly 6d date must fall back to backoff, got cooldown %s", wait)
+			if wait := time.Until(cds[0].ActiveUntil); wait < 5*24*time.Hour || wait > 7*24*time.Hour {
+				t.Fatalf("6d explicit date on trusted error line must set ~6d cooldown, got %s", wait)
 			}
 		})
+
+		t.Run("genuine provider error with explicit date beyond 7d falls back to backoff", func(t *testing.T) {
+			e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
+			if _, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "real-fail-10d", Title: "real-fail-10d", Agent: "codex", OnRateLimit: store.OnRateLimitFail}); err != nil {
+				t.Fatal(err)
+			}
+			j := e.claim()
+			beyond7d := time.Now().Add(10 * 24 * time.Hour).Format("Jan 2, 2006 3:04 PM")
+			e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{
+				FinalReport: "ERROR: You've hit your usage limit. Try again at " + beyond7d + ".",
+			}})
+			if _, err := e.mock.Launch(e.ctx, j); err != nil {
+				t.Fatal(err)
+			}
+			got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
+			if got == nil || got.Status != store.StatusFailed {
+				t.Fatalf("finish = %+v, want failed", got)
+			}
+			cds, err := e.st.ListCooldowns(e.ctx)
+			if err != nil || len(cds) != 1 {
+				t.Fatalf("cooldowns = %+v err=%v", cds, err)
+			}
+			if wait := time.Until(cds[0].ActiveUntil); wait > time.Hour {
+				t.Fatalf("10d date must fall back to backoff, got cooldown %s", wait)
+			}
+		})
+	})
+
+	t.Run("codex multi-day reset without weekly wording requeues with parsed retry_after", func(t *testing.T) {
+		e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
+		parent, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "weekly-p", Title: "weekly-p", Agent: "codex"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		child, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "weekly-c", Title: "weekly-c", Agent: "codex", ParentID: &parent.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := e.claim()
+		wantAt := time.Now().Add(72 * time.Hour).Truncate(time.Minute)
+		wantDeadline := wantAt.Add(time.Minute).UTC()
+		msg := "ERROR: You\u2019ve hit your usage limit. Try again at " + wantAt.Format("Jan 2, 2006 3:04 PM") + "."
+		e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
+		if _, err := e.mock.Launch(e.ctx, j); err != nil {
+			t.Fatal(err)
+		}
+		got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
+		if got == nil || got.Status != store.StatusQueued || got.RateLimitRetries != 1 {
+			t.Fatalf("finish = %+v, want queued retry=1", got)
+		}
+		if got.RetryAfter == nil || !got.RetryAfter.Equal(wantDeadline) {
+			t.Fatalf("retry_after = %v, want %v", got.RetryAfter, wantDeadline)
+		}
+		if c, err := e.st.GetJob(e.ctx, child.ID); err != nil || c.Status != store.StatusWaiting {
+			t.Fatalf("child = %+v %v, want waiting", c, err)
+		}
 	})
 
 	t.Run("evaluator failure summary with empty output is not requeued as rate limit", func(t *testing.T) {

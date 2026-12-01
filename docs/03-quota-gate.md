@@ -151,8 +151,9 @@ All keys can be overridden under `pools.<pool>.requeue`. A pool that sets
   `"resets 8pm (Asia/Tokyo)"`), minute-precision clock times are padded by 1m
   and the cooldown deadline is `max(parsed retry-after, configured backoff)`:
   it never waits less than `cooldown.initial` (or the escalated backoff on
-  consecutive hits), and it can exceed `cooldown.max` (capped at 24h by default,
-  or 7d for explicit weekly-limit messages). Past, out-of-range, untrusted, or
+  consecutive hits), and it can exceed `cooldown.max` (capped at 7d for trusted
+  provider error lines with explicit dates or day/hour durations, and 24h for
+  clock-only times or minute/second-only durations). Past, out-of-range, untrusted, or
   unparseable lines fall back to the configured cooldown backoff (default 5m to
   60m). Because the parsed deadline sets the pool cooldown, it also applies when
   the triggering job fails (e.g., `on_rate_limit: fail` or exhausted retries),

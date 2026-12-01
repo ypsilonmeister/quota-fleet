@@ -17,13 +17,13 @@ import (
 var rateLimitPatterns = map[string]*regexp.Regexp{
 	// Note: Claude's monthly/channel spend limits are intentionally included (matching base
 	// behavior); requeue attempts remain bounded by max_retries and pool cooldown.
-	"claude": regexp.MustCompile(`(?i)(you(?:['’]ve| have) (?:hit|reached) your (?:(?:org(?:anization)?|channel|account|workspace)['’]s\s+)?(?:(?:5[- ]hour|weekly|daily|monthly|session|message|usage|credit|spend|extra|opus|sonnet|haiku|fable|fast|rate)\s+)*limit|usage limit reached|rate_limit_error|api error:\s*429|anthropic.*429.*too many requests)`),
+	"claude": regexp.MustCompile(`(?i)(you(?:['’]ve| have) (?:hit|reached) your (?:(?:(?:org(?:anization)?|channel|account|workspace)['’]s\s+)?(?:(?:5[- ]hour|weekly|daily|monthly|session|message|usage|credit|spend|extra|individual|opus|sonnet|haiku|fable|fast|rate)\s+)*limit\b|team['’]s pooled group budget\b)|usage limit reached|rate_limit_error|api error:\s*429|anthropic.*429.*too many requests)`),
 	"codex":  regexp.MustCompile(`(?i)(you(?:['’]ve| have) hit your usage limit|usage_limit_reached|rate_limit_exceeded|exceeded your current quota|status\s*429.*too many requests|http[/ ]?[\d.]*\s+429)`),
 	"agy":    regexp.MustCompile(`(?i)(RESOURCE_EXHAUSTED|you have exhausted your capacity on this model|quota exceeded|rate[-_ ]?limits?(?:\s+(?:for\s+this\s+model|has\s+been))?\s+exceeded|rate_limit_exceeded|429 too many requests|status[:= ]+429)`),
 	"":       regexp.MustCompile(`(?i)(429 too many requests|rate_limit_exceeded|rate_limit_error|usage_limit_reached|RESOURCE_EXHAUSTED)`),
 }
 
-var nonProviderOutput = regexp.MustCompile(`(?i)^\s*(?:--- FAIL:|FAIL\b|(?-i:FAILED\b)|[+-]{1,3}\s|npm\b|gh:|(?:curl|wget|fetch|tool output)\b|\x60|[^\s:]*[/\\][^\s:]+:\d+(?::\d+)?:|[^\s:/\\]+\.(?:go|md|txt|json|ya?ml|toml|py|ts|tsx|js|jsx|rs|java|rb|sh|c|cc|cpp|h|hpp|sql|html|css|log|rst|xml|csv|env|conf|cfg|ini|lock|mod|sum):\d+(?::\d+)?:)|\b(?:api\.github\.com|registry\.npmjs\.org|npm ERR!)\b`)
+var nonProviderOutput = regexp.MustCompile(`(?i)^\s*(?:--- FAIL:|FAIL\b|(?-i:FAILED\b)|AssertionError:|[+-]{1,3}\s|npm\b|gh:|(?:curl|wget|fetch|tool output)\b|\x60|[^\s:]*[/\\][^\s:]+:\d+(?::\d+)?:|[^\s:/\\]+\.(?:go|md|txt|json|ya?ml|toml|py|ts|tsx|js|jsx|rs|java|rb|sh|c|cc|cpp|h|hpp|sql|html|css|log|rst|xml|csv|env|conf|cfg|ini|lock|mod|sum):\d+(?::\d+)?:)|\b(?:api\.github\.com|registry\.npmjs\.org|npm ERR!)\b`)
 
 var quotedOutput = regexp.MustCompile(`^\s*["']`)
 var jsonField = regexp.MustCompile(`^\s*"[^"]+"\s*:`)
