@@ -290,7 +290,7 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn *sql.Conn, now ti
 // claimCandidate picks the oldest claimable queued job (or checks jobID when non-zero).
 // A rate-limit requeued job is claimable only when its pre-computed Gate verdict allows
 // it; otherwise it waits for retry_after and the cooldown of its pool.
-func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Time, id int64, verdicts map[int64]RequeueGateVerdict) (int64, *RequeueGateVerdict, error) {
+func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Time, id int64, verdicts map[int64]RequeueGateVerdict, hosts map[string]HostGateState) (int64, *RequeueGateVerdict, error) {
 	blocked, err := s.blockedCooldownPools(ctx, conn, now, false)
 	if err != nil {
 		return 0, nil, err
@@ -306,8 +306,11 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE status='queued' AND retry_after IS NOT NULL)`).Scan(&waiting); err != nil {
 		return 0, nil, err
 	}
-	q := `SELECT id, pool, agent, model, rate_limit_retries, retry_after, updated_at FROM jobs WHERE status='queued' AND (?=0 OR id=?) ORDER BY created_at,id`
-	if len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 {
+	q := `SELECT j.id, j.pool, j.agent, j.model, j.rate_limit_retries, j.retry_after, j.updated_at, j.host,
+		coalesce(p.failures,0), coalesce(p.repair,0)
+		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
+		WHERE j.status='queued' AND (?=0 OR j.id=?) ORDER BY j.created_at,j.id`
+	if len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() {
 		q += " LIMIT 1"
 	}
 	rows, err := conn.QueryContext(ctx, q, id, id)
@@ -315,13 +318,22 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		return 0, nil, err
 	}
 	defer rows.Close()
+	byID := id != 0
 	for rows.Next() {
-		var pool, agent, model string
+		var pool, agent, model, host string
+		var failures int
+		var repair bool
 		var retries int
 		var retryAfter *string
 		var updatedAt string
-		if err := rows.Scan(&id, &pool, &agent, &model, &retries, &retryAfter, &updatedAt); err != nil {
+		if err := rows.Scan(&id, &pool, &agent, &model, &retries, &retryAfter, &updatedAt, &host, &failures, &repair); err != nil {
 			return 0, nil, err
+		}
+		if reason, _ := s.hostGateReason(hosts[host], failures, repair, now, false); reason != "" {
+			if byID {
+				return 0, nil, fmt.Errorf("%w: %s", ErrHostGateBlocked, reason)
+			}
+			continue
 		}
 		pool = s.cooldownPool(pool, agent, model)
 		waitingRetry := false

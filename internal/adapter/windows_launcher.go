@@ -21,7 +21,11 @@ func windowsRunDir(winWorkdir string, job *store.Job) (string, error) {
 	if job.ID <= 0 {
 		return "", errors.New("adapter: job id must be positive")
 	}
-	return joinWindowsPath(winWorkdir, fmt.Sprintf(`%s\%d`, strings.ReplaceAll(runArtifactsRunsRel, "/", `\`), job.ID)), nil
+	dir := joinWindowsPath(winWorkdir, fmt.Sprintf(`%s\%d`, strings.ReplaceAll(runArtifactsRunsRel, "/", `\`), job.ID))
+	if job.LaunchTracked {
+		dir = joinWindowsPath(dir, attemptDirName(job))
+	}
+	return dir, nil
 }
 
 // windowsDefaultArtifactFiles lists the standard files checked on Windows hosts during CollectEvidence.
@@ -70,7 +74,7 @@ func (w *windowsLauncher) PrepareWorkdir(ctx context.Context, host config.HostCo
 		mkCmd := wrapPowerShellCommand(fmt.Sprintf("New-Item -ItemType Directory -Force -Path %s | Out-Null", psExpr(winWorkdir)))
 		res, err := w.transport.Run(ctx, host, mkCmd)
 		if err != nil {
-			return fmt.Errorf("prepare windows workdir mkdir: %w", err)
+			return preparationTransportError("prepare windows workdir mkdir", err)
 		}
 		if res.ExitCode != 0 {
 			return fmt.Errorf("prepare windows workdir mkdir failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
@@ -88,7 +92,7 @@ func (w *windowsLauncher) PrepareWorkdir(ctx context.Context, host config.HostCo
 	checkCmd := wrapPowerShellCommand(fmt.Sprintf("if (Test-Path -LiteralPath %s) { exit 0 } else { exit 1 }", psExpr(gitMarker)))
 	checkRes, err := w.transport.Run(ctx, host, checkCmd)
 	if err != nil {
-		return fmt.Errorf("check existing windows worktree: %w", err)
+		return preparationTransportError("check existing windows worktree", err)
 	}
 	if checkRes.ExitCode == 0 {
 		return nil
@@ -143,7 +147,7 @@ func (w *windowsLauncher) PrepareWorkdir(ctx context.Context, host config.HostCo
 
 	res, err := w.transport.Run(ctx, host, wrapPowerShellCommand(psAdd))
 	if err != nil {
-		return fmt.Errorf("windows git worktree add: %w", err)
+		return preparationTransportError("windows git worktree add", err)
 	}
 	if res.ExitCode != 0 {
 		return fmt.Errorf("windows git worktree add failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
@@ -162,7 +166,7 @@ func (w *windowsLauncher) runOwnerFixup(ctx context.Context, host config.HostCon
 	cmd := buildOwnerFixupCommand(host, targets)
 	res, err := w.transport.Run(ctx, host, cmd)
 	if err != nil {
-		return fmt.Errorf("windows owner fixup: %w", err)
+		return preparationTransportError("windows owner fixup", err)
 	}
 	if res.ExitCode != 0 {
 		return fmt.Errorf("windows owner fixup failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
@@ -260,16 +264,16 @@ func (w *windowsLauncher) Launch(ctx context.Context, host config.HostConfig, jo
 	)
 	launchRes, err := w.transport.Run(ctx, host, wrapPowerShellCommand(wmiPS))
 	if err != nil {
-		return LaunchInfo{}, fmt.Errorf("windows WMI launch: %w", err)
+		return LaunchInfo{}, launchOutcomeUnknown("Windows WMI launch", err)
 	}
 	if launchRes.ExitCode != 0 {
-		return LaunchInfo{}, fmt.Errorf("windows WMI launch failed (exit %d): %s", launchRes.ExitCode, strings.TrimSpace(launchRes.Stderr))
+		return LaunchInfo{}, launchOutcomeUnknown("Windows WMI launch", fmt.Errorf("exit %d: %s", launchRes.ExitCode, strings.TrimSpace(launchRes.Stderr)))
 	}
 
 	pidStr := strings.TrimSpace(launchRes.Stdout)
 	pid, err := strconv.Atoi(pidStr)
 	if err != nil || pid <= 0 {
-		return LaunchInfo{}, fmt.Errorf("invalid pid returned by windows WMI launcher %q: %w", pidStr, err)
+		return LaunchInfo{}, launchOutcomeUnknown("Windows WMI launch", fmt.Errorf("invalid pid %q", pidStr))
 	}
 
 	info := LaunchInfo{

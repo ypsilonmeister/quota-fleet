@@ -1,0 +1,125 @@
+# ホスト Gate（Issue #72 第1段階）
+
+ジョブは登録されたホストに固定される。ホスト都合で待つジョブは同じ ID の
+`queued` に残る。親子関係、run ID と step の seq も保持する。親待ちの
+`waiting` にはホスト保持を付けない。枠 Gate の `held_jobs` 解放は続き、
+解放済みの queued も同じホスト判定を受ける。
+
+## 設定
+
+| キー | 既定値 | 動作 |
+| --- | --- | --- |
+| `host_gate.mode` | `report-only` | 観測と判定予定を記録する。`enforce` で claim、枠計上、ペース集計に適用する |
+| `host_gate.prepare_retry` | `false` | `true` で準備の通信失敗を同一 ID で保持する。報告モードでも有効 |
+| `limits.max_claimed` | `3` | fleet 全体の claim 上限 |
+| `hosts.<name>.max_claimed` | `0`（全体上限を継承） | 隔離中の試行も含めて数えるホスト別上限。enforce 中は Windows を含む全設定ホストに適用 |
+
+```yaml
+host_gate:
+  mode: report-only
+  prepare_retry: false
+limits:
+  max_claimed: 3
+hosts:
+  linux-worker:
+    transport: ssh
+    ssh: linux-worker
+    os: linux
+    max_claimed: 2
+  home-win:
+    transport: ssh
+    ssh: home-win
+    os: windows
+    max_claimed: 1
+```
+
+到達性プローブは Linux のみ。版数チェックと同じホスト設定と接続経路で、
+作業ディレクトリを要求しない `true` を 1 分ごとに実行する。タイムアウトは
+10 秒。応答有無、観測時刻、マスク済み診断（最大 512 バイト）を保存する。
+実行照合の通信エラーは追加プローブを要求する。直前 10 秒以内の観測は
+追加プローブを抑える。pause／解除や接続設定変更の前に開始した結果は破棄する。
+
+## 枠、隔離、復旧
+
+- 観測前、観測が 3 分より古い場合、または最初の失敗で対象ホストへの新規
+  claim を保留する。未観測やチェッカー停止、pause だけでは全体枠を解放しない。
+- 3 分以内の連続 2 回の失敗で隔離する。既存の試行を `claimed` のままにし、
+  全体枠から除外してホスト枠には数える。後退期限後の新しい連続 2 回の
+  成功と、既存試行の照合で隔離を解除する。
+- 実行中の試行は監視に戻す。終了済みの試行は通常の完了処理へ進める。
+  照合は claim token と隔離の世代を照合する。所有権の違う結果や復旧前の
+  観測で隔離は解除されない。観測、保持、隔離、通知履歴は再起動後も残る。
+- 隔離を解除した結果、全体枠を一時的に超えたら既存試行を維持し、新規
+  claim は空きができるまで待つ。安定した上限と試行所有権の下では、隔離中の
+  物理的な同時実行数は `limits.max_claimed` ＋隔離中ホストの
+  `max_claimed` の合計まで増え得る。既存試行を残したまま上限を下げる場合は、
+  隔離分の見積もりに変更前から残っている試行数も含める。
+- Windows は到達性隔離の対象外であり、障害中の claimed は全体枠を占有する。
+  Windows を含め、通常 claim と ID 指定 claim（外部ワーカーを含む）の判定は
+  共通。同じトランザクションで枠を確認して所有権を付与し、通常 claim は
+  ブロックされた先頭を飛ばす。
+- ペース集計ではホスト Gate によって実際にブロックされた queued を除外し、
+  waiting と claimed は引き続き数える。復旧後は既存の cooldown と 429 の
+  再キュー処理が適用される。
+
+## 準備失敗と起動の照合
+
+`prepare_retry: true` で、準備コマンドの結果を確定できなかった場合に同じ
+ジョブを queued に戻し、実行試行の消費を取り消す。後退はホスト全体に適用し、
+準備保持回数に応じて 1 分から倍増（最大 15 分）。3 回で運用確認待ちになる。
+既存の 429 用 `retry_after` は保持する。確定したコマンド失敗は通常の失敗として扱う。
+run が終端なら取消が優先される。
+
+Linux の worktree 準備はリモート側の `flock` を使用し、同じユーザーの準備を
+直列化する。再利用時には登録リポジトリ、パス、ref／ブランチ、checkout の
+整合性を確認する。修復が要る中間状態、または結果を失った Windows の
+worktree・所有者修正は運用確認を待つ。作業内容は保全する。
+
+launcher は Launch の前に意図を永続化する。enforce または準備リトライ有効時に
+起動した試行の実行証跡は claim ごとのディレクトリに置く。pid の応答を
+記録できず、同じ試行の実行中または終了を確認できない場合は、`Missing`
+だけで再キューしない。通常の stale reset と `attempts_cap` は pid 応答済みの
+試行、旧来の試行、外部ワーカーの claim で引き続き適用する。応答を失った
+試行でも、その試行に記録された PID の停止を確認できれば stale reset の
+対象となる。設定を
+report-only に戻しても、追跡済みの未確定試行には照合が必要となる。
+
+## 運用 API
+
+| 操作 | スコープ | 結果 |
+| --- | --- | --- |
+| `GET /host-gate` | `read` | モード、ホスト別の観測・診断・pause・後退・claimed・上限、隔離で除外される件数 `isolated_claimed`、直近の `last_sweep` を返す |
+| `PUT /host-gate/{host}/pause` | `operate` | pause を永続化し、enforce 中の新規 claim を止める。204 |
+| `DELETE /host-gate/{host}/pause` | `operate` | pause 解除。Linux は新しい観測で復旧判定する。204 |
+| `POST /jobs/{id}/resume-preparation` | `operate` | 準備を点検・修復した後に保持回数と確認待ちを解除する。ホストの後退期限は維持する。204 |
+| `POST /jobs/{id}/resolve-stopped-claim` | `operate` | 対象試行が未起動または停止済みであるとホスト上で確認後、`{"token":"現在の claim token"}` を送る。同じ ID を再キューする。run が既に終端なら取消。別の所有権は 409 |
+| `POST /jobs/{id}/claim` | `worker` | ホスト条件で待つ場合は `{"claimed":false,"reason":"unreachable"}` のように理由を返す |
+
+`GET /jobs`、`GET /jobs/{id}`、`GET /chains/{id}` の各 step は
+適用対象に `host_gate` を返す。理由、観測時刻、保持開始、次の確認目安、
+隔離、未照合、および理由が適用済みかどうかを参照できる。時刻は Unix 秒。
+通常の reset は未確定の tracked intent に対して 409 を返す。
+pause と準備再開の反映は次回の dispatcher またはホスト sweep で確認できる。
+
+## 報告モードからの切り替え
+
+まず `report-only` で稼働させる。`host_gate.applied` と `isolated_claimed`
+を観測し、プローブが健全なジョブを誤って止めると判定した件数、
+隔離で除外予定の件数、通知数を確認する。切り替えの目安は連続 7 日間の
+誤保持 0 件、説明のつかない heartbeat 欠落 0 件、ホスト Gate 通知が
+1 ホストにつき 1 日 3 件以内。加えて対象ホストの切断と復旧の試行で、
+同じ試行の照合後にだけ隔離が解け、枠の上限を運用として許容できることを確認する。
+条件を満たす fleet から設定を `enforce` にして serve を再起動する。
+観測基盤の障害で広範囲に保持が発生した場合はチェッカーを復旧するか、
+`report-only` に戻す。準備リトライは独立に切り替えられる。
+
+## 通知
+
+| 種別 | 重複抑止キー | タイミング |
+| --- | --- | --- |
+| `host_unreachable` | `host-gate:<host>:<incident_at>:host_unreachable` | 最初の応答未確認 |
+| `host_execution_unknown` | `host-gate:<host>:<incident_at>:host_execution_unknown` | ホストに照合が必要な claimed がある |
+| `host_hold_24h` | `host-gate:<host>:<incident_at>:host_hold_24h` | 障害が 24 時間継続。保持・未照合の ID をホスト単位でまとめる |
+| `host_checker_stale` | `host-gate-heartbeat:<last_sweep>`（初回未記録は `never`） | 別の Reconciler が heartbeat を確認し、3 分より古ければ通知 |
+
+ホスト単位の通知は同じ障害期間に種別ごとに 1 件。24 時間経過しても保持は続く。

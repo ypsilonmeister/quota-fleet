@@ -1,0 +1,331 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/ypsilonmeister/quota-fleet/internal/config"
+)
+
+var ErrHostGateBlocked = errors.New("host gate blocked")
+var ErrLaunchUnconfirmed = errors.New("launch outcome requires reconciliation")
+
+const MetaKeyHostGateHeartbeat = "host_gate_last_sweep"
+
+type HostGateState struct {
+	Host           string `json:"host"`
+	Generation     int64  `json:"-"`
+	PausedAt       int64  `json:"paused_at,omitempty"`
+	ObservedAt     int64  `json:"observed_at,omitempty"`
+	Responded      bool   `json:"responded"`
+	Diagnostic     string `json:"diagnostic,omitempty"`
+	Successes      int    `json:"consecutive_successes"`
+	Failures       int    `json:"consecutive_failures"`
+	IncidentAt     int64  `json:"incident_at,omitempty"`
+	Unknown        bool   `json:"execution_unknown"`
+	Isolated       bool   `json:"isolated"`
+	IsolationEpoch int64  `json:"-"`
+	BackoffAt      int64  `json:"backoff_at,omitempty"`
+	BackoffUntil   int64  `json:"backoff_until,omitempty"`
+	Claimed        int    `json:"claimed"`
+	Limit          int    `json:"max_claimed"`
+	Probed         bool   `json:"probed"`
+}
+
+type HostGateJob struct {
+	Mode         string `json:"mode"`
+	Applied      bool   `json:"applied"`
+	Reason       string `json:"reason,omitempty"`
+	ObservedAt   int64  `json:"observed_at,omitempty"`
+	HeldSince    int64  `json:"held_since,omitempty"`
+	NextCheckAt  int64  `json:"next_check_at,omitempty"`
+	Isolated     bool   `json:"isolated,omitempty"`
+	Unreconciled bool   `json:"unreconciled,omitempty"`
+}
+
+func (s *Store) HostGateMode() string {
+	if s.config == nil {
+		return ""
+	}
+	return s.config.HostGate.EffectiveMode()
+}
+
+func (s *Store) PrepareRetryEnabled() bool {
+	return s.config != nil && s.config.HostGate.PrepareRetry
+}
+
+func (s *Store) protectLaunch() bool {
+	return s.HostGateMode() == "enforce" || s.PrepareRetryEnabled()
+}
+
+func (s *Store) initHostGate(ctx context.Context) error {
+	if s.config == nil || len(s.config.Hosts) == 0 {
+		return nil
+	}
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		for name, host := range s.config.Hosts {
+			data, err := json.Marshal([]any{host.Transport, host.OS, host.SSH, host.ProxyCommand,
+				host.KeyFile, host.KnownHostsFile, host.StrictHostKeyChecking})
+			if err != nil {
+				return err
+			}
+			connection := fmt.Sprintf("%x", sha256.Sum256(data))
+			if _, err := conn.ExecContext(ctx, `INSERT INTO host_gate(host, connection) VALUES (?, ?)
+				ON CONFLICT(host) DO UPDATE SET connection=excluded.connection, generation=generation+1,
+				observed_at=0, responded=0, successes=0, failures=0, diagnostic='',
+				isolation_epoch=isolation_epoch+1 WHERE connection<>excluded.connection`, name, connection); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+type hostGateReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func (s *Store) hostGateStates(ctx context.Context, db hostGateReader) (map[string]HostGateState, error) {
+	out := make(map[string]HostGateState)
+	if s.config == nil || len(s.config.Hosts) == 0 {
+		return out, nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT host, generation, paused_at, observed_at, responded, diagnostic,
+		successes, failures, incident_at, unknown, isolated, isolation_epoch, backoff_at, backoff_until,
+		(SELECT COUNT(*) FROM jobs WHERE jobs.host=host_gate.host AND status='claimed') FROM host_gate`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var h HostGateState
+		if err := rows.Scan(&h.Host, &h.Generation, &h.PausedAt, &h.ObservedAt, &h.Responded, &h.Diagnostic,
+			&h.Successes, &h.Failures, &h.IncidentAt, &h.Unknown, &h.Isolated, &h.IsolationEpoch,
+			&h.BackoffAt, &h.BackoffUntil, &h.Claimed); err != nil {
+			return nil, err
+		}
+		if host, ok := s.config.Hosts[h.Host]; ok {
+			h.Limit = s.config.HostClaimLimit(h.Host)
+			h.Probed = host.HostGateProbes()
+			out[h.Host] = h
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) HostGateStates(ctx context.Context) (map[string]HostGateState, error) {
+	return s.hostGateStates(ctx, s.readDB)
+}
+
+func (h HostGateState) fresh(now time.Time) bool {
+	return h.ObservedAt != 0 && now.Unix()-h.ObservedAt <= int64(config.HostGateTTL/time.Second)
+}
+
+func (h HostGateState) recovered(now time.Time) bool {
+	return h.fresh(now) && h.Responded && h.Successes >= config.HostGateRecoveryThreshold && now.Unix() >= h.BackoffUntil
+}
+
+func (s *Store) hostGateReason(h HostGateState, failures int, repair bool, now time.Time, report bool) (string, int64) {
+	if s.PrepareRetryEnabled() {
+		switch {
+		case repair || failures >= config.HostGatePrepareLimit:
+			return "prepare_review", 0
+		case h.BackoffUntil > now.Unix():
+			return "prepare_backoff", h.BackoffAt
+		}
+	}
+	if h.Host == "" || (!report && s.HostGateMode() != "enforce") {
+		return "", 0
+	}
+	switch {
+	case h.PausedAt != 0:
+		return "paused", h.PausedAt
+	case h.Probed && !h.fresh(now):
+		if h.ObservedAt == 0 {
+			return "observation_stale", 0
+		}
+		return "observation_stale", h.ObservedAt + int64(config.HostGateTTL/time.Second)
+	case h.Probed && !h.Responded:
+		return "unreachable", h.IncidentAt
+	case h.Isolated && h.recovered(now):
+		return "reconciling", h.IncidentAt
+	case h.Probed && !h.recovered(now):
+		return "recovering", h.IncidentAt
+	case h.Isolated:
+		return "reconciling", h.IncidentAt
+	case h.Claimed >= h.Limit:
+		return "host_capacity", 0
+	default:
+		return "", 0
+	}
+}
+
+// ObserveHost applies one probe result if its pause/connection generation is current.
+// At most one probe per host is in flight in the checker.
+func (s *Store) ObserveHost(ctx context.Context, host string, generation int64, now time.Time, responded bool, diagnostic string) error {
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		at := now.Unix()
+		_, err := conn.ExecContext(ctx, `UPDATE host_gate SET observed_at=?, responded=?, diagnostic=?,
+			successes=CASE WHEN ? AND ? >= backoff_until AND observed_at >= ? THEN min(successes+1, ?)
+				WHEN ? AND ? >= backoff_until THEN 1 ELSE 0 END,
+			failures=CASE WHEN ? THEN 0 WHEN observed_at < ? THEN 1 ELSE min(failures+1, ?) END,
+			incident_at=CASE WHEN NOT ? AND incident_at=0 THEN ? ELSE incident_at END,
+			isolation_epoch=isolation_epoch+CASE WHEN NOT ? AND (isolated OR (observed_at>=? AND failures+1>=?)) THEN 1 ELSE 0 END,
+			isolated=isolated OR (NOT ? AND observed_at>=? AND failures+1>=?)
+			WHERE host=? AND generation=? AND paused_at=0`,
+			at, responded, diagnostic, responded, at, at-int64(config.HostGateTTL/time.Second),
+			config.HostGateRecoveryThreshold, responded, at, responded, now.Add(-config.HostGateTTL).Unix(), config.HostGateFailureThreshold,
+			responded, at, responded, now.Add(-config.HostGateTTL).Unix(), config.HostGateFailureThreshold,
+			responded, now.Add(-config.HostGateTTL).Unix(), config.HostGateFailureThreshold,
+			host, generation)
+		if err != nil {
+			return err
+		}
+		return s.releaseHostIsolation(ctx, conn, host, now)
+	})
+}
+
+func (s *Store) releaseHostIsolation(ctx context.Context, conn *sql.Conn, host string, now time.Time) error {
+	_, err := conn.ExecContext(ctx, `UPDATE host_gate SET isolated=0, incident_at=0, unknown=0
+		WHERE host=? AND paused_at=0 AND responded AND successes>=? AND observed_at>=? AND backoff_until<=?
+		AND NOT EXISTS (
+			SELECT 1 FROM jobs j LEFT JOIN host_gate_attempts a ON a.job_id=j.id AND a.token=j.claimed_by
+			WHERE j.host=host_gate.host AND j.status='claimed'
+			AND (coalesce(a.unknown,0) OR (host_gate.isolated AND coalesce(a.reconciled_epoch,0)<>host_gate.isolation_epoch))
+		)`, host, config.HostGateRecoveryThreshold, now.Add(-config.HostGateTTL).Unix(), now.Unix())
+	return err
+}
+
+func (s *Store) PauseHost(ctx context.Context, host string, pause bool) error {
+	if s.config == nil {
+		return ErrNotFound
+	}
+	if _, ok := s.config.Hosts[host]; !ok {
+		return ErrNotFound
+	}
+	var at int64
+	if pause {
+		at = time.Now().Unix()
+	}
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, `UPDATE host_gate SET paused_at=?, generation=generation+1,
+			observed_at=0, responded=0, successes=0, failures=0, diagnostic=''
+			WHERE host=? AND (paused_at<>0)<>?`, at, host, pause)
+		return err
+	})
+}
+
+func (s *Store) hostGateClaimed(ctx context.Context, conn *sql.Conn, hosts map[string]HostGateState) (int, error) {
+	var n int
+	err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE status='claimed'`).Scan(&n)
+	if err == nil && s.HostGateMode() == "enforce" {
+		for _, host := range hosts {
+			if host.Probed && host.Isolated {
+				n -= host.Claimed
+			}
+		}
+	}
+	return n, err
+}
+
+// DescribeHostGate annotates jobs with current host state, including the projected
+// decision in report-only mode. Waiting children have no host hold.
+func (s *Store) DescribeHostGate(ctx context.Context, jobs []*Job) (map[int64]*HostGateJob, error) {
+	out := make(map[int64]*HostGateJob)
+	hosts, err := s.HostGateStates(ctx)
+	if err != nil || len(hosts) == 0 {
+		return out, err
+	}
+	now := time.Now()
+	for _, job := range jobs {
+		h, ok := hosts[job.Host]
+		if !ok || (job.Status != StatusQueued && job.Status != StatusClaimed) {
+			continue
+		}
+		info := &HostGateJob{Mode: s.HostGateMode(), ObservedAt: h.ObservedAt, Isolated: h.Probed && h.Isolated}
+		if h.Probed && h.PausedAt == 0 && h.ObservedAt != 0 {
+			info.NextCheckAt = max(now.Unix(), h.ObservedAt+int64(config.HostGateProbeInterval/time.Second))
+		}
+		switch job.Status {
+		case StatusQueued:
+			var failures int
+			var repair bool
+			err := s.readDB.QueryRowContext(ctx, `SELECT failures, repair FROM host_gate_preparations WHERE job_id=?`, job.ID).Scan(&failures, &repair)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			info.Reason, info.HeldSince = s.hostGateReason(h, failures, repair, now, true)
+			applied, _ := s.hostGateReason(h, failures, repair, now, false)
+			info.Applied = applied != ""
+			if info.Reason != "" {
+				if info.Reason == "prepare_backoff" {
+					info.NextCheckAt = h.BackoffUntil
+				}
+				if info.Reason == "prepare_review" || info.Reason == "paused" {
+					info.NextCheckAt = 0
+				}
+				info.HeldSince = max(info.HeldSince, job.UpdatedAt.Unix())
+			}
+		case StatusClaimed:
+			info.Unreconciled, err = hostClaimUnreconciled(ctx, s.readDB, h, job.ID, job.ClaimedBy)
+			if err != nil {
+				return nil, err
+			}
+			if info.Unreconciled {
+				info.Reason, info.HeldSince = "execution_unknown", h.IncidentAt
+				info.Applied = info.Isolated && s.HostGateMode() == "enforce"
+			}
+		}
+		out[job.ID] = info
+	}
+	return out, nil
+}
+
+func hostClaimUnreconciled(ctx context.Context, db hostGateRowReader, h HostGateState, id int64, token string) (bool, error) {
+	var unknown bool
+	var epoch int64
+	err := db.QueryRowContext(ctx, `SELECT unknown, reconciled_epoch FROM host_gate_attempts WHERE job_id=? AND token=?`, id, token).Scan(&unknown, &epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return h.unreconciled(unknown, epoch), err
+}
+
+func (s *Store) HostIncidentJobs(ctx context.Context, h HostGateState, now time.Time) (held, unresolved []int64, err error) {
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT j.id, j.status, coalesce(p.failures,0), coalesce(p.repair,0),
+			coalesce(a.unknown,0), coalesce(a.reconciled_epoch,0)
+		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
+		LEFT JOIN host_gate_attempts a ON a.job_id=j.id AND a.token=j.claimed_by
+		WHERE j.host=? AND j.status IN ('queued','claimed') ORDER BY j.id`, h.Host)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, epoch int64
+		var status Status
+		var failures int
+		var repair, unknown bool
+		if err := rows.Scan(&id, &status, &failures, &repair, &unknown, &epoch); err != nil {
+			return nil, nil, err
+		}
+		if status == StatusQueued {
+			if reason, _ := s.hostGateReason(h, failures, repair, now, true); reason != "" {
+				held = append(held, id)
+			}
+		} else if h.unreconciled(unknown, epoch) {
+			unresolved = append(unresolved, id)
+		}
+	}
+	return held, unresolved, rows.Err()
+}
+
+func (h HostGateState) unreconciled(unknown bool, epoch int64) bool {
+	return unknown || (h.Probed && ((!h.Responded && h.ObservedAt != 0) || (h.Isolated && epoch != h.IsolationEpoch)))
+}

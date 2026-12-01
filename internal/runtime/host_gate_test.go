@@ -1,0 +1,143 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
+	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/store"
+)
+
+func openHostGateRuntimeStore(t *testing.T, cfg *config.Config) *store.Store {
+	t.Helper()
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "fleet.db"), store.Options{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func TestHostGateLauncherAndStaleReconciler(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{
+		Hosts:    map[string]config.HostConfig{"linux": {OS: "linux"}},
+		HostGate: config.HostGateConfig{PrepareRetry: true},
+	}
+	for _, tt := range []struct {
+		name     string
+		behavior adapter.MockBehavior
+		status   store.Status
+		attempts int
+	}{
+		{"unconfirmed preparation", adapter.MockBehavior{PrepareErr: adapter.ErrPreparationUnconfirmed}, store.StatusQueued, 0},
+		{"definitive preparation failure", adapter.MockBehavior{PrepareErr: errors.New("permission denied")}, store.StatusFailed, 1},
+		{"unconfirmed launch", adapter.MockBehavior{LaunchErr: adapter.ErrLaunchOutcomeUnknown}, store.StatusClaimed, 1},
+		{"acknowledged launch then missing", adapter.MockBehavior{ForceMissing: true}, store.StatusQueued, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			st := openHostGateRuntimeStore(t, cfg)
+			job, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "job", Title: "job", Host: "linux"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker := adapter.NewMock(adapter.MockOptions{Default: tt.behavior})
+			launcher := NewLauncher(LauncherOptions{Store: st, Adapter: worker, MaxClaimed: 3, Logger: discardLogger()})
+			launcher.DrainOnce(ctx)
+
+			r := NewReconciler(ReconcilerOptions{Store: st, Adapter: worker,
+				Now: func() time.Time { return time.Now().Add(time.Hour) }, Logger: discardLogger()})
+			if err := r.ReconcileOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got, err := st.GetJob(ctx, job.ID)
+			if err != nil || got.Status != tt.status || got.Attempts != tt.attempts {
+				t.Fatalf("after launch and stale sweep: %#v %v", got, err)
+			}
+		})
+	}
+}
+
+type hostGateProbeTransport struct {
+	err   error
+	calls []string
+}
+
+func (p *hostGateProbeTransport) Run(ctx context.Context, host config.HostConfig, command string) (adapter.CommandResult, error) {
+	p.calls = append(p.calls, host.OS+":"+command)
+	return adapter.CommandResult{}, p.err
+}
+
+func TestHostGateProbeNotificationsAndHeartbeat(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{
+		Hosts: map[string]config.HostConfig{"linux": {OS: "linux", Transport: "ssh"}, "win": {OS: "windows", Transport: "ssh"}},
+		API:   config.APIConfig{Token: "private-test-token"},
+	}
+	st := openHostGateRuntimeStore(t, cfg)
+	job, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "job", Title: "job", Host: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, ok, err := st.Claim(ctx, 1)
+	if err != nil || !ok || claimed.ID != job.ID {
+		t.Fatalf("claim: %#v %v %v", claimed, ok, err)
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	if err := st.ObserveHost(ctx, "linux", 0, old, false, "old outage"); err != nil {
+		t.Fatal(err)
+	}
+	transport := &hostGateProbeTransport{err: fmt.Errorf("network: private-test-token %s", strings.Repeat("x", 700))}
+	worker := adapter.NewSSHAdapter(cfg, adapter.SSHAdapterOptions{Transport: transport})
+	notifier := &recordingNotifier{}
+	checker := &hostChecker{cfg: cfg, store: st, provider: worker, wake: func() {}, logger: discardLogger(), notifier: notifier}
+	checker.sweep(ctx, "")
+	checker.sweep(ctx, "")
+	if len(transport.calls) != 2 || !strings.Contains(transport.calls[0], "true") || !strings.HasPrefix(transport.calls[0], "linux:") {
+		t.Fatalf("probe calls = %v", transport.calls)
+	}
+	states, err := st.HostGateStates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := states["linux"]
+	if !h.Isolated || h.Responded || len(h.Diagnostic) != 512 || strings.Contains(h.Diagnostic, "private-test-token") {
+		t.Fatalf("probe state: %#v", h)
+	}
+	reports := notifier.Reports()
+	kinds := map[string]int{}
+	for _, report := range reports {
+		kinds[report.Kind]++
+		if report.Kind == "host_hold_24h" && !strings.Contains(report.Message, fmt.Sprintf("unreconciled=[%d]", job.ID)) {
+			// The 24h notification is emitted on the first new sweep, before
+			// isolation, but loss of reachability still leaves execution unconfirmed.
+			t.Fatalf("24h report: %#v", report)
+		}
+	}
+	for _, kind := range []string{"host_unreachable", "host_execution_unknown", "host_hold_24h"} {
+		if kinds[kind] != 1 {
+			t.Errorf("%s: got %d notifications", kind, kinds[kind])
+		}
+	}
+	r := NewReconciler(ReconcilerOptions{Store: st, Notifier: notifier, Logger: discardLogger()})
+	r.hostHeartbeat = old
+	r.checkHostHeartbeat(ctx)
+	if len(notifier.Reports()) != len(reports) {
+		t.Fatal("fresh heartbeat reported stale")
+	}
+	if err := st.SetMeta(ctx, store.MetaKeyHostGateHeartbeat, old.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	r.checkHostHeartbeat(ctx)
+	r.checkHostHeartbeat(ctx)
+	reports = notifier.Reports()
+	if len(reports) != 4 || reports[3].Kind != "host_checker_stale" {
+		t.Fatalf("heartbeat reports: %#v", reports)
+	}
+}

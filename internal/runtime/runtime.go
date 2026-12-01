@@ -66,8 +66,9 @@ type Runtime struct {
 	ModelProber  *AgentModelProber
 	ChainDriver  *ChainDriver
 
-	notifyCh chan struct{}
-	logger   *log.Logger
+	hostChecker *hostChecker
+	notifyCh    chan struct{}
+	logger      *log.Logger
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -256,7 +257,19 @@ func New(opts Options) (*Runtime, error) {
 		Logger:   logger,
 	})
 
+	var checker *hostChecker
+	if opts.Config != nil && len(opts.Config.Hosts) > 0 && hostFAProvider != nil {
+		checker = &hostChecker{cfg: opts.Config, store: opts.Store, provider: hostFAProvider,
+			requests: make(chan string, len(opts.Config.Hosts)), logger: logger, notifier: notifier,
+			wake: shepherd.notifyLauncher}
+		launcher.probeHost = checker.request
+		shepherd.probeHost = checker.request
+		reconciler.probeHost = checker.request
+		reconciler.hostHeartbeat = time.Now()
+	}
+
 	return &Runtime{
+		hostChecker:  checker,
 		Dispatcher:   dispatcher,
 		Launcher:     launcher,
 		Shepherd:     shepherd,
@@ -291,6 +304,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 		{"launcher", r.Launcher.Run},
 		{"shepherd", r.Shepherd.Run},
 		{"reconciler", r.Reconciler.Run},
+	}
+	if r.hostChecker != nil {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"host-checker", r.hostChecker.run})
 	}
 	if r.ChainDriver != nil {
 		components = append(components, struct {

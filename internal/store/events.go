@@ -140,7 +140,23 @@ func (s *Store) withJobTx(ctx context.Context, fn func(conn *sql.Conn, changes *
 	var changes []statusChange
 	return s.withImmediateTxCommit(ctx, func(conn *sql.Conn) error {
 		changes = changes[:0] // fn reruns when the database is busy.
-		return fn(conn, &changes)
+		if err := fn(conn, &changes); err != nil {
+			return err
+		}
+		if s.config != nil && len(s.config.Hosts) > 0 {
+			for _, change := range changes {
+				if change.prev == StatusClaimed && change.next != StatusClaimed {
+					var host string
+					if err := conn.QueryRowContext(ctx, `SELECT host FROM jobs WHERE id=?`, change.jobID).Scan(&host); err != nil {
+						return err
+					}
+					if err := s.releaseHostIsolation(ctx, conn, host, time.Now()); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
 	}, func(conn *sql.Conn, commitTx func() error) error {
 		recipients, err := s.events.commit(commitTx)
 		if err != nil {

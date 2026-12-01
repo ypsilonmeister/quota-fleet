@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
@@ -41,6 +42,8 @@ type ReconcilerOptions struct {
 //	    - if Adapter.Status is Missing, resets them to queued (or cancels if chain ended),
 //	(c) waiting jobs whose parent is already in a terminal state (reporting once per dedup key).
 type Reconciler struct {
+	probeHost         func(string)
+	hostHeartbeat     time.Time
 	store             *store.Store
 	adapter           adapter.Adapter
 	shepherd          *Shepherd
@@ -118,6 +121,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 // (claimed, queued, waiting, undelivered done/failed) are zero, detailed checks are skipped.
 func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 	r.checkChainDriver(ctx)
+	r.checkHostHeartbeat(ctx)
 
 	counts, hasUndel, err := checkActiveWork(ctx, r.store)
 	if err != nil {
@@ -205,9 +209,23 @@ func (r *Reconciler) reconcileStaleClaimed(ctx context.Context) error {
 			continue
 		}
 
-		state, err := r.adapter.Status(ctx, job)
+		state, epoch, phase, err := inspectHostJob(ctx, r.store, r.adapter, job)
+		if phase == "preparing" {
+			if r.store.PrepareRetryEnabled() {
+				repair := r.store.PreparationNeedsInspection(job)
+				if _, err := r.store.RetryPreparation(ctx, job, repair); err != nil &&
+					!errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrTokenMismatch) {
+					r.logger.Printf("reconciler hold interrupted preparation for job #%d: %v", job.ID, err)
+				}
+			}
+			continue
+		}
+		if errors.Is(err, store.ErrConflict) {
+			continue
+		}
 		if err != nil {
 			if ctx.Err() == nil {
+				noteHostStatusError(ctx, r.store, job, r.probeHost, r.logger)
 				r.logger.Printf("reconciler status check error for job #%d: %v", job.ID, err)
 			}
 			continue
@@ -245,7 +263,19 @@ func (r *Reconciler) reconcileStaleClaimed(ctx context.Context) error {
 			})
 			continue
 		}
+		if state.State == adapter.StateRunning {
+			if epoch != 0 {
+				recordHostStatus(ctx, r.store, job, epoch, true, false, r.logger)
+			}
+			continue
+		}
 		if state.State != adapter.StateMissing {
+			continue
+		}
+
+		pidStopped := strings.HasPrefix(state.Detail, "pid_dead:") || strings.HasPrefix(state.Detail, "pid_dead_no_logs:")
+		if job.LaunchTracked && phase == "intent" && !pidStopped {
+			recordHostStatus(ctx, r.store, job, 0, false, true, r.logger)
 			continue
 		}
 
@@ -261,9 +291,9 @@ func (r *Reconciler) reconcileStaleClaimed(ctx context.Context) error {
 			continue
 		}
 
-		reset, err := r.store.Reset(ctx, job.ID)
+		reset, err := r.store.ResetMissing(ctx, job, phase, pidStopped)
 		if err != nil {
-			if errors.Is(err, store.ErrConflict) {
+			if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrTokenMismatch) || errors.Is(err, store.ErrLaunchUnconfirmed) {
 				continue
 			}
 			r.logger.Printf("reconciler reset job #%d error: %v", job.ID, err)

@@ -338,6 +338,11 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("GET /status", s.requireScope(config.ScopeRead, s.handleStatus))
 	mux.HandleFunc("GET /meta", s.requireScope(config.ScopeRead, s.handleMeta))
 	mux.HandleFunc("GET /deliveries", s.requireScope(config.ScopeRead, s.handleDeliveries))
+	mux.HandleFunc("GET /host-gate", s.requireScope(config.ScopeRead, s.handleHostGate))
+	mux.HandleFunc("PUT /host-gate/{host}/pause", s.requireScope(config.ScopeOperate, s.handlePauseHost))
+	mux.HandleFunc("DELETE /host-gate/{host}/pause", s.requireScope(config.ScopeOperate, s.handlePauseHost))
+	mux.HandleFunc("POST /jobs/{id}/resume-preparation", s.requireScope(config.ScopeOperate, s.handleResumePreparation))
+	mux.HandleFunc("POST /jobs/{id}/resolve-stopped-claim", s.requireScope(config.ScopeOperate, s.handleResolveStoppedClaim))
 	mux.HandleFunc("DELETE /gate/cooldowns/{pool}", s.requireScope(config.ScopeOperate, s.handleClearCooldown))
 	mux.HandleFunc("GET /gate/held", s.requireScope(config.ScopeRead, s.handleListHeldJobs))
 	mux.HandleFunc("POST /gate/held/{id}/release", s.requireScope(config.ScopeOperate, s.handleReleaseHeldJob))
@@ -1095,8 +1100,18 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	info, err := s.store.DescribeHostGate(r.Context(), page.Jobs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	jobs := toJobDTOs(page.Jobs)
+	for _, job := range jobs {
+		job.HostGate = info[job.ID]
+	}
+
 	writeJSON(w, http.StatusOK, ListJobsResponse{
-		Jobs:       toJobDTOs(page.Jobs),
+		Jobs:       jobs,
 		NextCursor: page.NextCursor,
 		HasMore:    page.HasMore,
 	})
@@ -1118,7 +1133,14 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toJobDTO(job))
+	info, err := s.store.DescribeHostGate(r.Context(), []*store.Job{job})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	dto := toJobDTO(job)
+	dto.HostGate = info[job.ID]
+	writeJSON(w, http.StatusOK, dto)
 }
 
 func (s *Server) handleClaimJob(w http.ResponseWriter, r *http.Request) {
@@ -1128,6 +1150,11 @@ func (s *Server) handleClaimJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	job, claimed, err := s.store.ClaimByID(r.Context(), jobID, s.maxClaimed)
+	if errors.Is(err, store.ErrHostGateBlocked) {
+		reason := strings.TrimPrefix(err.Error(), store.ErrHostGateBlocked.Error()+": ")
+		writeJSON(w, http.StatusOK, ClaimResponse{Reason: reason})
+		return
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, err.Error())
@@ -1732,7 +1759,7 @@ func (s *Server) writeTransitionError(w http.ResponseWriter, r *http.Request, jo
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrTokenMismatch):
+	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrTokenMismatch), errors.Is(err, store.ErrLaunchUnconfirmed):
 		resp := ConflictResponse{
 			Error: err.Error(),
 		}
