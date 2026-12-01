@@ -268,7 +268,8 @@ func TestGateReleasePaceShadowRound(t *testing.T) {
 	}
 	for i, shadow := range []string{"codex", "agy-gemini", "codex", "agy-gemini"} {
 		row := rows[len(holds)-1-i]
-		if row.HeldID != holds[i].ID || row.SelectedPool != "codex" || !strings.Contains(row.Reason, "shadow="+shadow+" ") {
+		if row.HeldID != holds[i].ID || row.SelectedPool != "codex" || !strings.HasPrefix(row.Reason, store.GatePeriodicReleasePrefix) ||
+			!strings.Contains(row.Reason, "shadow="+shadow+" ") {
 			t.Fatalf("release %d = %+v, want held %s / codex / shadow %s", i, row, holds[i].ID, shadow)
 		}
 		job, err := e.st.GetJobByRequestID(e.ctx, holds[i].RequestID)
@@ -293,5 +294,10 @@ func TestGateReleasePaceShadowRound(t *testing.T) {
 		!strings.Contains(res.Evaluation.Reason, "shadow=agy-gemini") ||
 		!strings.Contains(res.Evaluation.Reason, "load=4") {
 		t.Fatalf("manual release = %+v, err = %v", res, err)
+	}
+	rows, err = e.st.ListGateDecisions(e.ctx, 1)
+	if err != nil || len(rows) != 1 || rows[0].HeldID != held.ID ||
+		!strings.HasPrefix(rows[0].Reason, store.GateManualReleasePrefix) {
+		t.Fatalf("manual decision = %+v, err = %v", rows, err)
 	}
 }

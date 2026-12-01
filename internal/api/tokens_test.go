@@ -47,6 +47,7 @@ func apiScopeEndpoints(jobID int64) []apiEndpointCase {
 		{name: "GET /deliveries", method: http.MethodGet, path: "/deliveries", requiredScope: config.ScopeRead},
 		{name: "GET /gate/held", method: http.MethodGet, path: "/gate/held", requiredScope: config.ScopeRead},
 		{name: "GET /gate/decisions", method: http.MethodGet, path: "/gate/decisions", requiredScope: config.ScopeRead},
+		{name: "GET /gate/decisions/pace", method: http.MethodGet, path: "/gate/decisions/pace?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z", requiredScope: config.ScopeRead},
 		{name: "GET /agents", method: http.MethodGet, path: "/agents", requiredScope: config.ScopeRead},
 		{name: "GET /agents/events", method: http.MethodGet, path: "/agents/events", requiredScope: config.ScopeRead},
 
