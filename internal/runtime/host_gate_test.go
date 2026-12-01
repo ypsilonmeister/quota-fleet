@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -411,5 +413,176 @@ func TestPreparationReportFileIsIdempotentAcrossWebhookRetry(t *testing.T) {
 	}
 	if lines := strings.Count(string(data), "\n"); lines != 1 {
 		t.Fatalf("report file has %d lines, want 1", lines)
+	}
+}
+
+func TestHostGateUnreachableNotifiedAfterRecoveryDuringBlockedWebhook(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := &config.Config{
+		Hosts:    map[string]config.HostConfig{"worker": {OS: "linux", Transport: "ssh"}},
+		HostGate: config.HostGateConfig{Mode: "enforce", PrepareRetry: true},
+	}
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	st, err := store.Open(ctx, path, store.Options{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	job, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "job", Title: "job", Host: "worker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, "INSERT INTO host_gate_preparations(job_id, failures, repair) VALUES (?, ?, 0)", job.ID, config.HostGatePrepareLimit); err != nil {
+		t.Fatal(err)
+	}
+
+	prepBlocked := make(chan struct{}, 1)
+	releasePrep := make(chan struct{})
+	var releaseOnce sync.Once
+	unlockPrep := func() { releaseOnce.Do(func() { close(releasePrep) }) }
+	received := make(chan Report, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rep Report
+		if err := json.NewDecoder(r.Body).Decode(&rep); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if rep.Kind == "host_hold_expired" {
+			select {
+			case prepBlocked <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releasePrep:
+			case <-r.Context().Done():
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		received <- rep
+	}))
+	defer server.Close()
+	defer unlockPrep()
+
+	allowFail := make(chan struct{})
+	allowRecover := make(chan struct{})
+	var failOnce, recoverOnce sync.Once
+	unlockFail := func() { failOnce.Do(func() { close(allowFail) }) }
+	unlockRecover := func() { recoverOnce.Do(func() { close(allowRecover) }) }
+	defer unlockFail()
+	defer unlockRecover()
+
+	var probes atomic.Int32
+	transport := adapter.NewFakeTransport()
+	transport.SetHandler(func(probeCtx context.Context, _ config.HostConfig, _ string) (adapter.CommandResult, error) {
+		switch probes.Add(1) {
+		case 1:
+			return adapter.CommandResult{}, nil
+		case 2:
+			select {
+			case <-allowFail:
+			case <-probeCtx.Done():
+				return adapter.CommandResult{}, probeCtx.Err()
+			}
+			return adapter.CommandResult{}, errors.New("connection refused")
+		case 3:
+			select {
+			case <-allowRecover:
+			case <-probeCtx.Done():
+				return adapter.CommandResult{}, probeCtx.Err()
+			}
+			return adapter.CommandResult{}, nil
+		default:
+			return adapter.CommandResult{}, nil
+		}
+	})
+
+	var wakeCount atomic.Int32
+	wakePing := make(chan struct{}, 1)
+	waitWake := func(target int32) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for wakeCount.Load() < target {
+			select {
+			case <-wakePing:
+			case <-deadline:
+				t.Fatalf("timed out waiting for sweep %d (at %d)", target, wakeCount.Load())
+			}
+		}
+	}
+
+	worker := adapter.NewSSHAdapter(cfg, adapter.SSHAdapterOptions{Transport: transport})
+	checker := &hostChecker{
+		cfg:      cfg,
+		store:    st,
+		provider: worker,
+		wake: func() {
+			wakeCount.Add(1)
+			select {
+			case wakePing <- struct{}{}:
+			default:
+			}
+		},
+		requests:      make(chan string, 1),
+		logger:        discardLogger(),
+		notifier:      NewWebhookNotifier(WebhookNotifierOptions{URL: server.URL, Timeout: 10 * time.Second, RetriesSet: true, Logger: discardLogger()}),
+		probeInterval: 10 * time.Millisecond,
+	}
+	done := make(chan error, 1)
+	go func() { done <- checker.run(ctx) }()
+	defer func() {
+		cancel()
+		unlockFail()
+		unlockRecover()
+		unlockPrep()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	select {
+	case <-prepBlocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("preparation webhook did not start")
+	}
+	waitWake(1)
+
+	unlockFail()
+	waitWake(2)
+	states, err := st.HostGateStates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incidentAt := states["worker"].IncidentAt
+	if states["worker"].Responded || incidentAt == 0 {
+		t.Fatalf("expected unreachable state with incident_at after probe 2, got %#v", states["worker"])
+	}
+
+	unlockRecover()
+	waitWake(4)
+	states, err = st.HostGateStates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !states["worker"].Responded || states["worker"].IncidentAt != 0 {
+		t.Fatalf("expected recovered state before releasing webhook, got %#v", states["worker"])
+	}
+
+	unlockPrep()
+	wantKey := fmt.Sprintf("host-gate:worker:%d:host_unreachable", incidentAt)
+	select {
+	case rep := <-received:
+		if rep.Kind != "host_unreachable" || rep.DedupKey != wantKey {
+			t.Fatalf("got report %#v, want kind=host_unreachable dedup_key=%q", rep, wantKey)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("host_unreachable notification was dropped after recovery during blocked webhook")
 	}
 }
