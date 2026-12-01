@@ -224,16 +224,29 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 		}
 	}
 	var reviewOf *selector.Candidate
+	var parentLaunchErr error
 	if parent != nil {
-		reviewOf = &selector.Candidate{Agent: parent.Agent, Model: parent.Model}
+		parentModel := parent.Model
+		if parent.Status == store.StatusDone || parent.Status == store.StatusClaimed {
+			parentModel = strings.TrimSpace(parent.LaunchedModel)
+			if parentModel == "" {
+				parentLaunchErr = fmt.Errorf("%w: review lineage unknown: preceding job: %s/%s has no recorded launch-time model binding", store.ErrInvalidInput, parent.Agent, parent.Model)
+			}
+		}
+		reviewOf = &selector.Candidate{Agent: parent.Agent, Model: parentModel}
 	}
 	checkReview := func() error {
 		if reviewOf == nil {
 			return nil
 		}
+		if parentLaunchErr != nil {
+			return parentLaunchErr
+		}
 		if a.checkModelLaunch != nil {
-			if err := a.checkModelLaunch(parent); err != nil {
-				return fmt.Errorf("%w: review lineage unknown: preceding job: %v", store.ErrInvalidInput, err)
+			if parent.Status != store.StatusDone && parent.Status != store.StatusClaimed {
+				if err := a.checkModelLaunch(parent); err != nil {
+					return fmt.Errorf("%w: review lineage unknown: preceding job: %v", store.ErrInvalidInput, err)
+				}
 			}
 			reviewJob := &store.Job{Agent: params.Agent, Model: params.Model, Host: params.Host, SessionID: params.SessionID}
 			if err := a.checkModelLaunch(reviewJob); err != nil {
@@ -244,6 +257,9 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 			return fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
 		}
 		return nil
+	}
+	if parentLaunchErr != nil {
+		return parentLaunchErr
 	}
 	if a.selectorMode == config.SelectorModeOff {
 		return checkReview()

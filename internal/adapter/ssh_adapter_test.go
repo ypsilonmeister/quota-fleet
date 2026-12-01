@@ -900,3 +900,64 @@ func TestResolveDriverCodexBuiltinLaunchDefault(t *testing.T) {
 		t.Errorf("override drv.Launch = %q, want %q", drvOverride.Launch, "codex exec --custom-flag")
 	}
 }
+
+func TestSSHAdapterLaunchRecordsPinnedModel(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		hostOS     string
+		agent      string
+		launch     string
+		model      string
+		wantPinned string
+	}{
+		{"linux pinned codex", "linux", "codex", "codex exec --skip-git-repo-check --model {model}", "gpt-6.2-sol", "gpt-6.2-sol"},
+		{"windows pinned codex", "windows", "codex", "codex exec --skip-git-repo-check --model {model}", "gpt-6.2-sol", "gpt-6.2-sol"},
+		{"linux legacy unpinned codex", "linux", "codex", "codex exec --skip-git-repo-check", "gpt-6.2-sol", ""},
+		{"hardcoded agy model not pinned to job", "linux", "agy", "agy --model gpt-6.2-sol --print", "gemini-4-neon-medium", ""},
+		{"empty model not pinned", "linux", "codex", "codex exec --skip-git-repo-check --model {model}", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Hosts: map[string]config.HostConfig{"worker": {OS: tc.hostOS}},
+				Agents: map[string]config.AgentConfig{
+					tc.agent: {Launch: tc.launch},
+				},
+			}
+			fake := NewFakeTransport()
+			fake.OnContains("setsid nohup", CommandResult{Stdout: "1234\n", ExitCode: 0}, nil)
+			fake.OnContains("Win32_Process", CommandResult{Stdout: "1234\n", ExitCode: 0}, nil)
+			a := NewSSHAdapter(cfg, SSHAdapterOptions{Transport: fake})
+			workdir := "/tmp/work"
+			if tc.hostOS == "windows" {
+				workdir = `C:\work`
+			}
+			info, err := a.Launch(context.Background(), &store.Job{
+				ID:           1,
+				Host:         "worker",
+				Workdir:      workdir,
+				Agent:        tc.agent,
+				Model:        tc.model,
+				Instructions: "hi",
+			})
+			if err != nil {
+				t.Fatalf("Launch: %v", err)
+			}
+			if got := info.Meta[LaunchMetaPinnedModel]; got != tc.wantPinned {
+				t.Fatalf("Meta[%q] = %q, want %q", LaunchMetaPinnedModel, got, tc.wantPinned)
+			}
+		})
+	}
+
+	newCfg := &config.Config{
+		Agents: map[string]config.AgentConfig{"codex": {Launch: "codex exec --skip-git-repo-check --model {model}"}},
+	}
+	oldCfg := &config.Config{
+		Agents: map[string]config.AgentConfig{"codex": {Launch: "codex exec --skip-git-repo-check"}},
+	}
+	if err := CheckModelLaunch(newCfg, &store.Job{Status: store.StatusDone, Agent: "codex", Model: "gpt-6.2-sol"}); err == nil {
+		t.Fatal("CheckModelLaunch accepted completed job without LaunchedModel under updated config")
+	}
+	if err := CheckModelLaunch(oldCfg, &store.Job{Status: store.StatusDone, Agent: "codex", Model: "gpt-6.2-sol", LaunchedModel: "gpt-6.2-sol"}); err != nil {
+		t.Fatalf("CheckModelLaunch rejected completed job with LaunchedModel: %v", err)
+	}
+}

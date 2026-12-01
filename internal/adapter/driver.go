@@ -637,8 +637,19 @@ func (d AgentDriver) selectLaunchTemplate(job *store.Job) (string, bool) {
 	return strings.TrimSpace(d.Launch), false
 }
 
-// CheckModelLaunch checks the configured launch for a job used in a lineage comparison.
+// CheckModelLaunch checks the model launch binding for a job used in a lineage comparison.
+// For completed or running jobs, it verifies the launch-time recorded model rather than
+// re-reading the current configuration.
 func CheckModelLaunch(cfg *config.Config, job *store.Job) error {
+	if job == nil {
+		return ErrNilJob
+	}
+	if job.Status == store.StatusDone || job.Status == store.StatusClaimed {
+		if strings.TrimSpace(job.LaunchedModel) == "" {
+			return fmt.Errorf("%s/%s has no recorded launch-time model binding", job.Agent, job.Model)
+		}
+		return nil
+	}
 	var host config.HostConfig
 	if cfg != nil {
 		host = cfg.Hosts[job.Host]

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -652,23 +653,78 @@ func TestChainReviewChecksCompletedFixLineage(t *testing.T) {
 	}
 }
 
+func launchViaSSHAdapter(t *testing.T, e *chainEnv, cfg *config.Config, runID string) (*store.Job, string) {
+	t.Helper()
+	tr := adapter.NewFakeTransport()
+	tr.OnContains("setsid nohup", adapter.CommandResult{Stdout: "4242\n", ExitCode: 0}, nil)
+	sshAdapter := adapter.NewSSHAdapter(cfg, adapter.SSHAdapterOptions{Transport: tr})
+	launcher := NewLauncher(LauncherOptions{
+		Store:      e.st,
+		Adapter:    sshAdapter,
+		MaxClaimed: 1,
+		Logger:     discardLogger(),
+	})
+	if n := launcher.DrainOnce(e.ctx); n != 1 {
+		t.Fatalf("launcher.DrainOnce = %d, want 1", n)
+	}
+	s := e.snapshot(runID)
+	if s.Job == nil || s.Job.Status != store.StatusClaimed {
+		t.Fatalf("expected claimed job after launch, got %+v", s.Job)
+	}
+	var runScript string
+	for _, call := range tr.Calls() {
+		if !strings.Contains(call.Command, "run.sh") || !strings.Contains(call.Command, "base64 -d") {
+			continue
+		}
+		// Second base64 payload in stageCmd is run.sh.
+		parts := strings.Split(call.Command, "printf '%s' '")
+		if len(parts) < 3 {
+			continue
+		}
+		b64, _, ok := strings.Cut(parts[2], "'")
+		if !ok {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			t.Fatalf("decode run.sh base64: %v", err)
+		}
+		runScript = string(raw)
+	}
+	if runScript == "" {
+		t.Fatalf("did not capture staged run.sh from transport calls: %+v", tr.Calls())
+	}
+	return s.Job, runScript
+}
+
 func TestChainReviewPinsEffectiveModels(t *testing.T) {
 	e := newChainEnv(t, config.GateModeOff)
+	cfg := &config.Config{Hosts: map[string]config.HostConfig{"worker": {OS: "linux"}}}
 	e.adm = admission.New(admission.Options{
 		SelectorMode:     config.SelectorModeRecord,
-		CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(nil, job) },
+		CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(cfg, job) },
 	})
 	e.drv.adm = e.adm
 	def := e.definition("pinned-models", 0, "")
+	def.Workspace.Host = "worker"
 	def.Steps.Implement.Model = ""
 	run := e.createDefinedRun(def)
-	impl := e.finishCurrent(run.ID, "")
+	impl, runScript := launchViaSSHAdapter(t, e, cfg, run.ID)
+	if impl.LaunchedModel != "gpt-6.2-sol" {
+		t.Fatalf("impl.LaunchedModel = %q, want gpt-6.2-sol", impl.LaunchedModel)
+	}
+	if !strings.Contains(runScript, "--model 'gpt-6.2-sol'") {
+		t.Fatalf("staged implement run.sh missing model pin:\n%s", runScript)
+	}
+	if _, err := e.st.CompleteWithArtifact(e.ctx, impl.ID, impl.ClaimedBy, "ok", nil); err != nil {
+		t.Fatalf("CompleteWithArtifact: %v", err)
+	}
 	e.sweep()
 	review := e.snapshot(run.ID)
 	if review.Step.Step != store.ChainStepReview {
 		t.Fatalf("review was not created: %+v", review.Run)
 	}
-	driver, err := adapter.ResolveDriver(nil, config.HostConfig{}, "codex")
+	driver, err := adapter.ResolveDriver(cfg, config.HostConfig{}, "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -696,19 +752,26 @@ func TestChainReviewRejectsUnpinnedEffectiveModels(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newChainEnv(t, config.GateModeOff)
-			cfg := &config.Config{Agents: map[string]config.AgentConfig{
-				tc.agent: {Launch: tc.launch},
-			}}
+			cfg := &config.Config{
+				Hosts: map[string]config.HostConfig{"worker": {OS: "linux"}},
+				Agents: map[string]config.AgentConfig{
+					tc.agent: {Launch: tc.launch},
+				},
+			}
 			e.adm = admission.New(admission.Options{
 				SelectorMode:     config.SelectorModeRecord,
 				CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(cfg, job) },
 			})
 			e.drv.adm = e.adm
 			def := e.definition("unpinned-models", 0, "")
+			def.Workspace.Host = "worker"
 			def.Steps.Review.Agent = tc.agent
 			def.Steps.Review.Model = tc.model
 			run := e.createDefinedRun(def)
-			e.finishCurrent(run.ID, "")
+			impl, _ := launchViaSSHAdapter(t, e, cfg, run.ID)
+			if _, err := e.st.CompleteWithArtifact(e.ctx, impl.ID, impl.ClaimedBy, "ok", nil); err != nil {
+				t.Fatalf("CompleteWithArtifact: %v", err)
+			}
 			e.sweep()
 			s := e.snapshot(run.ID)
 			if s.Step.Step == store.ChainStepReview {
@@ -725,4 +788,193 @@ func TestChainReviewRejectsUnpinnedEffectiveModels(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChainReviewRejectsLegacyLaunchAfterConfigUpdate(t *testing.T) {
+	oldCfg := &config.Config{
+		Hosts: map[string]config.HostConfig{"worker": {OS: "linux"}},
+		Agents: map[string]config.AgentConfig{
+			"codex": {Launch: "codex exec --skip-git-repo-check"},
+		},
+	}
+	newCfg := &config.Config{
+		Hosts: map[string]config.HostConfig{"worker": {OS: "linux"}},
+		Agents: map[string]config.AgentConfig{
+			"codex": {Launch: "codex exec --skip-git-repo-check --model {model}"},
+		},
+	}
+
+	for _, tc := range []struct {
+		name      string
+		mode      string
+		implModel string
+		revModel  string
+	}{
+		{"record mode after config update", config.SelectorModeRecord, "", "gpt-6.2-astra"},
+		{"off mode after config update", config.SelectorModeOff, "gpt-6.2-sol", "gpt-6.2-astra"},
+		{"apply mode after config update", config.SelectorModeApply, "gpt-6.2-sol", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newChainEnv(t, config.GateModeOff)
+			e.adm = admission.New(admission.Options{
+				SelectorMode:     tc.mode,
+				CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(oldCfg, job) },
+			})
+			e.drv.adm = e.adm
+
+			def := e.definition("config-update", 0, "")
+			def.Workspace.Host = "worker"
+			def.Steps.Implement.Model = tc.implModel
+			def.Steps.Review.Model = tc.revModel
+			run := e.createDefinedRun(def)
+
+			// 1. Launch implement under old Codex template (no --model {model}).
+			impl, runScript := launchViaSSHAdapter(t, e, oldCfg, run.ID)
+			if impl.Model != "gpt-6.2-sol" {
+				t.Fatalf("impl.Model = %q, want gpt-6.2-sol", impl.Model)
+			}
+			if strings.Contains(runScript, "--model") || strings.Contains(runScript, " -m ") {
+				t.Fatalf("old template should not pass model flag:\n%s", runScript)
+			}
+			if impl.LaunchedModel != "" {
+				t.Fatalf("impl.LaunchedModel = %q, want empty for unpinned launch", impl.LaunchedModel)
+			}
+			if _, err := e.st.CompleteWithArtifact(e.ctx, impl.ID, impl.ClaimedBy, "ok", nil); err != nil {
+				t.Fatalf("CompleteWithArtifact: %v", err)
+			}
+
+			// 2. Restart process against the same DB with updated Codex template (--model {model}).
+			e.reopen()
+			e.adm = admission.New(admission.Options{
+				SelectorMode:     tc.mode,
+				CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(newCfg, job) },
+				GetJob:           e.st.GetJob,
+			})
+			e.drv.adm = e.adm
+
+			// 3. Sweep must reject review generation as lineage unknown despite newCfg.
+			e.sweep()
+			s := e.snapshot(run.ID)
+			if s.Step.Step == store.ChainStepReview {
+				t.Fatalf("review created across config update for unpinned implement: %+v", s.Job)
+			}
+			mustStatus(t, s.Run, store.ChainRunStopped, store.ChainStopAdmissionRejected)
+			if !strings.Contains(s.Run.StopDetail, "review lineage unknown") || len(e.steps(run.ID)) != 1 {
+				t.Fatalf("unexpected stop after config update: %+v", s.Run)
+			}
+		})
+	}
+
+	t.Run("pinned launch survives restart and allows distinct review", func(t *testing.T) {
+		e := newChainEnv(t, config.GateModeOff)
+		e.adm = admission.New(admission.Options{
+			SelectorMode:     config.SelectorModeRecord,
+			CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(newCfg, job) },
+		})
+		e.drv.adm = e.adm
+		def := e.definition("pinned-restart", 0, "")
+		def.Workspace.Host = "worker"
+		def.Steps.Implement.Model = ""
+		run := e.createDefinedRun(def)
+
+		impl, runScript := launchViaSSHAdapter(t, e, newCfg, run.ID)
+		if !strings.Contains(runScript, "--model 'gpt-6.2-sol'") || impl.LaunchedModel != "gpt-6.2-sol" {
+			t.Fatalf("expected pinned launch, LaunchedModel=%q script:\n%s", impl.LaunchedModel, runScript)
+		}
+		if _, err := e.st.CompleteWithArtifact(e.ctx, impl.ID, impl.ClaimedBy, "ok", nil); err != nil {
+			t.Fatalf("CompleteWithArtifact: %v", err)
+		}
+
+		e.reopen()
+		e.adm = admission.New(admission.Options{
+			SelectorMode:     config.SelectorModeRecord,
+			CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(newCfg, job) },
+			GetJob:           e.st.GetJob,
+		})
+		e.drv.adm = e.adm
+
+		e.sweep()
+		s := e.snapshot(run.ID)
+		mustStatus(t, s.Run, store.ChainRunRunning, "")
+		if s.Step.Step != store.ChainStepReview || s.Job.Model != "gpt-6.2-astra" {
+			t.Fatalf("expected review on gpt-6.2-astra, got step=%+v job=%+v", s.Step, s.Job)
+		}
+	})
+
+	t.Run("reset clears prior launched model before unpinned retry", func(t *testing.T) {
+		e := newChainEnv(t, config.GateModeOff)
+		e.adm = admission.New(admission.Options{
+			SelectorMode:     config.SelectorModeRecord,
+			CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(newCfg, job) },
+		})
+		e.drv.adm = e.adm
+		def := e.definition("reset-clears-evidence", 0, "")
+		def.Workspace.Host = "worker"
+		run := e.createDefinedRun(def)
+
+		// Attempt 1 pinned under newCfg.
+		first, _ := launchViaSSHAdapter(t, e, newCfg, run.ID)
+		if first.LaunchedModel != "gpt-6.2-sol" {
+			t.Fatalf("attempt 1 LaunchedModel = %q, want gpt-6.2-sol", first.LaunchedModel)
+		}
+		resetJob, err := e.st.Reset(e.ctx, first.ID)
+		if err != nil {
+			t.Fatalf("Reset: %v", err)
+		}
+		if resetJob.LaunchedModel != "" {
+			t.Fatalf("Reset did not clear LaunchedModel: %q", resetJob.LaunchedModel)
+		}
+
+		// Attempt 2 launched under oldCfg (no model pin).
+		second, _ := launchViaSSHAdapter(t, e, oldCfg, run.ID)
+		if second.LaunchedModel != "" {
+			t.Fatalf("attempt 2 LaunchedModel = %q, want empty", second.LaunchedModel)
+		}
+		if _, err := e.st.CompleteWithArtifact(e.ctx, second.ID, second.ClaimedBy, "ok", nil); err != nil {
+			t.Fatalf("CompleteWithArtifact: %v", err)
+		}
+
+		e.reopen()
+		e.adm = admission.New(admission.Options{
+			SelectorMode:     config.SelectorModeRecord,
+			CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(newCfg, job) },
+			GetJob:           e.st.GetJob,
+		})
+		e.drv.adm = e.adm
+		e.sweep()
+
+		s := e.snapshot(run.ID)
+		mustStatus(t, s.Run, store.ChainRunStopped, store.ChainStopAdmissionRejected)
+		if !strings.Contains(s.Run.StopDetail, "review lineage unknown") || len(e.steps(run.ID)) != 1 {
+			t.Fatalf("unexpected stop after unpinned retry: %+v", s.Run)
+		}
+	})
+
+	t.Run("completed job without recorded evidence is lineage unknown", func(t *testing.T) {
+		e := newChainEnv(t, config.GateModeOff)
+		def := e.definition("no-evidence", 0, "")
+		def.Workspace.Host = "worker"
+		run := e.createDefinedRun(def)
+
+		// Simulate pre-migration or externally completed job (no launch-time evidence).
+		job := e.claimCurrent(run.ID)
+		if _, err := e.st.CompleteWithArtifact(e.ctx, job.ID, job.ClaimedBy, "ok", nil); err != nil {
+			t.Fatalf("CompleteWithArtifact: %v", err)
+		}
+
+		e.reopen()
+		e.adm = admission.New(admission.Options{
+			SelectorMode:     config.SelectorModeRecord,
+			CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(newCfg, job) },
+			GetJob:           e.st.GetJob,
+		})
+		e.drv.adm = e.adm
+		e.sweep()
+
+		s := e.snapshot(run.ID)
+		mustStatus(t, s.Run, store.ChainRunStopped, store.ChainStopAdmissionRejected)
+		if !strings.Contains(s.Run.StopDetail, "review lineage unknown") || len(e.steps(run.ID)) != 1 {
+			t.Fatalf("unexpected stop without evidence: %+v", s.Run)
+		}
+	})
 }

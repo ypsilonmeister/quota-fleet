@@ -93,6 +93,12 @@ func (a *SSHAdapter) Launch(ctx context.Context, job *store.Job) (LaunchInfo, er
 	if err != nil {
 		return info, err
 	}
+	if driver.launchPinsModel(job, isWindowsHost(host)) {
+		if info.Meta == nil {
+			info.Meta = map[string]string{}
+		}
+		info.Meta[LaunchMetaPinnedModel] = strings.TrimSpace(job.Model)
+	}
 	// Issue #34: when the agent has a sandbox_flag that the policy withholds, say why, so
 	// the launcher can log it instead of the run silently losing permissions.
 	if !allowSandbox && strings.TrimSpace(driver.SandboxFlag) != "" {
@@ -107,6 +113,10 @@ func (a *SSHAdapter) Launch(ctx context.Context, job *store.Job) (LaunchInfo, er
 // LaunchMetaSandboxNote is the LaunchInfo.Meta key that explains why a configured
 // sandbox_flag was not attached to the launch command (Issue #34).
 const LaunchMetaSandboxNote = "sandbox_note"
+
+// LaunchMetaPinnedModel is the LaunchInfo.Meta key recording the model explicitly
+// passed to the agent CLI on launch (Issue #61).
+const LaunchMetaPinnedModel = "pinned_model"
 
 // Status inspects agent.pid liveness and agent.exit to classify the run as Running, Exited, or Missing.
 func (a *SSHAdapter) Status(ctx context.Context, job *store.Job) (RunState, error) {

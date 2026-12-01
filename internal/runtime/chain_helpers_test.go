@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -302,6 +303,12 @@ func (e *chainEnv) claimCurrent(runID string) *store.Job {
 func (e *chainEnv) finishCurrent(runID, verdict string) *store.Job {
 	e.t.Helper()
 	job := e.claimCurrent(runID)
+	if strings.TrimSpace(job.Model) != "" {
+		if err := e.st.RecordLaunchedModel(e.ctx, job, job.Model); err != nil {
+			e.t.Fatalf("RecordLaunchedModel: %v", err)
+		}
+		job.LaunchedModel = strings.TrimSpace(job.Model)
+	}
 	var art *store.ChainArtifact
 	if verdict != "" {
 		st, err := e.st.GetChainStep(e.ctx, runID, job.ChainSeq)

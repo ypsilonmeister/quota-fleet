@@ -124,6 +124,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate jobs.effort: %w", err)
 	}
+	if err := ensureJobsColumn(ctx, writeDB, "launched_model", `ALTER TABLE jobs ADD COLUMN launched_model TEXT NOT NULL DEFAULT ''`); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate jobs.launched_model: %w", err)
+	}
 	if err := ensureRateLimitColumns(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate jobs rate-limit columns: %w", err)
@@ -998,6 +1002,7 @@ func (s *Store) Requeue(ctx context.Context, jobID int64) (*Job, error) {
 				retry_after = NULL,
 				claimed_by = '',
 				claimed_at = NULL,
+				launched_model = '',
 				last_error = '',
 				updated_at = ?
 			WHERE id = ? AND status IN ('failed', 'cancelled')
@@ -1090,6 +1095,7 @@ func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) 
 			SET status = 'queued',
 				claimed_by = '',
 				claimed_at = NULL,
+				launched_model = '',
 				attempts = attempts - ?,
 				updated_at = ?
 			WHERE id = ? AND status = 'claimed' AND claimed_by = ?
@@ -1788,7 +1794,7 @@ const jobColumns = `
 	id, request_id, title, status, agent, host, workdir, worktree_spec, target_ref,
 	instructions, acceptance_criteria, parent_id,
 	claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
-	created_at, updated_at, model, pool, alt_pools, session_id, created_by,
+	created_at, updated_at, model, launched_model, pool, alt_pools, session_id, created_by,
 	selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
 	effort, chain_run_id, chain_seq,
 	rate_limit_retries, retry_after, on_rate_limit
@@ -1832,7 +1838,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&j.Agent, &j.Host, &j.Workdir, &worktreeSpecStr, &j.TargetRef,
 		&j.Instructions, &j.AcceptanceCriteria, &parentID,
 		&j.ClaimedBy, &claimedAt, &j.Attempts, &j.ResultText, &j.LastError, &deliveredAt,
-		&createdAt, &updatedAt, &j.Model, &j.Pool, &altPoolsStr, &j.SessionID, &j.CreatedBy,
+		&createdAt, &updatedAt, &j.Model, &j.LaunchedModel, &j.Pool, &altPoolsStr, &j.SessionID, &j.CreatedBy,
 		&j.SelectedAgent, &j.SelectedModel, &j.SelectedPool, &j.SelectionReason, &j.SelectionMode,
 		&j.Effort, &chainRunID, &chainSeq,
 		&j.RateLimitRetries, &retryAfter, &j.OnRateLimit,
