@@ -326,6 +326,53 @@ func (s *Store) HostIncidentJobs(ctx context.Context, h HostGateState, now time.
 	return held, unresolved, rows.Err()
 }
 
+// PendingPreparationLimitReports groups unreported preparation limits by host.
+func (s *Store) PendingPreparationLimitReports(ctx context.Context) (map[string][]PreparationLimitReport, error) {
+	pending := make(map[string][]PreparationLimitReport)
+	if !s.PrepareRetryEnabled() {
+		return pending, nil
+	}
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT j.host, j.id, 'host-gate:prepare-limit:' || j.id || ':' || j.updated_at AS report_key
+		FROM jobs j JOIN host_gate_preparations p ON p.job_id=j.id
+		WHERE j.status='queued' AND p.failures>=?
+		AND NOT EXISTS (SELECT 1 FROM reconciler_dedup d WHERE d.dedup_key=report_key)
+		ORDER BY j.id`, config.HostGatePrepareLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var host string
+		var report PreparationLimitReport
+		if err := rows.Scan(&host, &report.JobID, &report.Key); err != nil {
+			return nil, err
+		}
+		pending[host] = append(pending[host], report)
+	}
+	return pending, rows.Err()
+}
+
+type PreparationLimitReport struct {
+	JobID int64
+	Key   string
+}
+
 func (h HostGateState) unreconciled(unknown bool, epoch int64) bool {
 	return unknown || (h.Probed && ((!h.Responded && h.ObservedAt != 0) || (h.Isolated && epoch != h.IsolationEpoch)))
+}
+
+// MarkPreparationLimitsReported records successful delivery of the batch.
+func (s *Store) MarkPreparationLimitsReported(ctx context.Context, reports []PreparationLimitReport) error {
+	now := formatTime(time.Now().UTC())
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		for _, report := range reports {
+			if _, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO reconciler_dedup
+				(dedup_key, first_seen_at, last_reported_at, count) VALUES (?, ?, ?, 1)`,
+				report.Key, now, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
