@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/selector"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -208,6 +209,18 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	return nil
 }
 
+// ValidateReviewLineage checks an explicit pair before admitting a new run.
+func (d *Definition) ValidateReviewLineage() error {
+	implement, review := d.Steps.Implement, d.Steps.Review
+	if implement.Model == "" || review.Model == "" {
+		return nil
+	}
+	return selector.CheckReviewLineage(
+		selector.Candidate{Agent: implement.Agent, Model: implement.Model},
+		selector.Candidate{Agent: review.Agent, Model: review.Model},
+	)
+}
+
 // CanonicalJSON returns the normalized definition and its SHA-256 (definition_hash).
 func (d *Definition) CanonicalJSON() (string, string, error) {
 	b, err := json.Marshal(d)
@@ -282,7 +295,8 @@ type StepInput struct {
 	Step           string
 	Seq            int
 	Round          int
-	PrevJobID      int64 // 0 for the first step
+	ReviewOf       *store.Job // completed implementation or fix for a review
+	PrevJobID      int64      // 0 for the first step
 	VerdictNonce   string
 	ReviewedCommit string
 }

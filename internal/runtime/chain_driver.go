@@ -210,6 +210,9 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 			Round:     planned.NextRound,
 			PrevJobID: snap.Job.ID,
 		}
+		if planned.NextStep == store.ChainStepReview {
+			in.ReviewOf = snap.Job
+		}
 		if snap.Artifact != nil && (planned.NextStep == store.ChainStepFix || planned.NextStep == store.ChainStepPublish) {
 			in.ReviewedCommit = snap.Artifact.ReviewedCommit
 		}

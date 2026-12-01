@@ -103,6 +103,8 @@ type Request struct {
 	Params store.CreateJobParams
 	Role   string
 	Weight string
+	// ReviewOf supplies the preceding job from the Chain Driver snapshot.
+	ReviewOf *store.Job
 }
 
 // Usage loads the usage snapshot at most once per request so the Selector and the Gate
@@ -205,9 +207,30 @@ func (a *Admission) findUndefinedPools(primary string, altPools []string) []stri
 // values are never overwritten; only empty fields are filled, and only in apply mode with
 // the selection (record mode fills them with the documented defaults instead).
 // params.Pool must already hold ResolvePool's result.
-func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, req Request, usage *Usage) {
+func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, req Request, usage *Usage) error {
+	parent := req.ReviewOf
+	if parent == nil && a.selectorMode == config.SelectorModeApply && strings.TrimSpace(req.Role) == selector.RoleReview && req.Params.ParentID != nil && a.getJob != nil {
+		var err error
+		parent, err = a.getJob(ctx, *req.Params.ParentID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	var reviewOf *selector.Candidate
+	if parent != nil {
+		reviewOf = &selector.Candidate{Agent: parent.Agent, Model: parent.Model}
+	}
+	checkReview := func() error {
+		if reviewOf == nil {
+			return nil
+		}
+		if err := selector.CheckReviewLineage(*reviewOf, selector.Candidate{Agent: params.Agent, Model: params.Model}); err != nil {
+			return fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+		}
+		return nil
+	}
 	if a.selectorMode == config.SelectorModeOff {
-		return
+		return checkReview()
 	}
 	agent := strings.TrimSpace(req.Params.Agent)
 	model := strings.TrimSpace(req.Params.Model)
@@ -224,7 +247,7 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 		params.SelectedAgent, params.SelectedModel, params.SelectedPool = agent, model, params.Pool
 		params.SelectionMode = selector.ModeExplicit
 		params.SelectionReason = "agent and model explicitly specified; selector not consulted"
-		return
+		return checkReview()
 	}
 
 	reqAgent, reqModel := agent, model // what the client sent; record mode executes with these + defaults
@@ -273,7 +296,12 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 		}
 	}
 	role, weight := strings.TrimSpace(req.Role), strings.TrimSpace(req.Weight)
+	var reviewFilter *selector.Candidate
+	if a.selectorMode == config.SelectorModeApply {
+		reviewFilter = reviewOf
+	}
 	res := selector.Select(selector.Input{
+		ReviewOf:    reviewFilter,
 		Pace:        a.pace,
 		PaceLoad:    paceLoad,
 		Role:        role,
@@ -286,6 +314,9 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 		Eval:        evalOpts,
 		ResolvePool: resolve,
 	})
+	if res.ReviewBlocked {
+		return fmt.Errorf("%w: %s", store.ErrInvalidInput, res.Reason)
+	}
 	if parentFollowed && !res.Abstain && snap != nil {
 		if ev := quota.EvaluatePool(parentJob.Pool, snap, evalOpts); ev.Status == quota.PoolExhausted {
 			if alt, ok := selector.SwitchTarget(selector.RoleFix, strings.TrimSpace(req.Weight), parentJob, snap, evalOpts); ok {
@@ -317,7 +348,7 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 		if explicitPool == "" && res.Pool != "" {
 			params.Pool = res.Pool
 		}
-		return
+		return checkReview()
 	}
 
 	def := selector.Defaults(reqAgent, reqModel, explicitPool, resolve)
@@ -336,10 +367,11 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 			executedField("agent", params.Agent, reqAgent),
 			executedField("model", params.Model, reqModel),
 			executedField("pool", params.Pool, explicitPool))
-		return
+		return checkReview()
 	}
 	params.SelectionMode = selector.ModeRecorded
 	params.SelectionReason += fmt.Sprintf("; record mode executes with defaults %s/%s on pool %s", params.Agent, params.Model, params.Pool)
+	return checkReview()
 }
 
 func executedField(name, executed, requested string) string {
@@ -493,7 +525,9 @@ func (a *Admission) Prepare(ctx context.Context, req Request, usage *Usage) (sto
 	params := req.Params
 	params.Pool = a.ResolvePool(req.Params.Agent, req.Params.Model, req.Params.Pool)
 	params.Effort = strings.TrimSpace(params.Effort)
-	a.Select(ctx, &params, req, usage)
+	if err := a.Select(ctx, &params, req, usage); err != nil {
+		return store.CreateJobParams{}, err
+	}
 	if err := store.ValidateEffort(params.Agent, params.Effort); err != nil {
 		return store.CreateJobParams{}, err
 	}

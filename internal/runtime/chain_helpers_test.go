@@ -185,7 +185,12 @@ func (e *chainEnv) exec(query string, args ...any) {
 func (e *chainEnv) definition(reqID string, maxRounds int, pool string) *chain.Definition {
 	e.t.Helper()
 	step := func(name, instr string) map[string]any {
-		m := map[string]any{"title": name + " r{{round}}", "agent": "codex", "model": "gpt-5", "instructions": instr}
+		m := map[string]any{"title": name + " r{{round}}", "agent": "codex", "instructions": instr}
+		if name == "review" {
+			m["model"] = "gpt-6.2-astra"
+		} else {
+			m["model"] = "gpt-6.2-sol"
+		}
 		if pool != "" {
 			m["pool"] = pool
 		}
@@ -217,7 +222,11 @@ func (e *chainEnv) definition(reqID string, maxRounds int, pool string) *chain.D
 // createRun registers a run the same way POST /chains does.
 func (e *chainEnv) createRun(reqID string, maxRounds int, pool string) *store.ChainRun {
 	e.t.Helper()
-	d := e.definition(reqID, maxRounds, pool)
+	return e.createDefinedRun(e.definition(reqID, maxRounds, pool))
+}
+
+func (e *chainEnv) createDefinedRun(d *chain.Definition) *store.ChainRun {
+	e.t.Helper()
 	js, hash, err := d.CanonicalJSON()
 	if err != nil {
 		e.t.Fatal(err)

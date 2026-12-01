@@ -200,6 +200,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := def.ValidateReviewLineage(); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: %v", chain.ErrInvalidDefinition, err))
+		return
+	}
+
 	runID, err := chain.NewRunID()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

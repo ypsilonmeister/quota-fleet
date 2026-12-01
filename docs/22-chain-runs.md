@@ -44,6 +44,14 @@ steps:
 - 正規化した JSON と SHA-256（`definition_hash`）、`definition_version: 1` を保存し、以後変えない。`request_id` が既存で hash と owner（登録トークン名）が同じなら既存を 200、どちらかが違えば 409。
 - run・seq=1 の `chain_steps`・最初の工程の `jobs` 行（または `held_jobs` 行）・`gate_decisions` を **1 トランザクション**で書く（`Store.CreateChainRun`）。admission が要求を拒否したら 400。
 
+### レビューの系統照合（Issue #61）
+
+- 新規登録時、implement と review の両方に `model` が明示されていれば系統を照合する。同系統、または系統を解決できない組は HTTP 400。既存の `request_id` の再送は従来どおり処理する。
+- Driver は review の生成時に、直前に完了した implement または fix のジョブと、Selector 補完後の review の実効割当を照合する。Selector の off / record / apply のすべてで照合する。違反時はレビューのジョブも保持も作らず、`admission_rejected` と詳細を記録して停止する。
+- モデル ID は大文字・小文字を区別せず、Gemini / Claude / GPT の接頭辞で判定する。レビューの系列表では `gpt-6.2-sol` と `gpt-6.2-astra` を別系統として扱う。系列表にない GPT モデルは GPT 全体に属し、両系列と重なる。クォータの分類は既存のモデルファミリーを使う。
+- モデル ID が省略または判別不能の場合、codex → GPT、claude → Claude、agy → Gemini の既定系統を使う。既定系統も判別できなければ独立性を確認できないため拒否する。ホスト上の CLI の既定モデルは取得しない。
+- C1 の工程指定に `weight` はなく、Selector では standard 扱い。親付きの独立した `POST /jobs` の light レビューについては [docs/19](19-selector.md) を参照。
+
 ## 3. 工程キーと予約接頭辞
 
 - 工程のジョブ・保持の `request_id` は `chain:<run_id>:<seq>`。分岐名や round を含めないので、同じ seq に 2 つの工程はできない（`chain_steps` の主キー `(run_id, seq)` と `request_id` の UNIQUE）。

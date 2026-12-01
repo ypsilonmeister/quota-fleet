@@ -550,7 +550,14 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 
 	// One usage snapshot per request, shared by the Selector and the Gate.
 	usage := s.adm.NewUsage()
-	s.adm.Select(r.Context(), &params, admReq, usage)
+	if err := s.adm.Select(r.Context(), &params, admReq, usage); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrInvalidInput) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return
+	}
 
 	// docs/21: effort is checked against the agent the job will actually run on (after the
 	// Selector filled it), before the Gate may hold the payload. Never silently dropped.

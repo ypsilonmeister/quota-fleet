@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/admission"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -594,5 +595,58 @@ func TestReconcilerReportsStaleChainDriver(t *testing.T) {
 	_ = rec.ReconcileOnce(e.ctx)
 	if reps := notif.Reports(); len(reps) != 2 {
 		t.Fatalf("stale driver reports = %d, want 2 (deduplicated per last sweep)", len(reps))
+	}
+}
+
+func TestChainReviewLineageUsesEffectiveAssignment(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, implementation, review, wantStop string
+	}{
+		{"native defaults collide", config.SelectorModeOff, "", "", "same review lineage"},
+		{"record default is sol", config.SelectorModeRecord, "", "gpt-6.2-astra", ""},
+		{"record ignores selector proposal", config.SelectorModeRecord, "gpt-6.2-sol", "", "same review lineage"},
+		{"apply excludes matching lineage", config.SelectorModeApply, "gpt-6.2-sol", "", "no compatible candidate with a distinct review lineage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newChainEnv(t, config.GateModeOff)
+			e.adm = admission.New(admission.Options{SelectorMode: tc.mode})
+			e.drv.adm = e.adm
+			def := e.definition("lineage", 0, "")
+			def.Steps.Implement.Model = tc.implementation
+			def.Steps.Review.Model = tc.review
+			run := e.createDefinedRun(def)
+			e.finishCurrent(run.ID, "")
+			e.sweep()
+			s := e.snapshot(run.ID)
+			if tc.wantStop == "" {
+				mustStatus(t, s.Run, store.ChainRunRunning, "")
+				if s.Step.Step != store.ChainStepReview || s.Job.Model != tc.review {
+					t.Fatalf("expected review on %s, got %+v", tc.review, s.Job)
+				}
+				return
+			}
+			mustStatus(t, s.Run, store.ChainRunStopped, store.ChainStopAdmissionRejected)
+			if !strings.Contains(s.Run.StopDetail, tc.wantStop) || len(e.steps(run.ID)) != 1 {
+				t.Fatalf("unexpected stop detail or review created: %+v", s.Run)
+			}
+		})
+	}
+}
+
+func TestChainReviewChecksCompletedFixLineage(t *testing.T) {
+	e := newChainEnv(t, config.GateModeOff)
+	def := e.definition("fix-lineage", 0, "")
+	def.Steps.Fix.Model = def.Steps.Review.Model
+	run := e.createDefinedRun(def)
+	e.finishCurrent(run.ID, "")
+	e.sweep()
+	e.finishCurrent(run.ID, "changes_needed")
+	e.sweep()
+	e.finishCurrent(run.ID, "")
+	e.sweep()
+	got := e.run(run.ID)
+	mustStatus(t, got, store.ChainRunStopped, store.ChainStopAdmissionRejected)
+	if got.CurrentSeq != 3 || !strings.Contains(got.StopDetail, "same review lineage") {
+		t.Fatalf("expected stop after fix: %+v", got)
 	}
 }

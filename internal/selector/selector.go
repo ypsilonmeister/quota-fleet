@@ -5,6 +5,7 @@ package selector
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,8 +124,9 @@ func Candidates(role, weight string) []Candidate {
 
 // Input is what the Selector needs for one decision.
 type Input struct {
-	Role   string
-	Weight string
+	ReviewOf *Candidate // implementation or fix to review
+	Role     string
+	Weight   string
 	// Explicit fields. Non-empty values are never overridden.
 	Agent string
 	Model string
@@ -141,6 +143,7 @@ type Input struct {
 
 // Result is the Selector's choice. Fields always honour explicit input.
 type Result struct {
+	ReviewBlocked bool // no eligible review candidate
 	Candidate
 	Shadow   *Candidate
 	PaceDiff string
@@ -175,6 +178,10 @@ func Select(in Input) Result {
 			cands = append(cands, c)
 		}
 	}
+	lightReview := in.ReviewOf != nil && in.Weight == WeightLight
+	if len(cands) == 0 && lightReview {
+		return Result{ReviewBlocked: true, Reason: head + "; no compatible light review candidate"}
+	}
 	widened := false
 	if len(cands) == 0 {
 		// The role/weight row has nothing compatible with the explicit fields: widen to
@@ -191,6 +198,15 @@ func Select(in Input) Result {
 	}
 	if widened {
 		head += "; role/weight row has no candidate compatible with the explicit fields, widened to all known candidates"
+	}
+
+	if in.ReviewOf != nil {
+		cands = slices.DeleteFunc(cands, func(c Candidate) bool {
+			return CheckReviewLineage(*in.ReviewOf, in.complete(c)) != nil
+		})
+		if len(cands) == 0 {
+			return Result{ReviewBlocked: true, Reason: head + "; no compatible candidate with a distinct review lineage"}
+		}
 	}
 
 	var paceEvals []quota.PoolEvaluation
@@ -290,6 +306,10 @@ func Select(in Input) Result {
 			Reason:    fmt.Sprintf("%s; FALLBACK to deterministic default order (%s): chose %s/%s on pool %s; %s", head, kind, firstLive.Agent, firstLive.Model, firstLive.Pool, strings.Join(notes, ", ")),
 		}
 	}
+	if lightReview {
+		return Result{ReviewBlocked: true, Reason: fmt.Sprintf("%s; no available candidate with a distinct review lineage; %s", head, strings.Join(notes, ", "))}
+	}
+
 	if allUnmeas || coolingCount > 0 && exhaustedIdx < 0 {
 		if coolingCount > 0 {
 			return Result{Abstain: true, Reason: fmt.Sprintf("%s; no selectable pool; %s", head, strings.Join(notes, ", "))}
