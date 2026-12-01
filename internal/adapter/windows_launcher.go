@@ -246,7 +246,7 @@ func (w *windowsLauncher) Launch(ctx context.Context, host config.HostConfig, jo
 	}
 	stageRes, err := w.transport.Run(ctx, host, wrapPowerShellCommand(stagePS))
 	if err != nil {
-		return LaunchInfo{}, fmt.Errorf("stage windows prompt.txt and agent-run.cmd: %w", err)
+		return LaunchInfo{}, preparationTransportError("stage windows prompt.txt and agent-run.cmd", err)
 	}
 	if stageRes.ExitCode != 0 {
 		return LaunchInfo{}, fmt.Errorf("stage windows prompt.txt and agent-run.cmd failed (exit %d): %s", stageRes.ExitCode, strings.TrimSpace(stageRes.Stderr))

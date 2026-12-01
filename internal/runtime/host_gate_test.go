@@ -141,3 +141,85 @@ func TestHostGateProbeNotificationsAndHeartbeat(t *testing.T) {
 		t.Fatalf("heartbeat reports: %#v", reports)
 	}
 }
+
+func TestStalePreparingWithoutPreparationRetry(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{
+		Hosts:    map[string]config.HostConfig{"linux": {OS: "linux", MaxClaimed: 1}},
+		HostGate: config.HostGateConfig{Mode: "enforce"},
+	}
+	st := openHostGateRuntimeStore(t, cfg)
+	for range 2 {
+		if err := st.ObserveHost(ctx, "linux", 0, time.Now(), true, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "job", Title: "job", Host: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.Claim(ctx, 3); err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	r := NewReconciler(ReconcilerOptions{Store: st,
+		Adapter: adapter.NewMock(adapter.MockOptions{Default: adapter.MockBehavior{ForceMissing: true}}),
+		Now:     func() time.Time { return time.Now().Add(time.Hour) }, Logger: discardLogger()})
+	if err := r.ReconcileOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetJob(ctx, job.ID)
+	if err != nil || got.Status != store.StatusQueued || got.Attempts != 1 {
+		t.Fatalf("after stale sweep: %#v %v", got, err)
+	}
+}
+
+func TestStagingDisconnectPreservesDescendants(t *testing.T) {
+	for _, os := range []string{"linux", "windows"} {
+		t.Run(os, func(t *testing.T) {
+			ctx := context.Background()
+			workdir, stageMarker := "/work", "base64 -d"
+			if os == "windows" {
+				workdir, stageMarker = `C:\work`, "WriteAllBytes"
+			}
+			cfg := &config.Config{
+				Hosts:    map[string]config.HostConfig{"worker": {OS: os, Transport: "ssh"}},
+				Agents:   map[string]config.AgentConfig{"codex": {Launch: "codex exec"}},
+				HostGate: config.HostGateConfig{PrepareRetry: true},
+			}
+			st := openHostGateRuntimeStore(t, cfg)
+			job, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "job", Title: "job", Host: "worker", Agent: "codex", Workdir: workdir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			child, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "child", Title: "child", Host: "worker", ParentID: &job.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := adapter.NewFakeTransport()
+			stagingFailed := false
+			transport.SetHandler(func(_ context.Context, _ config.HostConfig, command string) (adapter.CommandResult, error) {
+				if stagingFailed {
+					t.Fatalf("command after staging disconnect: %s", command)
+				}
+				if strings.Contains(command, stageMarker) {
+					stagingFailed = true
+					return adapter.CommandResult{}, errors.New("connection lost")
+				}
+				return adapter.CommandResult{}, nil
+			})
+			worker := adapter.NewSSHAdapter(cfg, adapter.SSHAdapterOptions{Transport: transport})
+			launcher := NewLauncher(LauncherOptions{Store: st, Adapter: worker, MaxClaimed: 3, Logger: discardLogger()})
+			if launched := launcher.DrainOnce(ctx); launched != 0 || !stagingFailed {
+				t.Fatalf("launched=%d stagingFailed=%v", launched, stagingFailed)
+			}
+			got, err := st.GetJob(ctx, job.ID)
+			if err != nil || got.Status != store.StatusQueued || got.Attempts != 0 {
+				t.Errorf("parent after staging disconnect: %#v %v", got, err)
+			}
+			got, err = st.GetJob(ctx, child.ID)
+			if err != nil || got.Status != store.StatusWaiting {
+				t.Errorf("child after staging disconnect: %#v %v", got, err)
+			}
+		})
+	}
+}

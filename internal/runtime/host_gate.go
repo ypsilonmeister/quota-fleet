@@ -191,9 +191,9 @@ func (c *hostChecker) report(ctx context.Context, h store.HostGateState, kind, m
 }
 
 // inspectHostJob captures the claim and recovery epoch before the remote Status call.
-func inspectHostJob(ctx context.Context, st *store.Store, a adapter.Adapter, job *store.Job) (adapter.RunState, int64, string, error) {
+func inspectHostJob(ctx context.Context, st *store.Store, a adapter.Adapter, job *store.Job, probePreparing bool) (adapter.RunState, int64, string, error) {
 	epoch, phase, err := st.HostStatusTarget(ctx, job, time.Now())
-	if err != nil || phase == "preparing" {
+	if err != nil || (phase == "preparing" && !probePreparing) {
 		return adapter.RunState{}, epoch, phase, err
 	}
 	state, err := a.Status(ctx, job)

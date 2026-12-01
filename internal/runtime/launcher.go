@@ -124,6 +124,15 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			if ctx.Err() != nil {
 				return launched
 			}
+			if l.store.PrepareRetryEnabled() && errors.Is(err, adapter.ErrPreparationUnconfirmed) {
+				if _, retryErr := l.store.RetryLaunchStaging(ctx, job); retryErr != nil {
+					l.logger.Printf("launcher hold job #%d after staging error: %v", job.ID, retryErr)
+				}
+				if l.probeHost != nil {
+					l.probeHost(job.Host)
+				}
+				continue
+			}
 			if errors.Is(err, adapter.ErrLaunchOutcomeUnknown) {
 				if markErr := l.store.RecordHostStatus(ctx, job, 0, false, true); markErr != nil {
 					l.logger.Printf("launcher record uncertain launch for job #%d: %v", job.ID, markErr)

@@ -209,14 +209,13 @@ func (r *Reconciler) reconcileStaleClaimed(ctx context.Context) error {
 			continue
 		}
 
-		state, epoch, phase, err := inspectHostJob(ctx, r.store, r.adapter, job)
-		if phase == "preparing" {
-			if r.store.PrepareRetryEnabled() {
-				repair := r.store.PreparationNeedsInspection(job)
-				if _, err := r.store.RetryPreparation(ctx, job, repair); err != nil &&
-					!errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrTokenMismatch) {
-					r.logger.Printf("reconciler hold interrupted preparation for job #%d: %v", job.ID, err)
-				}
+		prepareRetry := r.store.PrepareRetryEnabled()
+		state, epoch, phase, err := inspectHostJob(ctx, r.store, r.adapter, job, !prepareRetry)
+		if phase == "preparing" && prepareRetry {
+			repair := r.store.PreparationNeedsInspection(job)
+			if _, err := r.store.RetryPreparation(ctx, job, repair); err != nil &&
+				!errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrTokenMismatch) {
+				r.logger.Printf("reconciler hold interrupted preparation for job #%d: %v", job.ID, err)
 			}
 			continue
 		}

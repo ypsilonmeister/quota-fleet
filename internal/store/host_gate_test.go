@@ -17,7 +17,7 @@ func hostGateTestStore(t *testing.T, path, mode string, prepare bool) *Store {
 	st, err := Open(context.Background(), path, Options{Config: &config.Config{
 		HostGate: config.HostGateConfig{Mode: mode, PrepareRetry: prepare},
 		Hosts: map[string]config.HostConfig{
-			"a": {OS: "linux"}, "b": {OS: "linux"},
+			"a": {OS: "linux", MaxClaimed: 3}, "b": {OS: "linux", MaxClaimed: 3},
 			"win": {OS: "windows", MaxClaimed: 1},
 		},
 	}})
@@ -123,7 +123,13 @@ func TestHostGateIsolationRecoveryAndCapacity(t *testing.T) {
 	if err != nil || epoch != 0 {
 		t.Fatalf("one success qualifies for recovery: %v %v", epoch, err)
 	}
-	observeHostForTest(t, st, "a", at.Add(5*time.Second), true)
+	observeHostForTest(t, st, "a", at.Add(5*time.Second), false)
+	observeHostForTest(t, st, "a", at.Add(6*time.Second), true)
+	epoch, _, err = st.HostStatusTarget(ctx, claimed[0], time.Now())
+	if err != nil || epoch != 0 {
+		t.Fatalf("successes separated by a failure qualify for recovery: %v %v", epoch, err)
+	}
+	observeHostForTest(t, st, "a", at.Add(7*time.Second), true)
 	epoch, _, err = st.HostStatusTarget(ctx, claimed[0], time.Now())
 	if err != nil || epoch == 0 {
 		t.Fatalf("recovery epoch: %v %v", epoch, err)

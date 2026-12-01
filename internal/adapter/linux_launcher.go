@@ -245,7 +245,7 @@ func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job 
 	}
 	stageRes, err := l.transport.Run(ctx, host, stageCmd)
 	if err != nil {
-		return LaunchInfo{}, fmt.Errorf("stage prompt.txt and run.sh: %w", err)
+		return LaunchInfo{}, preparationTransportError("stage prompt.txt and run.sh", err)
 	}
 	if stageRes.ExitCode != 0 {
 		return LaunchInfo{}, fmt.Errorf("stage prompt.txt and run.sh failed (exit %d): %s", stageRes.ExitCode, strings.TrimSpace(stageRes.Stderr))

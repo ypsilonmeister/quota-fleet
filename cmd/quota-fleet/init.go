@@ -138,7 +138,7 @@ hosts:
     transport: local
     os: linux
     workdir_root: "."
-    # max_claimed: 0  # Inherit limits.max_claimed (also applies to Windows).
+    # max_claimed: 1  # Set a positive host limit before enabling enforce on Linux.
 
 agents:
   claude:

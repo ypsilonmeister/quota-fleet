@@ -1066,10 +1066,7 @@ func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) 
 		if err != nil {
 			return err
 		}
-		if opts.prepareRetry && attempt.phase != "preparing" {
-			return ErrConflict
-		}
-		// A Missing sample belongs to the phase observed before the status call.
+		// Retry and Missing observations apply only to the expected attempt phase.
 		if opts.expectedPhase != nil && *opts.expectedPhase != attempt.phase {
 			return ErrConflict
 		}

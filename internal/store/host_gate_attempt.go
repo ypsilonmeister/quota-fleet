@@ -142,7 +142,14 @@ func (s *Store) RecordHostStatus(ctx context.Context, job *Job, epoch int64, run
 }
 
 func (s *Store) RetryPreparation(ctx context.Context, job *Job, repair bool) (*Job, error) {
-	return s.resetClaim(ctx, job.ID, resetOptions{token: job.ClaimedBy, prepareRetry: true, repair: repair})
+	phase := "preparing"
+	return s.resetClaim(ctx, job.ID, resetOptions{token: job.ClaimedBy, expectedPhase: &phase, prepareRetry: true, repair: repair})
+}
+
+// RetryLaunchStaging applies only when Launch confirms it did not attempt to detach.
+func (s *Store) RetryLaunchStaging(ctx context.Context, job *Job) (*Job, error) {
+	phase := "intent"
+	return s.resetClaim(ctx, job.ID, resetOptions{token: job.ClaimedBy, expectedPhase: &phase, prepareRetry: true})
 }
 
 // ResetMissing requires the same owner and phase observed by Status. A recorded

@@ -163,10 +163,11 @@ All keys can be overridden under `pools.<pool>.requeue`. A pool that sets
   the previous run stopped on a rate limit and partial work may be present.
   Before a re-run, the previous `agent.log` (and `agent.err.log` on Windows) in
   `.fleet/runs/<job_id>/` is renamed to `agent.retry-<n>.log`
-  (`agent.err.retry-<n>.log`), and for a chain step the verdict file of that
-  step (`.qf-chain/<run_id>/<seq>/verdict.json`) is removed, because the step
-  keeps its verdict nonce and a verdict left by the interrupted run would
-  otherwise be accepted.
+  (`agent.err.retry-<n>.log`). Host Gate tracked attempts keep their logs in
+  their own `.fleet/runs/<job_id>/attempt-<hash>/` directories. For a chain
+  step, the verdict file (`.qf-chain/<run_id>/<seq>/verdict.json`) is removed.
+  The step keeps its verdict nonce, so a verdict left by the interrupted run
+  would otherwise be accepted.
 - A requeue is not terminal: no delivery and no failure push. It sends the
   `pool_cooldown` report and a `job_rate_limit_requeued` report. The
   Reconciler reports `stale_claimed_requeued` and, after `stall_after`,

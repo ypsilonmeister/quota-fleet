@@ -830,6 +830,8 @@ func (c *Config) Validate() error {
 	for name, host := range c.Hosts {
 		if host.MaxClaimed < 0 {
 			errs = append(errs, fmt.Errorf("hosts.%s.max_claimed must be >= 0", name))
+		} else if host.MaxClaimed == 0 && c.HostGate.EffectiveMode() == "enforce" && host.HostGateProbes() {
+			errs = append(errs, fmt.Errorf("hosts.%s.max_claimed must be > 0 for probed hosts in host_gate.mode enforce", name))
 		}
 	}
 
