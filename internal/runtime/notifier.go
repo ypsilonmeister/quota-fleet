@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -37,9 +38,8 @@ type Report struct {
 	Message   string    `json:"message"`
 	Timestamp time.Time `json:"timestamp"`
 
-	// EventID is the stable delivery key of chain notifications
-	// (chain:<run_id>:<revision>:<kind>, docs/22 §8). Delivery is at-least-once, so
-	// receivers drop duplicates by it.
+	// EventID identifies a report across delivery retries. Webhook receivers
+	// can use it to drop duplicates.
 	EventID    string          `json:"event_id,omitempty"`
 	ChainRunID string          `json:"chain_run_id,omitempty"`
 	Payload    json.RawMessage `json:"payload,omitempty"`
@@ -60,9 +60,9 @@ func reportChecked(ctx context.Context, n Notifier, rep Report) error {
 	return n.Report(ctx, rep)
 }
 
-// ReportChecked is Report (the file append already returns its error).
+// ReportChecked appends a report once per nonempty event ID.
 func (n *FileNotifier) ReportChecked(ctx context.Context, report Report) error {
-	return n.Report(ctx, report)
+	return n.appendReport(ctx, report, true)
 }
 
 // ReportChecked is Report but returns the final delivery error after retries.
@@ -201,6 +201,10 @@ func (n *FileNotifier) Deliver(ctx context.Context, job *store.Job) error {
 
 // Report appends a reconciler report record as a single JSON line to <dir>/reports.jsonl.
 func (n *FileNotifier) Report(ctx context.Context, report Report) error {
+	return n.appendReport(ctx, report, false)
+}
+
+func (n *FileNotifier) appendReport(ctx context.Context, report Report, checked bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -219,9 +223,24 @@ func (n *FileNotifier) Report(ctx context.Context, report Report) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	path := filepath.Join(n.dir, "reports.jsonl")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	deduplicate := checked && report.EventID != ""
+	access := os.O_WRONLY
+	if deduplicate {
+		access = os.O_RDWR
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|access, 0o644)
 	if err != nil {
 		return fmt.Errorf("open reports file %q: %w", path, err)
+	}
+	if deduplicate {
+		exists, err := reportFileContains(ctx, f, report.EventID)
+		if err != nil || exists {
+			cerr := f.Close()
+			if err != nil {
+				return fmt.Errorf("read reports file %q: %w", path, err)
+			}
+			return cerr
+		}
 	}
 	_, werr := f.Write(line)
 	cerr := f.Close()
@@ -229,6 +248,29 @@ func (n *FileNotifier) Report(ctx context.Context, report Report) error {
 		return fmt.Errorf("write reports file %q: %w", path, werr)
 	}
 	return cerr
+}
+
+// Read the report file itself so retries after a restart also find earlier appends.
+func reportFileContains(ctx context.Context, f io.Reader, eventID string) (bool, error) {
+	lines := bufio.NewReader(f)
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		line, err := lines.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return false, err
+		}
+		var report struct {
+			EventID string `json:"event_id"`
+		}
+		if json.Unmarshal(line, &report) == nil && report.EventID == eventID {
+			return true, nil
+		}
+		if err == io.EOF {
+			return false, nil
+		}
+	}
 }
 
 // WebhookNotifierOptions configures a WebhookNotifier.

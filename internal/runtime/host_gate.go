@@ -41,24 +41,53 @@ func (c *hostChecker) request(host string) {
 func (c *hostChecker) run(ctx context.Context) error {
 	tick := time.NewTicker(config.HostGateProbeInterval)
 	defer tick.Stop()
-	c.sweep(ctx, "")
+	// Keep at most one pending notification sweep while delivery is busy.
+	reports := make(chan bool, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case includeIncidents := <-reports:
+				if ctx.Err() != nil {
+					return
+				}
+				if includeIncidents {
+					c.reportIncidents(ctx)
+				}
+				c.reportPreparationLimits(ctx)
+			}
+		}
+	}()
+	defer func() { <-done }()
+
+	sweep := func() {
+		ok := c.sweep(ctx, "")
+		select {
+		case reports <- ok:
+		default:
+		}
+	}
+	sweep()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
-			c.sweep(ctx, "")
+			sweep()
 		case host := <-c.requests:
 			c.sweep(ctx, host)
 		}
 	}
 }
 
-func (c *hostChecker) sweep(ctx context.Context, only string) {
+func (c *hostChecker) sweep(ctx context.Context, only string) bool {
 	states, err := c.store.HostGateStates(ctx)
 	if err != nil {
 		c.logger.Printf("host gate load state: %v", err)
-		return
+		return false
 	}
 	ok := true
 	var wg sync.WaitGroup
@@ -84,18 +113,15 @@ func (c *hostChecker) sweep(ctx context.Context, only string) {
 		}
 	}
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	if only == "" && ok {
 		if err := c.store.SetMeta(ctx, store.MetaKeyHostGateHeartbeat, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			c.logger.Printf("host gate persist heartbeat: %v", err)
 		}
-		c.reportIncidents(ctx)
 	}
 	c.wake()
-	if only == "" {
-		c.reportPreparationLimits(ctx)
-	}
+	return ok
 }
 
 func (c *hostChecker) probe(ctx context.Context, h store.HostGateState) error {
