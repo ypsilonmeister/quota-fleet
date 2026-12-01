@@ -862,8 +862,8 @@ func TestResolveDriverCodexBuiltinLaunchDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveDriver(codex): %v", err)
 	}
-	if drv.Launch != "codex exec --skip-git-repo-check" {
-		t.Fatalf("drv.Launch = %q, want %q", drv.Launch, "codex exec --skip-git-repo-check")
+	if drv.Launch != "codex exec --skip-git-repo-check --model {model}" {
+		t.Fatalf("drv.Launch = %q, want %q", drv.Launch, "codex exec --skip-git-repo-check --model {model}")
 	}
 
 	job := &store.Job{ID: 1, Agent: "codex", Instructions: "hello"}

@@ -15,8 +15,8 @@ func TestCheckReviewLineage(t *testing.T) {
 		{"different families via same agent", Candidate{Agent: "agy", Model: "gemini-4-neon-medium"}, Candidate{Agent: "agy", Model: "claude-opus-5-5"}, ""},
 		{"sol and astra", Candidate{Agent: "codex", Model: " GPT-6.2-SOL "}, Candidate{Agent: "codex", Model: "gpt-6.2-astra"}, ""},
 		{"unlisted GPT models overlap sol", Candidate{Agent: "codex", Model: "gpt-5"}, Candidate{Agent: "codex", Model: "gpt-6.2-sol"}, "same review lineage"},
-		{"missing model uses agent default family", Candidate{Agent: "agy"}, Candidate{Agent: "codex", Model: "gemini-4-neon-medium"}, "same review lineage"},
-		{"unrecognized ID uses agent default family", Candidate{Agent: "agy", Model: "custom"}, Candidate{Agent: "claude", Model: "claude-sonnet-5-5"}, ""},
+		{"missing model leaves lineage unknown", Candidate{Agent: "agy"}, Candidate{Agent: "codex", Model: "gemini-4-neon-medium"}, "review lineage unknown"},
+		{"unrecognized agy model leaves lineage unknown", Candidate{Agent: "agy", Model: "custom"}, Candidate{Agent: "claude", Model: "claude-sonnet-5-5"}, "review lineage unknown"},
 		{"unresolved family blocks review", Candidate{Agent: "custom", Model: "custom"}, Candidate{Agent: "codex", Model: "gpt-6.2-sol"}, "review lineage unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -61,7 +61,7 @@ var builtinDriverDefaults = map[string]defaultDriverSpec{
 	},
 	"codex": {
 		preflight:           "codex --version",
-		launch:              "codex exec --skip-git-repo-check",
+		launch:              "codex exec --skip-git-repo-check --model {model}",
 		sessionLogGlob:      "~/.codex/sessions/*/*.jsonl",
 		promptStyle:         PromptStyleStdin,
 		forceStdinNoDevNull: true,
@@ -635,6 +635,55 @@ func (d AgentDriver) selectLaunchTemplate(job *store.Job) (string, bool) {
 		return strings.TrimSpace(d.Resume), true
 	}
 	return strings.TrimSpace(d.Launch), false
+}
+
+// CheckModelLaunch checks the configured launch for a job used in a lineage comparison.
+func CheckModelLaunch(cfg *config.Config, job *store.Job) error {
+	var host config.HostConfig
+	if cfg != nil {
+		host = cfg.Hosts[job.Host]
+	}
+	driver, err := ResolveDriver(cfg, host, job.Agent)
+	if err != nil {
+		return err
+	}
+	if !driver.launchPinsModel(job, strings.EqualFold(strings.TrimSpace(host.OS), "windows")) {
+		return fmt.Errorf("%s/%s requires a model assignment and a launch template that passes it via --model {model} or -m {model}", job.Agent, job.Model)
+	}
+	return nil
+}
+
+// launchPinsModel reports whether the selected template can pass the job's model
+// as a CLI option. Resumed sessions inherit the model of the original session.
+func (d AgentDriver) launchPinsModel(job *store.Job, windows bool) bool {
+	tmpl, resume := d.selectLaunchTemplate(job)
+	if resume || strings.TrimSpace(job.Model) == "" {
+		return false
+	}
+	tokens := strings.Fields(tmpl)
+	optionEnd := shellOptionEndIndex
+	if windows {
+		optionEnd = rawOptionEndIndex
+	}
+	if end := optionEnd(tokens); end >= 0 {
+		tokens = tokens[:end]
+	}
+	pinned := false
+	for i := 1; i < len(tokens); i++ {
+		switch {
+		case tokens[i] == "--model" || tokens[i] == "-m":
+			if pinned || i+1 == len(tokens) || tokens[i+1] != "{model}" {
+				return false
+			}
+			pinned = true
+		case strings.HasPrefix(tokens[i], "--model=") || strings.HasPrefix(tokens[i], "-m="):
+			if pinned || (tokens[i] != "--model={model}" && tokens[i] != "-m={model}") {
+				return false
+			}
+			pinned = true
+		}
+	}
+	return pinned
 }
 
 // BuildLaunchCommand constructs the agent invocation line placed inside run.sh.

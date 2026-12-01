@@ -21,6 +21,9 @@ import (
 
 // Options configures an Admission.
 type Options struct {
+	// CheckModelLaunch validates that a lineage participant can launch its assigned model.
+	CheckModelLaunch func(*store.Job) error
+
 	Store        *store.Store
 	GateMode     string
 	SelectorMode string
@@ -40,6 +43,8 @@ type Options struct {
 
 // Admission evaluates job requests against the Selector and the Gate.
 type Admission struct {
+	checkModelLaunch func(*store.Job) error
+
 	store        *store.Store
 	gateMode     string
 	selectorMode string
@@ -57,6 +62,8 @@ type Admission struct {
 // New constructs an Admission with the same defaults as the API server.
 func New(opts Options) *Admission {
 	a := &Admission{
+		checkModelLaunch: opts.CheckModelLaunch,
+
 		store:        opts.Store,
 		gateMode:     strings.TrimSpace(opts.GateMode),
 		selectorMode: strings.TrimSpace(opts.SelectorMode),
@@ -223,6 +230,15 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 	checkReview := func() error {
 		if reviewOf == nil {
 			return nil
+		}
+		if a.checkModelLaunch != nil {
+			if err := a.checkModelLaunch(parent); err != nil {
+				return fmt.Errorf("%w: review lineage unknown: preceding job: %v", store.ErrInvalidInput, err)
+			}
+			reviewJob := &store.Job{Agent: params.Agent, Model: params.Model, Host: params.Host, SessionID: params.SessionID}
+			if err := a.checkModelLaunch(reviewJob); err != nil {
+				return fmt.Errorf("%w: review lineage unknown: review: %v", store.ErrInvalidInput, err)
+			}
 		}
 		if err := selector.CheckReviewLineage(*reviewOf, selector.Candidate{Agent: params.Agent, Model: params.Model}); err != nil {
 			return fmt.Errorf("%w: %v", store.ErrInvalidInput, err)

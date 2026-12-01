@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/admission"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
@@ -602,7 +603,7 @@ func TestChainReviewLineageUsesEffectiveAssignment(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, implementation, review, wantStop string
 	}{
-		{"native defaults collide", config.SelectorModeOff, "", "", "same review lineage"},
+		{"unspecified models are unresolved", config.SelectorModeOff, "", "", "review lineage unknown"},
 		{"record default is sol", config.SelectorModeRecord, "", "gpt-6.2-astra", ""},
 		{"record ignores selector proposal", config.SelectorModeRecord, "gpt-6.2-sol", "", "same review lineage"},
 		{"apply excludes matching lineage", config.SelectorModeApply, "gpt-6.2-sol", "", "no compatible candidate with a distinct review lineage"},
@@ -648,5 +649,80 @@ func TestChainReviewChecksCompletedFixLineage(t *testing.T) {
 	mustStatus(t, got, store.ChainRunStopped, store.ChainStopAdmissionRejected)
 	if got.CurrentSeq != 3 || !strings.Contains(got.StopDetail, "same review lineage") {
 		t.Fatalf("expected stop after fix: %+v", got)
+	}
+}
+
+func TestChainReviewPinsEffectiveModels(t *testing.T) {
+	e := newChainEnv(t, config.GateModeOff)
+	e.adm = admission.New(admission.Options{
+		SelectorMode:     config.SelectorModeRecord,
+		CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(nil, job) },
+	})
+	e.drv.adm = e.adm
+	def := e.definition("pinned-models", 0, "")
+	def.Steps.Implement.Model = ""
+	run := e.createDefinedRun(def)
+	impl := e.finishCurrent(run.ID, "")
+	e.sweep()
+	review := e.snapshot(run.ID)
+	if review.Step.Step != store.ChainStepReview {
+		t.Fatalf("review was not created: %+v", review.Run)
+	}
+	driver, err := adapter.ResolveDriver(nil, config.HostConfig{}, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		job   *store.Job
+		model string
+	}{{impl, "gpt-6.2-sol"}, {review.Job, "gpt-6.2-astra"}} {
+		linux, err := driver.BuildLaunchCommand(tc.job, "/tmp/work", "/tmp/prompt", "/tmp/log", false)
+		if err != nil || !strings.Contains(linux, "--model '"+tc.model+"'") {
+			t.Errorf("Linux command for %s: %q, %v", tc.model, linux, err)
+		}
+		win, err := driver.BuildWindowsLaunchCommand(tc.job, "work", "prompt", "log", "err", false)
+		if err != nil || !strings.Contains(win, "--model "+tc.model) {
+			t.Errorf("Windows command for %s: %q, %v", tc.model, win, err)
+		}
+	}
+}
+
+func TestChainReviewRejectsUnpinnedEffectiveModels(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, model, launch string
+	}{
+		{"agy without a model", "agy", "", "agy --model gpt-6.2-sol --print"},
+		{"legacy Codex template", "codex", "gpt-6.2-astra", "codex exec --skip-git-repo-check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newChainEnv(t, config.GateModeOff)
+			cfg := &config.Config{Agents: map[string]config.AgentConfig{
+				tc.agent: {Launch: tc.launch},
+			}}
+			e.adm = admission.New(admission.Options{
+				SelectorMode:     config.SelectorModeRecord,
+				CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(cfg, job) },
+			})
+			e.drv.adm = e.adm
+			def := e.definition("unpinned-models", 0, "")
+			def.Steps.Review.Agent = tc.agent
+			def.Steps.Review.Model = tc.model
+			run := e.createDefinedRun(def)
+			e.finishCurrent(run.ID, "")
+			e.sweep()
+			s := e.snapshot(run.ID)
+			if s.Step.Step == store.ChainStepReview {
+				driver, err := adapter.ResolveDriver(cfg, config.HostConfig{}, tc.agent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd, err := driver.BuildLaunchCommand(s.Job, "/tmp/work", "/tmp/prompt", "/tmp/log", false)
+				t.Fatalf("review queued with command %q (model %q, err %v)", cmd, s.Job.Model, err)
+			}
+			mustStatus(t, s.Run, store.ChainRunStopped, store.ChainStopAdmissionRejected)
+			if !strings.Contains(s.Run.StopDetail, "review lineage unknown") || len(e.steps(run.ID)) != 1 {
+				t.Fatalf("unexpected stop: %+v", s.Run)
+			}
+		})
 	}
 }

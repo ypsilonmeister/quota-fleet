@@ -299,6 +299,8 @@ func NewServer(st *store.Store, opts Options) *Server {
 		chains:           opts.Chains,
 	}
 	s.adm = admission.New(admission.Options{
+		CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(opts.Config, job) },
+
 		Store:        s.store,
 		GateMode:     gateMode,
 		SelectorMode: selectorMode,

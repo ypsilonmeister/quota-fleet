@@ -148,7 +148,7 @@ agents:
     session_log_glob: "~/.claude/projects/*/*.jsonl"
   codex:
     preflight: "codex --version"
-    launch: "codex exec --skip-git-repo-check"
+    launch: "codex exec --skip-git-repo-check --model {model}"
     session_log_glob: "~/.codex/sessions/*/*.jsonl"
   agy:
     preflight: "agy --version"
