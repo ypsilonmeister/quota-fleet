@@ -128,11 +128,17 @@ limits:
   max_claimed: %d
   attempts_cap: %d
 
+# Host Gate reports the projected claim and slot decisions by default.
+host_gate:
+  mode: report-only
+  prepare_retry: false
+
 hosts:
   local:
     transport: local
     os: linux
     workdir_root: "."
+    # max_claimed: 1  # Set a positive host limit before enabling enforce on Linux.
 
 agents:
   claude:

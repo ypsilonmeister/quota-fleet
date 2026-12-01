@@ -212,4 +212,39 @@ CREATE TABLE IF NOT EXISTS push_deleted_endpoints (
     endpoint_hash TEXT PRIMARY KEY,
     deleted_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_jobs_host_status ON jobs(host, status);
+
+CREATE TABLE IF NOT EXISTS host_gate (
+	host TEXT PRIMARY KEY,
+	connection TEXT NOT NULL,
+	generation INTEGER NOT NULL DEFAULT 0,
+	paused_at INTEGER NOT NULL DEFAULT 0,
+	observed_at INTEGER NOT NULL DEFAULT 0,
+	responded INTEGER NOT NULL DEFAULT 0,
+	diagnostic TEXT NOT NULL DEFAULT '',
+	successes INTEGER NOT NULL DEFAULT 0,
+	failures INTEGER NOT NULL DEFAULT 0,
+	incident_at INTEGER NOT NULL DEFAULT 0,
+	unknown INTEGER NOT NULL DEFAULT 0,
+	isolated INTEGER NOT NULL DEFAULT 0,
+	isolation_epoch INTEGER NOT NULL DEFAULT 0,
+	backoff_at INTEGER NOT NULL DEFAULT 0,
+	backoff_until INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS host_gate_attempts (
+	job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+	token TEXT NOT NULL,
+	phase TEXT NOT NULL,
+	tracked INTEGER NOT NULL DEFAULT 0,
+	reconciled_epoch INTEGER NOT NULL DEFAULT 0,
+	unknown INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS host_gate_preparations (
+	job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+	failures INTEGER NOT NULL,
+	repair INTEGER NOT NULL
+);
 `

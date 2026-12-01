@@ -9,6 +9,7 @@ import (
 
 // JobDTO is the JSON representation of a job returned by the HTTP API.
 type JobDTO struct {
+	HostGate           *store.HostGateJob  `json:"host_gate,omitempty"`
 	ID                 int64               `json:"id"`
 	RequestID          string              `json:"request_id"`
 	Title              string              `json:"title"`
@@ -158,6 +159,7 @@ type ListJobsResponse struct {
 
 // ClaimResponse is returned by POST /jobs/{id}/claim.
 type ClaimResponse struct {
+	Reason  string  `json:"reason,omitempty"`
 	Claimed bool    `json:"claimed"`
 	Token   string  `json:"token,omitempty"`
 	Job     *JobDTO `json:"job,omitempty"`

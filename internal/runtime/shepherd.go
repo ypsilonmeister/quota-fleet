@@ -39,6 +39,7 @@ type evalFailureState struct {
 // Shepherd periodically inspects claimed jobs, evaluates exited runs, transitions them
 // to done or failed, delivers results via Notifier, and signals Launcher when slots open.
 type Shepherd struct {
+	probeHost      func(string)
 	config         *config.Config
 	store          *store.Store
 	adapter        adapter.Adapter
@@ -132,9 +133,13 @@ func (s *Shepherd) SweepOnce(ctx context.Context) error {
 }
 
 func (s *Shepherd) handleClaimedJob(ctx context.Context, job *store.Job) {
-	state, err := s.adapter.Status(ctx, job)
+	state, epoch, phase, err := inspectHostJob(ctx, s.store, s.adapter, job, false)
+	if phase == "preparing" || errors.Is(err, store.ErrConflict) {
+		return
+	}
 	if err != nil {
 		if ctx.Err() == nil {
+			noteHostStatusError(ctx, s.store, job, s.probeHost, s.logger)
 			s.logger.Printf("shepherd status error for job #%d: %v", job.ID, err)
 		}
 		return
@@ -142,8 +147,13 @@ func (s *Shepherd) handleClaimedJob(ctx context.Context, job *store.Job) {
 
 	switch state.State {
 	case adapter.StateRunning:
+		recordHostStatus(ctx, s.store, job, epoch, true, false, s.logger)
+		s.notifyLauncher()
 		return
 	case adapter.StateMissing:
+		if job.LaunchTracked && phase == "intent" {
+			recordHostStatus(ctx, s.store, job, 0, false, true, s.logger)
+		}
 		// Missing claimed jobs are handled by Reconciler.
 		return
 	case adapter.StateExited:

@@ -1595,3 +1595,24 @@ pools:
 		t.Fatalf("on mode validation = %v", err)
 	}
 }
+
+func TestHostGateEnforceRequiresExplicitProbedHostLimit(t *testing.T) {
+	cfg := Config{
+		InstanceID: "test",
+		Limits:     LimitsConfig{MaxClaimed: 3, AttemptsCap: 2},
+		Hosts:      map[string]HostConfig{"linux": {}, "win": {OS: "windows"}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("report-only with implicit host limits: %v", err)
+	}
+
+	cfg.HostGate.Mode = "enforce"
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "hosts.linux.max_claimed") || strings.Contains(err.Error(), "hosts.win.max_claimed") {
+		t.Fatalf("enforce with implicit host limits: %v", err)
+	}
+	cfg.Hosts["linux"] = HostConfig{MaxClaimed: 1}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("enforce with explicit probed host limit: %v", err)
+	}
+}

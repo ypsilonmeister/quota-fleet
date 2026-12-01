@@ -1066,6 +1066,38 @@
 
   function jobStatusNodes(job) {
     const nodes = [statusBadge(job.status)];
+    const gate = job.host_gate;
+    if (gate && gate.reason) {
+      const reasons = {
+        prepare_review: L("hostGate.reasonPrepareReview"),
+        prepare_backoff: L("hostGate.reasonPrepareBackoff"),
+        paused: L("hostGate.reasonPaused"),
+        observation_stale: L("hostGate.reasonObservationStale"),
+        unreachable: L("hostGate.reasonUnreachable"),
+        recovering: L("hostGate.reasonRecovering"),
+        reconciling: L("hostGate.reasonReconciling"),
+        host_capacity: L("hostGate.reasonHostCapacity"),
+        execution_unknown: L("hostGate.reasonExecutionUnknown")
+      };
+      const reason = reasons[gate.reason] || gate.reason;
+      const details = [];
+      if (gate.observed_at) {
+        details.push(L("hostGate.observed", { at: formatTime(gate.observed_at * 1000) }));
+      }
+      if (gate.held_since) {
+        details.push(L("hostGate.since", { at: formatTime(gate.held_since * 1000) }));
+      }
+      if (gate.next_check_at) {
+        details.push(L("hostGate.next", { at: formatTime(gate.next_check_at * 1000) }));
+      }
+      nodes.push(el("div", {
+        className: "small muted",
+        text: L(gate.applied ? "hostGate.status" : "hostGate.report", { reason: reason })
+      }));
+      if (details.length) {
+        nodes.push(el("div", { className: "small muted", text: details.join(" · ") }));
+      }
+    }
     if (job.status !== "queued" || !state.meta || state.meta.gate_mode !== "enforce") return nodes;
     const pool = job.pool || derivePoolForSelection(state.meta, job.agent, job.model);
     const summary = (state.meta.pool_summaries || []).find(function (ps) {
@@ -2140,7 +2172,7 @@ function formatTime(iso) {
 
       const nodeParts = [
         el("a", linkAttrs),
-        statusBadge(j.status)
+        ...jobStatusNodes(j)
       ];
       if (isCurrent) {
         nodeParts.push(el("span", { className: "mini-tree-current-tag", text: L("chain.currentTag") }));

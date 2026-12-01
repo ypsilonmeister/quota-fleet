@@ -64,18 +64,19 @@ type ChainVerdictDTO struct {
 
 // ChainStepDTO is one step of a run with the state of its job or hold.
 type ChainStepDTO struct {
-	Seq            int              `json:"seq"`
-	Step           string           `json:"step"`
-	Round          int              `json:"round"`
-	RequestID      string           `json:"request_id"`
-	JobID          *int64           `json:"job_id,omitempty"`
-	JobStatus      string           `json:"job_status,omitempty"`
-	HeldID         string           `json:"held_id,omitempty"`
-	HeldStatus     string           `json:"held_status,omitempty"`
-	DecidedFromSeq *int             `json:"decided_from_seq,omitempty"`
-	DecidedBranch  string           `json:"decided_branch,omitempty"`
-	Verdict        *ChainVerdictDTO `json:"verdict,omitempty"`
-	CreatedAt      time.Time        `json:"created_at"`
+	HostGate       *store.HostGateJob `json:"host_gate,omitempty"`
+	Seq            int                `json:"seq"`
+	Step           string             `json:"step"`
+	Round          int                `json:"round"`
+	RequestID      string             `json:"request_id"`
+	JobID          *int64             `json:"job_id,omitempty"`
+	JobStatus      string             `json:"job_status,omitempty"`
+	HeldID         string             `json:"held_id,omitempty"`
+	HeldStatus     string             `json:"held_status,omitempty"`
+	DecidedFromSeq *int               `json:"decided_from_seq,omitempty"`
+	DecidedBranch  string             `json:"decided_branch,omitempty"`
+	Verdict        *ChainVerdictDTO   `json:"verdict,omitempty"`
+	CreatedAt      time.Time          `json:"created_at"`
 }
 
 // ChainNotificationDTO is the delivery state of one chain notification.
@@ -300,6 +301,7 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, run *s
 		return
 	}
 	out := ChainDetailResponse{Run: toChainRunDTO(run), Steps: []ChainStepDTO{}, Notifications: []ChainNotificationDTO{}, Created: created}
+	jobs := make([]*store.Job, 0, len(steps))
 	for _, st := range steps {
 		dto := ChainStepDTO{
 			Seq: st.Seq, Step: st.Step, Round: st.Round, RequestID: st.RequestID, JobID: st.JobID,
@@ -308,6 +310,7 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, run *s
 		if st.JobID != nil {
 			if job, err := s.store.GetJob(ctx, *st.JobID); err == nil {
 				dto.JobStatus = string(job.Status)
+				jobs = append(jobs, job)
 			}
 			if a, err := s.store.GetChainArtifact(ctx, *st.JobID); err == nil {
 				dto.Verdict = &ChainVerdictDTO{Status: a.Status, Verdict: a.Verdict, ReviewedCommit: a.ReviewedCommit,
@@ -320,6 +323,16 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, run *s
 			}
 		}
 		out.Steps = append(out.Steps, dto)
+	}
+	info, err := s.store.DescribeHostGate(ctx, jobs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for i := range out.Steps {
+		if id := out.Steps[i].JobID; id != nil {
+			out.Steps[i].HostGate = info[*id]
+		}
 	}
 	if ns, err := s.store.ListChainNotifications(ctx, run.ID); err == nil {
 		for _, n := range ns {

@@ -170,13 +170,18 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		}
 	}
 
-	return &Store{
+	s := &Store{
 		config:     opts.Config,
 		writeDB:    writeDB,
 		readDB:     readDB,
 		sharedDB:   shared,
 		instanceID: opts.InstanceID,
-	}, nil
+	}
+	if err := s.initHostGate(ctx); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("initialize host gate: %w", err)
+	}
+	return s, nil
 }
 
 func isMemoryPath(dbPath string) bool {
@@ -496,7 +501,12 @@ func (s *Store) Claim(ctx context.Context, maxClaimed int) (*Job, bool, error) {
 
 	err = s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
 		var currentClaimed int
-		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE status = 'claimed'`).Scan(&currentClaimed); err != nil {
+		hosts, err := s.hostGateStates(ctx, conn)
+		if err != nil {
+			return err
+		}
+		currentClaimed, err = s.hostGateClaimed(ctx, conn, hosts)
+		if err != nil {
 			return err
 		}
 		if currentClaimed >= maxClaimed {
@@ -505,7 +515,7 @@ func (s *Store) Claim(ctx context.Context, maxClaimed int) (*Job, bool, error) {
 		}
 
 		now := time.Now().UTC()
-		candidateID, verdict, err := s.claimCandidate(ctx, conn, now, 0, verdicts)
+		candidateID, verdict, err := s.claimCandidate(ctx, conn, now, 0, verdicts, hosts)
 		if errors.Is(err, sql.ErrNoRows) {
 			claimed = nil
 			return nil
@@ -542,6 +552,12 @@ func (s *Store) Claim(ctx context.Context, maxClaimed int) (*Job, bool, error) {
 		}
 		if err := s.applyRequeueFailover(ctx, conn, candidateID, verdict); err != nil {
 			return err
+		}
+
+		if s.protectLaunch() {
+			if err := setHostAttempt(ctx, conn, candidateID, token, "preparing", false); err != nil {
+				return err
+			}
 		}
 
 		job, err := queryJobByID(ctx, conn, candidateID)
@@ -591,21 +607,26 @@ func (s *Store) ClaimByID(ctx context.Context, jobID int64, maxClaimed int) (*Jo
 		}
 
 		var currentClaimed int
-		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE status = 'claimed'`).Scan(&currentClaimed); err != nil {
+		hosts, err := s.hostGateStates(ctx, conn)
+		if err != nil {
 			return err
 		}
-		if currentClaimed >= maxClaimed {
-			claimed = nil
-			return nil
+		currentClaimed, err = s.hostGateClaimed(ctx, conn, hosts)
+		if err != nil {
+			return err
 		}
-
 		now := time.Now().UTC()
-		_, verdict, err := s.claimCandidate(ctx, conn, now, jobID, verdicts)
+		_, verdict, err := s.claimCandidate(ctx, conn, now, jobID, verdicts, hosts)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
 			return err
+		}
+
+		if currentClaimed >= maxClaimed {
+			claimed = nil
+			return nil
 		}
 
 		token, err := randomHex(16)
@@ -1017,11 +1038,38 @@ func (s *Store) Requeue(ctx context.Context, jobID int64) (*Job, error) {
 // is never made claimable again (docs/22 §5.2): inside the same transaction it moves
 // claimed → cancelled instead, and the returned job has status cancelled.
 func (s *Store) Reset(ctx context.Context, jobID int64) (*Job, error) {
+	return s.resetClaim(ctx, jobID, resetOptions{})
+}
+
+type resetOptions struct {
+	token            string
+	confirmedStopped bool
+	expectedPhase    *string
+	prepareRetry     bool
+	repair           bool
+}
+
+func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) (*Job, error) {
 	var job *Job
 
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
-		nowStr := formatTime(time.Now().UTC())
-
+		now := time.Now().UTC()
+		nowStr := formatTime(now)
+		current, err := queryJobByID(ctx, conn, jobID)
+		if err != nil {
+			return err
+		}
+		if current.Status != StatusClaimed || (opts.token != "" && opts.token != current.ClaimedBy) {
+			return classifyClaimedConflict(ctx, conn, jobID, opts.token)
+		}
+		attempt, err := readHostAttempt(ctx, conn, current)
+		if err != nil {
+			return err
+		}
+		// Retry and Missing observations apply only to the expected attempt phase.
+		if opts.expectedPhase != nil && *opts.expectedPhase != attempt.phase {
+			return ErrConflict
+		}
 		if terminal, runStatus, err := jobChainRunTerminal(ctx, conn, jobID); err != nil {
 			return err
 		} else if terminal {
@@ -1033,14 +1081,19 @@ func (s *Store) Reset(ctx context.Context, jobID int64) (*Job, error) {
 			return nil
 		}
 
+		if !opts.prepareRetry && !opts.confirmedStopped && attempt.tracked && attempt.phase == "intent" {
+			return ErrLaunchUnconfirmed
+		}
+
 		res, err := conn.ExecContext(ctx, `
 			UPDATE jobs
 			SET status = 'queued',
 				claimed_by = '',
 				claimed_at = NULL,
+				attempts = attempts - ?,
 				updated_at = ?
-			WHERE id = ? AND status = 'claimed'
-		`, nowStr, jobID)
+			WHERE id = ? AND status = 'claimed' AND claimed_by = ?
+		`, opts.prepareRetry, nowStr, jobID, current.ClaimedBy)
 		if err != nil {
 			return err
 		}
@@ -1052,6 +1105,11 @@ func (s *Store) Reset(ctx context.Context, jobID int64) (*Job, error) {
 			return classifyStatusConflict(ctx, conn, jobID, "claimed")
 		}
 
+		if opts.prepareRetry {
+			if err := recordPreparationFailure(ctx, conn, current, opts.repair, now); err != nil {
+				return err
+			}
+		}
 		if _, err := conn.ExecContext(ctx, `DELETE FROM leases WHERE job_id = ?`, jobID); err != nil {
 			return err
 		}

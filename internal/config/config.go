@@ -106,6 +106,7 @@ func ValidAPIScope(s string) bool {
 
 // Config represents the quota-fleet configuration loaded from fleet.yaml.
 type Config struct {
+	HostGate            HostGateConfig         `yaml:"host_gate"`
 	InstanceID          string                 `yaml:"instance_id"`
 	StateDir            string                 `yaml:"state_dir"`
 	AgentsCheckInterval string                 `yaml:"agents_check_interval"`
@@ -635,6 +636,11 @@ func (l *LimitsConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // HostConfig defines a worker host and optional per-host agent overrides.
 type HostConfig struct {
+	// MaxClaimed bounds claimed attempts on this host, including isolated attempts.
+	// With enforce and stable limits, physical concurrency can reach the global
+	// limits.max_claimed plus the sum of max_claimed for isolated hosts. Claims
+	// already above a lowered limit are retained until they finish.
+	MaxClaimed            int                          `yaml:"max_claimed"`
 	Transport             string                       `yaml:"transport"`
 	SSH                   string                       `yaml:"ssh"`
 	OS                    string                       `yaml:"os"`
@@ -816,6 +822,19 @@ func (c *Config) Validate() error {
 	}
 
 	var errs []error
+	switch c.HostGate.EffectiveMode() {
+	case "report-only", "enforce":
+	default:
+		errs = append(errs, errors.New("host_gate.mode must be report-only or enforce"))
+	}
+	for name, host := range c.Hosts {
+		if host.MaxClaimed < 0 {
+			errs = append(errs, fmt.Errorf("hosts.%s.max_claimed must be >= 0", name))
+		} else if host.MaxClaimed == 0 && c.HostGate.EffectiveMode() == "enforce" && host.HostGateProbes() {
+			errs = append(errs, fmt.Errorf("hosts.%s.max_claimed must be > 0 for probed hosts in host_gate.mode enforce", name))
+		}
+	}
+
 	if err := c.validateCooldown(); err != nil {
 		errs = append(errs, err)
 	}

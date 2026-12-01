@@ -73,7 +73,11 @@ func linuxRunDir(workdir string, job *store.Job) (string, error) {
 	if job.ID <= 0 {
 		return "", errors.New("adapter: job id must be positive")
 	}
-	return joinRemotePath(workdir, fmt.Sprintf("%s/%d", runArtifactsRunsRel, job.ID)), nil
+	dir := joinRemotePath(workdir, fmt.Sprintf("%s/%d", runArtifactsRunsRel, job.ID))
+	if job.LaunchTracked {
+		dir = joinRemotePath(dir, attemptDirName(job))
+	}
+	return dir, nil
 }
 
 // ErrUnsupportedOS is returned when a host's OS has no OSLauncher implementation yet.
@@ -129,21 +133,11 @@ func (l *linuxLauncher) PrepareWorkdir(ctx context.Context, host config.HostConf
 		cmd := fmt.Sprintf("mkdir -p %s", shellPath(workdir))
 		res, err := l.transport.Run(ctx, host, cmd)
 		if err != nil {
-			return fmt.Errorf("prepare workdir mkdir: %w", err)
+			return preparationTransportError("prepare workdir mkdir", err)
 		}
 		if res.ExitCode != 0 {
 			return fmt.Errorf("prepare workdir mkdir failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 		}
-		return nil
-	}
-
-	// Worktree mode: reuse existing git worktree if workdir/.git already exists.
-	checkCmd := fmt.Sprintf("test -e %s", shellPath(joinRemotePath(workdir, ".git")))
-	checkRes, err := l.transport.Run(ctx, host, checkCmd)
-	if err != nil {
-		return fmt.Errorf("check existing worktree: %w", err)
-	}
-	if checkRes.ExitCode == 0 {
 		return nil
 	}
 
@@ -182,9 +176,23 @@ func (l *linuxLauncher) PrepareWorkdir(ctx context.Context, host config.HostConf
 		)
 	}
 
+	if job.SafePreparation {
+		return l.prepareLockedWorktree(ctx, host, workdir, repoPath, branch, baseRef, addCmd)
+	}
+
+	// Worktree mode: reuse existing git worktree if workdir/.git already exists.
+	checkCmd := fmt.Sprintf("test -e %s", shellPath(joinRemotePath(workdir, ".git")))
+	checkRes, err := l.transport.Run(ctx, host, checkCmd)
+	if err != nil {
+		return preparationTransportError("check existing worktree", err)
+	}
+	if checkRes.ExitCode == 0 {
+		return nil
+	}
+
 	res, err := l.transport.Run(ctx, host, addCmd)
 	if err != nil {
-		return fmt.Errorf("git worktree add: %w", err)
+		return preparationTransportError("git worktree add", err)
 	}
 	if res.ExitCode != 0 {
 		return fmt.Errorf("git worktree add failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
@@ -237,7 +245,7 @@ func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job 
 	}
 	stageRes, err := l.transport.Run(ctx, host, stageCmd)
 	if err != nil {
-		return LaunchInfo{}, fmt.Errorf("stage prompt.txt and run.sh: %w", err)
+		return LaunchInfo{}, preparationTransportError("stage prompt.txt and run.sh", err)
 	}
 	if stageRes.ExitCode != 0 {
 		return LaunchInfo{}, fmt.Errorf("stage prompt.txt and run.sh failed (exit %d): %s", stageRes.ExitCode, strings.TrimSpace(stageRes.Stderr))
@@ -251,16 +259,16 @@ func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job 
 	)
 	launchRes, err := l.transport.Run(ctx, host, detachCmd)
 	if err != nil {
-		return LaunchInfo{}, fmt.Errorf("detach launch: %w", err)
+		return LaunchInfo{}, launchOutcomeUnknown("detach launch", err)
 	}
 	if launchRes.ExitCode != 0 {
-		return LaunchInfo{}, fmt.Errorf("detach launch failed (exit %d): %s", launchRes.ExitCode, strings.TrimSpace(launchRes.Stderr))
+		return LaunchInfo{}, launchOutcomeUnknown("detach launch", fmt.Errorf("exit %d: %s", launchRes.ExitCode, strings.TrimSpace(launchRes.Stderr)))
 	}
 
 	pidStr := strings.TrimSpace(launchRes.Stdout)
 	pid, err := strconv.Atoi(pidStr)
 	if err != nil || pid <= 0 {
-		return LaunchInfo{}, fmt.Errorf("invalid pid returned by launcher %q: %w", pidStr, err)
+		return LaunchInfo{}, launchOutcomeUnknown("detach launch", fmt.Errorf("invalid pid %q", pidStr))
 	}
 
 	return LaunchInfo{

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 
@@ -21,6 +22,7 @@ type LauncherOptions struct {
 // Launcher waits for wakeup notifications, claims the oldest queued jobs up to MaxClaimed,
 // prepares their workdir, and launches them through Adapter. It never polls or patrols.
 type Launcher struct {
+	probeHost  func(string)
 	store      *store.Store
 	adapter    adapter.Adapter
 	notifyCh   <-chan struct{}
@@ -82,10 +84,25 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			return launched
 		}
 
+		job.SafePreparation = l.store.PrepareRetryEnabled()
 		if err := l.adapter.PrepareWorkdir(ctx, job); err != nil {
 			if ctx.Err() != nil {
 				return launched
 			}
+			repair := errors.Is(err, adapter.ErrPreparationRepair)
+			if l.store.PrepareRetryEnabled() && (repair || errors.Is(err, adapter.ErrPreparationUnconfirmed)) {
+				// Windows worktrees and owner fix-up require inspection after an
+				// interrupted command. Linux worktrees use a worker-side lock.
+				repair = repair || l.store.PreparationNeedsInspection(job)
+				if _, retryErr := l.store.RetryPreparation(ctx, job, repair); retryErr != nil {
+					l.logger.Printf("launcher hold job #%d: %v", job.ID, retryErr)
+				}
+				if l.probeHost != nil {
+					l.probeHost(job.Host)
+				}
+				continue
+			}
+
 			reason := fmt.Sprintf("prepare workdir failed: %v", err)
 			if _, ferr := l.store.Fail(ctx, job.ID, job.ClaimedBy, reason); ferr != nil {
 				l.logger.Printf("launcher fail job #%d after prepare error: %v", job.ID, ferr)
@@ -95,11 +112,39 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			continue
 		}
 
+		if err := l.store.BeginLaunch(ctx, job); err != nil {
+			if ctx.Err() == nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrTokenMismatch) {
+				l.logger.Printf("launcher persist launch intent for job #%d: %v", job.ID, err)
+			}
+			continue
+		}
+
 		info, err := l.adapter.Launch(ctx, job)
 		if err != nil {
 			if ctx.Err() != nil {
 				return launched
 			}
+			if l.store.PrepareRetryEnabled() && errors.Is(err, adapter.ErrPreparationUnconfirmed) {
+				if _, retryErr := l.store.RetryLaunchStaging(ctx, job); retryErr != nil {
+					l.logger.Printf("launcher hold job #%d after staging error: %v", job.ID, retryErr)
+				}
+				if l.probeHost != nil {
+					l.probeHost(job.Host)
+				}
+				continue
+			}
+			if errors.Is(err, adapter.ErrLaunchOutcomeUnknown) {
+				if markErr := l.store.RecordHostStatus(ctx, job, 0, false, true); markErr != nil {
+					l.logger.Printf("launcher record uncertain launch for job #%d: %v", job.ID, markErr)
+				}
+				if l.probeHost != nil {
+					l.probeHost(job.Host)
+				}
+				if job.LaunchTracked {
+					continue
+				}
+			}
+
 			reason := fmt.Sprintf("launch failed: %v", err)
 			if _, ferr := l.store.Fail(ctx, job.ID, job.ClaimedBy, reason); ferr != nil {
 				l.logger.Printf("launcher fail job #%d after launch error: %v", job.ID, ferr)
@@ -107,6 +152,12 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 				l.logger.Printf("launcher failed job #%d: %s", job.ID, reason)
 			}
 			continue
+		}
+
+		if info.PID > 0 {
+			if err := l.store.AcknowledgeLaunch(ctx, job); err != nil && ctx.Err() == nil {
+				l.logger.Printf("launcher record pid for job #%d: %v", job.ID, err)
+			}
 		}
 
 		launched++

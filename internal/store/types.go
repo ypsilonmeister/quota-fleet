@@ -68,6 +68,8 @@ type WorktreeSpec struct {
 
 // Job represents a single row in the jobs table.
 type Job struct {
+	LaunchTracked      bool `json:"-"`
+	SafePreparation    bool `json:"-"`
 	ID                 int64
 	RequestID          string
 	Title              string
