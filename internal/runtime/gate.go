@@ -389,6 +389,10 @@ func (g *GateChecker) tryReleaseHeld(
 			}
 		}
 	}
+	entry := store.GateManualReleasePrefix
+	if periodic {
+		entry = store.GatePeriodicReleasePrefix
+	}
 	out, err := g.store.ReleaseHeld(ctx, store.ReleaseHeldParams{
 		HeldID:       held.ID,
 		SelectedPool: eval.SelectedPool,
@@ -400,7 +404,7 @@ func (g *GateChecker) tryReleaseHeld(
 			BlockedBy:     eval.BlockedBy,
 			SelectedPool:  eval.SelectedPool,
 			Bypassed:      eval.Bypassed,
-			Reason:        quota.FormatDecisionReason(eval),
+			Reason:        strings.TrimSpace(entry + " " + quota.FormatDecisionReason(eval)),
 			MeasuredAt:    eval.MeasuredAt,
 			DecidedAt:     eval.DecidedAt,
 		},
