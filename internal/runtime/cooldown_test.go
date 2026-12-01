@@ -101,15 +101,17 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 	}
 
 	tests := []struct {
-		name      string
-		agent     string
-		now       time.Time
-		exit      int
-		stderr    string
-		report    string
-		lastError string
-		wantPat   string
-		wantAt    *time.Time
+		name            string
+		agent           string
+		now             time.Time
+		exit            int
+		unknown         bool
+		evaluatorFailed bool
+		stderr          string
+		report          string
+		lastError       string
+		wantPat         string
+		wantAt          *time.Time
 	}{
 		{
 			name:    "codex usage limit with try again at 8:05 PM",
@@ -118,7 +120,7 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			exit:    1,
 			report:  "ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 8:05 PM.",
 			wantPat: "codex:quota_limit",
-			wantAt:  wantTime(2026, 12, 1, 20, 5, 0, jst),
+			wantAt:  wantTime(2026, 12, 1, 20, 6, 0, jst),
 		},
 		{
 			name:    "codex curly apostrophe and ANSI color",
@@ -127,7 +129,16 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			exit:    1,
 			report:  "\x1b[31mERROR:\x1b[0m You\u2019ve hit your usage limit. Please try again at \x1b[1m8:05 PM\x1b[0m.",
 			wantPat: "codex:quota_limit",
-			wantAt:  wantTime(2026, 12, 1, 20, 5, 0, jst),
+			wantAt:  wantTime(2026, 12, 1, 20, 6, 0, jst),
+		},
+		{
+			name:    "codex JSON error envelope parses retry time",
+			agent:   "codex",
+			now:     baseNow,
+			exit:    1,
+			stderr:  `{"type":"error","message":"You've hit your usage limit. Try again at 8:05 PM."}`,
+			wantPat: "codex:quota_limit",
+			wantAt:  wantTime(2026, 12, 1, 20, 6, 0, jst),
 		},
 		{
 			name:    "codex 24h clock",
@@ -136,25 +147,52 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			exit:    1,
 			stderr:  "You've hit your usage limit. Try again at 20:05.",
 			wantPat: "codex:quota_limit",
-			wantAt:  wantTime(2026, 12, 1, 20, 5, 0, jst),
+			wantAt:  wantTime(2026, 12, 1, 20, 6, 0, jst),
 		},
 		{
-			name:    "codex explicit date with ordinal",
+			name:    "codex 24h clock with explicit seconds is not padded",
 			agent:   "codex",
 			now:     baseNow,
 			exit:    1,
-			stderr:  "You've hit your usage limit. Try again at Dec 2nd, 2026 8:05 PM.",
+			stderr:  "You've hit your usage limit. Try again at 20:05:30.",
 			wantPat: "codex:quota_limit",
-			wantAt:  wantTime(2026, 12, 2, 20, 5, 0, jst),
+			wantAt:  wantTime(2026, 12, 1, 20, 5, 30, jst),
 		},
 		{
-			name:    "codex month day without year",
+			name:    "codex minute precision right before boundary gets 1m margin",
+			agent:   "codex",
+			now:     time.Date(2026, 12, 1, 20, 4, 59, 900_000_000, jst),
+			exit:    1,
+			stderr:  "ERROR: You've hit your usage limit. Try again at 8:05 PM.",
+			wantPat: "codex:quota_limit",
+			wantAt:  wantTime(2026, 12, 1, 20, 6, 0, jst),
+		},
+		{
+			name:    "codex explicit date with ordinal within 24h",
 			agent:   "codex",
 			now:     baseNow,
 			exit:    1,
-			stderr:  "You've hit your usage limit. Try again at Dec 2, 8:05 PM.",
+			stderr:  "You've hit your usage limit. Try again at Dec 2nd, 2026 8:05 AM.",
 			wantPat: "codex:quota_limit",
-			wantAt:  wantTime(2026, 12, 2, 20, 5, 0, jst),
+			wantAt:  wantTime(2026, 12, 2, 8, 6, 0, jst),
+		},
+		{
+			name:    "codex month day without year within 24h",
+			agent:   "codex",
+			now:     baseNow,
+			exit:    1,
+			stderr:  "You've hit your usage limit. Try again at Dec 2, 8:05 AM.",
+			wantPat: "codex:quota_limit",
+			wantAt:  wantTime(2026, 12, 2, 8, 6, 0, jst),
+		},
+		{
+			name:    "codex non-weekly date beyond 24h falls back to backoff",
+			agent:   "codex",
+			now:     baseNow,
+			exit:    1,
+			stderr:  "ERROR: You've hit your usage limit. Try again at Dec 7, 2026 8:05 PM.",
+			wantPat: "codex:quota_limit",
+			wantAt:  nil,
 		},
 		{
 			name:    "codex midnight rollover within short window",
@@ -163,7 +201,7 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			exit:    1,
 			stderr:  "You've hit your usage limit. Try again at 2:05 AM.",
 			wantPat: "codex:quota_limit",
-			wantAt:  wantTime(2026, 12, 2, 2, 5, 0, jst),
+			wantAt:  wantTime(2026, 12, 2, 2, 6, 0, jst),
 		},
 		{
 			name:    "codex RFC3339 retry time",
@@ -184,13 +222,47 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			wantAt:  wantTime(2026, 12, 1, 20, 22, 0, jst),
 		},
 		{
+			name:    "codex sub-second relative duration falls back to backoff",
+			agent:   "codex",
+			now:     baseNow,
+			exit:    1,
+			stderr:  "You've hit your usage limit. Try again in 0.001s.",
+			wantPat: "codex:quota_limit",
+			wantAt:  nil,
+		},
+		{
 			name:    "codex multiline message",
 			agent:   "codex",
 			now:     baseNow,
 			exit:    1,
 			stderr:  "ERROR: You've hit your usage limit.\nPlease try again at 8:05 PM.",
 			wantPat: "codex:quota_limit",
-			wantAt:  wantTime(2026, 12, 1, 20, 5, 0, jst),
+			wantAt:  wantTime(2026, 12, 1, 20, 6, 0, jst),
+		},
+		{
+			name:    "codex untrusted prose prefix ignores retry time",
+			agent:   "codex",
+			now:     baseNow,
+			exit:    1,
+			report:  "Codex prints You've hit your usage limit. Try again at 8:05 PM.",
+			wantPat: "codex:quota_limit",
+			wantAt:  nil,
+		},
+		{
+			name:    "codex grep file:line output is not classified",
+			agent:   "codex",
+			now:     baseNow,
+			exit:    1,
+			report:  "docs/x.md:3:Codex prints You've hit your usage limit. Try again at 8:05 PM.",
+			wantPat: "",
+		},
+		{
+			name:    "codex root file:line output is not classified",
+			agent:   "codex",
+			now:     baseNow,
+			exit:    1,
+			report:  "cooldown_test.go:119: You've hit your usage limit. Try again at 8:05 PM.",
+			wantPat: "",
 		},
 		{
 			name:    "codex past clock time falls back to backoff",
@@ -325,7 +397,83 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			exit:    1,
 			report:  "You've hit your limit · resets 8pm (Asia/Tokyo)",
 			wantPat: "claude:quota_limit",
-			wantAt:  wantTime(2026, 12, 1, 20, 0, 0, jst),
+			wantAt:  wantTime(2026, 12, 1, 20, 1, 0, jst),
+		},
+		{
+			name:    "claude Opus model limit with IANA tz",
+			agent:   "claude",
+			now:     baseNow,
+			exit:    1,
+			report:  "You've hit your Opus limit · resets 8pm (Asia/Tokyo)",
+			wantPat: "claude:quota_limit",
+			wantAt:  wantTime(2026, 12, 1, 20, 1, 0, jst),
+		},
+		{
+			name:    "claude Sonnet model limit",
+			agent:   "claude",
+			now:     baseNow,
+			exit:    1,
+			report:  "You've hit your Sonnet limit · resets 8pm (Asia/Tokyo)",
+			wantPat: "claude:quota_limit",
+			wantAt:  wantTime(2026, 12, 1, 20, 1, 0, jst),
+		},
+		{
+			name:    "claude Fable model limit",
+			agent:   "claude",
+			now:     baseNow,
+			exit:    1,
+			report:  "You've hit your Fable limit · resets 8pm (Asia/Tokyo)",
+			wantPat: "claude:quota_limit",
+			wantAt:  wantTime(2026, 12, 1, 20, 1, 0, jst),
+		},
+		{
+			name:    "claude fast limit",
+			agent:   "claude",
+			now:     baseNow,
+			exit:    1,
+			report:  "You've hit your fast limit",
+			wantPat: "claude:quota_limit",
+		},
+		{
+			name:    "claude 5 hour limit with space",
+			agent:   "claude",
+			now:     baseNow,
+			exit:    1,
+			report:  "You've hit your 5 hour limit · resets 8pm (Asia/Tokyo)",
+			wantPat: "claude:quota_limit",
+			wantAt:  wantTime(2026, 12, 1, 20, 1, 0, jst),
+		},
+		{
+			name:    "claude usage credit limit",
+			agent:   "claude",
+			now:     baseNow,
+			exit:    1,
+			report:  "You've hit your usage credit limit.",
+			wantPat: "claude:quota_limit",
+		},
+		{
+			name:    "claude monthly spend limit",
+			agent:   "claude",
+			now:     baseNow,
+			exit:    1,
+			report:  "You've hit your monthly spend limit.",
+			wantPat: "claude:quota_limit",
+		},
+		{
+			name:    "claude channel monthly spend limit",
+			agent:   "claude",
+			now:     baseNow,
+			exit:    1,
+			report:  "You've hit your channel's monthly spend limit.",
+			wantPat: "claude:quota_limit",
+		},
+		{
+			name:    "claude org monthly usage limit",
+			agent:   "claude",
+			now:     baseNow,
+			exit:    1,
+			report:  "You've hit your org's monthly usage limit",
+			wantPat: "claude:quota_limit",
 		},
 		{
 			name:    "claude usage limit reached with UTC",
@@ -334,16 +482,25 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			exit:    1,
 			report:  "Claude usage limit reached. Your limit will reset at 8:30pm (UTC).",
 			wantPat: "claude:quota_limit",
-			wantAt:  wantTime(2026, 12, 1, 20, 30, 0, time.UTC),
+			wantAt:  wantTime(2026, 12, 1, 20, 31, 0, time.UTC),
 		},
 		{
-			name:    "claude new year rollover",
+			name:    "claude weekly limit new year rollover within 7d",
 			agent:   "claude",
 			now:     time.Date(2026, 12, 30, 22, 0, 0, 0, time.UTC),
 			exit:    1,
 			report:  "You've hit your weekly limit · resets Jan 2, 12am (UTC)",
 			wantPat: "claude:quota_limit",
-			wantAt:  wantTime(2027, 1, 2, 0, 0, 0, time.UTC),
+			wantAt:  wantTime(2027, 1, 2, 0, 1, 0, time.UTC),
+		},
+		{
+			name:    "claude weekly limit beyond 7d falls back to backoff",
+			agent:   "claude",
+			now:     baseNow,
+			exit:    1,
+			report:  "You've hit your weekly limit · resets Dec 10, 12am (UTC)",
+			wantPat: "claude:quota_limit",
+			wantAt:  nil,
 		},
 		{
 			name:    "gemini RESOURCE_EXHAUSTED with reset after duration",
@@ -364,6 +521,55 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			wantAt:  wantTime(2026, 12, 1, 16, 57, 45, jst),
 		},
 		{
+			name:    "agy sub-second retry in falls back to backoff",
+			agent:   "agy",
+			now:     baseNow,
+			exit:    1,
+			stderr:  "Error: RESOURCE_EXHAUSTED. Please retry in 0.5s.",
+			wantPat: "agy:quota_limit",
+			wantAt:  nil,
+		},
+		{
+			name:    "agy hyphenated rate-limit exceeded",
+			agent:   "agy",
+			now:     baseNow,
+			exit:    1,
+			stderr:  "Rate-limit exceeded",
+			wantPat: "agy:quota_limit",
+		},
+		{
+			name:    "agy compact ratelimit exceeded",
+			agent:   "agy",
+			now:     baseNow,
+			exit:    1,
+			stderr:  "ratelimit exceeded",
+			wantPat: "agy:quota_limit",
+		},
+		{
+			name:    "agy rate limit for this model exceeded",
+			agent:   "agy",
+			now:     baseNow,
+			exit:    1,
+			stderr:  "Rate limit for this model exceeded",
+			wantPat: "agy:quota_limit",
+		},
+		{
+			name:    "gemini FAILED test output mentioning quota exceeded is not classified",
+			agent:   "gemini",
+			now:     baseNow,
+			exit:    1,
+			report:  "FAILED test: expected quota exceeded error",
+			wantPat: "",
+		},
+		{
+			name:    "gemini mixed-case Failed provider error is still classified",
+			agent:   "gemini",
+			now:     baseNow,
+			exit:    1,
+			stderr:  "Failed to call model: RESOURCE_EXHAUSTED",
+			wantPat: "gemini:quota_limit",
+		},
+		{
 			name:    "gemini disk quota exceeded is not a provider limit",
 			agent:   "gemini",
 			now:     baseNow,
@@ -378,7 +584,16 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			exit:      1,
 			lastError: "agent exited with code 1: You've hit your usage limit. Try again at 8:05 PM.",
 			wantPat:   "codex:quota_limit",
-			wantAt:    wantTime(2026, 12, 1, 20, 5, 0, jst),
+			wantAt:    wantTime(2026, 12, 1, 20, 6, 0, jst),
+		},
+		{
+			name:            "evaluator failure summary in last_error is never classified",
+			agent:           "codex",
+			now:             baseNow,
+			unknown:         true,
+			evaluatorFailed: true,
+			lastError:       "acceptance criteria failed (1): contains: docs.md :: usage_limit_reached",
+			wantPat:         "",
 		},
 		{
 			name:      "last_error fallback still respects nonProviderOutput guard",
@@ -436,9 +651,9 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			got := classifyRateLimit(
 				tc.agent,
 				config.AgentConfig{},
-				adapter.RunState{ExitCode: tc.exit},
+				adapter.RunState{ExitCode: tc.exit, ExitCodeUnknown: tc.unknown},
 				adapter.Evidence{ErrLogTail: tc.stderr, FinalReport: tc.report},
-				false,
+				tc.evaluatorFailed,
 				tc.lastError,
 				tc.now,
 			)

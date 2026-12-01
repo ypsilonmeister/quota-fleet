@@ -721,4 +721,40 @@ func TestRequeueOnRateLimitWithRetryAfter(t *testing.T) {
 			t.Fatalf("cooldown = %+v, want hits=1 active_until=%v", cds[0], later)
 		}
 	})
+
+	t.Run("short retry_after is floored by cooldown initial and consecutive backoff", func(t *testing.T) {
+		e := newRequeueEnv(t, true, 3)
+		e.add(CreateJobParams{RequestID: "short", Pool: "p"})
+
+		// Hit 1: parsed retry_after (45s) is shorter than cooldown.initial (5m) -> waits 5m.
+		c1 := e.claim()
+		before1 := time.Now().UTC()
+		short45s := before1.Add(45 * time.Second)
+		out1, err := e.st.RequeueOnRateLimitWithRetryAfter(e.ctx, c1.ID, c1.ClaimedBy, "usage limit", "overall: FAIL", "agy:quota_limit", &short45s)
+		after1 := time.Now().UTC()
+		if err != nil || !out1.Requeued || out1.Job.RetryAfter == nil {
+			t.Fatalf("hit 1: out=%+v err=%v", out1, err)
+		}
+		if out1.Job.RetryAfter.Before(before1.Add(4*time.Minute+50*time.Second)) || out1.Job.RetryAfter.After(after1.Add(5*time.Minute+10*time.Second)) {
+			t.Fatalf("hit 1 retry_after = %v, want ~5m floor from %v", out1.Job.RetryAfter, before1)
+		}
+
+		// Expire cooldown so hit 2 escalates consecutive_hits to 2 (10m backoff).
+		e.expire()
+		c2 := e.claim()
+		before2 := time.Now().UTC()
+		short6m := before2.Add(6 * time.Minute)
+		out2, err := e.st.RequeueOnRateLimitWithRetryAfter(e.ctx, c2.ID, c2.ClaimedBy, "usage limit", "overall: FAIL", "agy:quota_limit", &short6m)
+		after2 := time.Now().UTC()
+		if err != nil || !out2.Requeued || out2.Job.RetryAfter == nil {
+			t.Fatalf("hit 2: out=%+v err=%v", out2, err)
+		}
+		if out2.Job.RetryAfter.Before(before2.Add(9*time.Minute+50*time.Second)) || out2.Job.RetryAfter.After(after2.Add(10*time.Minute+10*time.Second)) {
+			t.Fatalf("hit 2 retry_after = %v, want ~10m consecutive backoff from %v", out2.Job.RetryAfter, before2)
+		}
+		cds, err := e.st.ListCooldowns(e.ctx)
+		if err != nil || len(cds) != 1 || cds[0].ConsecutiveHits != 2 {
+			t.Fatalf("cooldowns = %+v err=%v, want hits=2", cds, err)
+		}
+	})
 }

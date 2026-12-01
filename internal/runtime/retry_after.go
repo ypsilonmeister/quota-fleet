@@ -9,9 +9,22 @@ import (
 )
 
 const (
-	// maxParsedRetryAfter caps provider-reported retry-after horizons so a bogus or
-	// far-future date can never stall a job indefinitely (falls back to backoff).
-	maxParsedRetryAfter = 7 * 24 * time.Hour
+	// maxParsedRetryAfter caps provider-reported retry-after horizons for non-weekly
+	// rate limits so a bogus or far-future date cannot stall a pool for days.
+	maxParsedRetryAfter = 24 * time.Hour
+
+	// maxWeeklyParsedRetryAfter allows up to 7 days only when the matched message
+	// explicitly refers to a weekly quota window.
+	maxWeeklyParsedRetryAfter = 7 * 24 * time.Hour
+
+	// minParsedRelativeDelay ignores sub-second relative delays (e.g. "0.001s"),
+	// falling back to the configured cooldown backoff.
+	minParsedRelativeDelay = time.Second
+
+	// clockMinuteMargin pads minute-precision clock times (e.g. "try again at 8:05 PM")
+	// by one minute because providers display minute granularity while the actual reset
+	// may occur later within that minute.
+	clockMinuteMargin = time.Minute
 
 	// maxClockRolloverWindow allows a clock-only time (e.g. "try again at 2:05 AM"
 	// printed at 11:10 PM) to roll over midnight for short rolling windows, while
@@ -40,15 +53,39 @@ var providerRetryCues = map[string]providerCueSet{
 }
 
 var (
-	rfc3339PrefixRe = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))`)
-	monthDayTimeRe  = regexp.MustCompile(`(?i)^(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:(?:,\s*|\s+)(\d{4}))?(?:,\s*|\s+at\s+|\s+)(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(am|pm)?`)
-	clockOnlyTimeRe = regexp.MustCompile(`(?i)^(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(am|pm)?`)
-	parenTZPrefixRe = regexp.MustCompile(`^\s*\(([^)]+)\)`)
-	namedTZPrefixRe = regexp.MustCompile(`(?i)^\s+(UTC|GMT)(?:\s|$|[.,;)\]}"'])`)
-	unknownTZAbbrRe = regexp.MustCompile(`^\s+[A-Z]{3,5}(?:\s|$|[.,;)\]}"'])`)
-	relDurPartRe    = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)`)
-	relDurSepRe     = regexp.MustCompile(`(?i)^(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s+)`)
+	rfc3339PrefixRe     = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))`)
+	monthDayTimeRe      = regexp.MustCompile(`(?i)^(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:(?:,\s*|\s+)(\d{4}))?(?:,\s*|\s+at\s+|\s+)(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(am|pm)?`)
+	clockOnlyTimeRe     = regexp.MustCompile(`(?i)^(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(am|pm)?`)
+	parenTZPrefixRe     = regexp.MustCompile(`^\s*\(([^)]+)\)`)
+	namedTZPrefixRe     = regexp.MustCompile(`(?i)^\s+(UTC|GMT)(?:\s|$|[.,;)\]}"'])`)
+	unknownTZAbbrRe     = regexp.MustCompile(`^\s+[A-Z]{3,5}(?:\s|$|[.,;)\]}"'])`)
+	relDurPartRe        = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)`)
+	relDurSepRe         = regexp.MustCompile(`(?i)^(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s+)`)
+	weeklyWindowRe      = regexp.MustCompile(`(?i)\b(?:weekly|7[- ]?day)\b`)
+	jsonErrorEnvelopeRe = regexp.MustCompile(`(?i)^\s*(?:\{.*)?"(?:message|error|detail|details|reason|status|text)"\s*:\s*"`)
+	trustedPrefixRe     = regexp.MustCompile(`(?i)^(?:\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?\s*)?(?:(?:\[(?:error|err|warn|warning|fatal)\]|(?:claude|codex|openai|anthropic|gemini|google|api|http|rpc|status)?\s*(?:error|err|warn|warning|fatal)|claude|codex|openai|anthropic|gemini|429|code\s*=)\s*(?:\(\d+\))?\s*[:\-]?\s*|[✗×✖⚠•!]\s*)*$`)
 )
+
+// isTrustedRetryAfterLine reports whether the text preceding a matched rate-limit
+// signature looks like a genuine provider error line (or JSON error envelope) rather
+// than prose, code, or log output quoting a provider error message.
+func isTrustedRetryAfterLine(line string, matchStart int) bool {
+	if matchStart <= 0 {
+		return true
+	}
+	if matchStart > len(line) {
+		return false
+	}
+	prefix := line[:matchStart]
+	if loc := jsonErrorEnvelopeRe.FindStringIndex(prefix); loc != nil {
+		prefix = prefix[loc[1]:]
+	}
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		return true
+	}
+	return trustedPrefixRe.MatchString(prefix)
+}
 
 // parseProviderRetryAfter extracts a provider-reported retry-after timestamp from the
 // matched rate-limit line (and up to two immediately following lines for multi-line
@@ -58,6 +95,10 @@ func parseProviderRetryAfter(provider string, lines []string, matchIdx int, now 
 	cues, ok := providerRetryCues[provider]
 	if !ok || matchIdx < 0 || matchIdx >= len(lines) {
 		return nil
+	}
+	maxHorizon := maxParsedRetryAfter
+	if weeklyWindowRe.MatchString(lines[matchIdx]) {
+		maxHorizon = maxWeeklyParsedRetryAfter
 	}
 	end := matchIdx + 3
 	if end > len(lines) {
@@ -70,24 +111,24 @@ func parseProviderRetryAfter(provider string, lines []string, matchIdx int, now 
 				break
 			}
 		}
-		if t := parseLineRetryAfter(cues, line, now); t != nil {
+		if t := parseLineRetryAfter(cues, line, now, maxHorizon); t != nil {
 			return t
 		}
 	}
 	return nil
 }
 
-func parseLineRetryAfter(cues providerCueSet, line string, now time.Time) *time.Time {
+func parseLineRetryAfter(cues providerCueSet, line string, now time.Time, maxHorizon time.Duration) *time.Time {
 	if cues.abs != nil {
 		for _, loc := range cues.abs.FindAllStringIndex(line, -1) {
-			if t := parseAbsoluteRetryTime(line[loc[1]:], now); t != nil {
+			if t := parseAbsoluteRetryTime(line[loc[1]:], now, maxHorizon); t != nil {
 				return t
 			}
 		}
 	}
 	if cues.rel != nil {
 		for _, loc := range cues.rel.FindAllStringIndex(line, -1) {
-			if t := parseRelativeRetryDuration(line[loc[1]:], now); t != nil {
+			if t := parseRelativeRetryDuration(line[loc[1]:], now, maxHorizon); t != nil {
 				return t
 			}
 		}
@@ -209,7 +250,7 @@ func parseMonthName(s string) (time.Month, bool) {
 	}
 }
 
-func parseAbsoluteRetryTime(rest string, now time.Time) *time.Time {
+func parseAbsoluteRetryTime(rest string, now time.Time, maxHorizon time.Duration) *time.Time {
 	// 1. RFC3339 / ISO-8601 timestamp.
 	if loc := rfc3339PrefixRe.FindStringSubmatchIndex(rest); loc != nil {
 		if !hasTokenBoundary(rest[loc[1]:]) {
@@ -219,7 +260,7 @@ func parseAbsoluteRetryTime(rest string, now time.Time) *time.Time {
 		if err != nil {
 			return nil
 		}
-		return acceptFutureTime(t, now)
+		return acceptFutureTime(t, now, maxHorizon)
 	}
 
 	// 2. Month + Day (+ optional Year) + Time (+ optional TZ).
@@ -238,13 +279,18 @@ func parseAbsoluteRetryTime(rest string, now time.Time) *time.Time {
 		if err != nil || day < 1 || day > 31 {
 			return nil
 		}
-		hour, min, sec, ok := parseClockParts(sub(4), sub(5), sub(6), sub(7))
+		secStr := sub(6)
+		hour, min, sec, ok := parseClockParts(sub(4), sub(5), secStr, sub(7))
 		if !ok {
 			return nil
 		}
 		tzLoc, ok := parseOptionalTrailingTZ(rest[m[1]:], now.Location())
 		if !ok {
 			return nil
+		}
+		pad := time.Duration(0)
+		if secStr == "" {
+			pad = clockMinuteMargin
 		}
 		yearStr := sub(3)
 		if yearStr != "" {
@@ -256,21 +302,21 @@ func parseAbsoluteRetryTime(rest string, now time.Time) *time.Time {
 			if t.Year() != year || t.Month() != month || t.Day() != day {
 				return nil
 			}
-			return acceptFutureTime(t, now)
+			return acceptFutureTimeWithMargin(t, now, pad, maxHorizon)
 		}
 		nowInLoc := now.In(tzLoc)
 		year := nowInLoc.Year()
 		t := time.Date(year, month, day, hour, min, sec, 0, tzLoc)
 		if t.Year() == year && t.Month() == month && t.Day() == day {
-			if accepted := acceptFutureTime(t, now); accepted != nil {
+			if accepted := acceptFutureTimeWithMargin(t, now, pad, maxHorizon); accepted != nil {
 				return accepted
 			}
 		}
-		// Allow year rollover (e.g. "resets Jan 2, 12am" on Dec 30) only within maxParsedRetryAfter.
+		// Allow year rollover (e.g. "resets Jan 2, 12am" on Dec 30) only within maxHorizon.
 		nextYear := year + 1
 		tNext := time.Date(nextYear, month, day, hour, min, sec, 0, tzLoc)
 		if tNext.Year() == nextYear && tNext.Month() == month && tNext.Day() == day {
-			return acceptFutureTime(tNext, now)
+			return acceptFutureTimeWithMargin(tNext, now, pad, maxHorizon)
 		}
 		return nil
 	}
@@ -283,7 +329,8 @@ func parseAbsoluteRetryTime(rest string, now time.Time) *time.Time {
 			}
 			return rest[m[2*i]:m[2*i+1]]
 		}
-		hour, min, sec, ok := parseClockParts(sub(1), sub(2), sub(3), sub(4))
+		secStr := sub(3)
+		hour, min, sec, ok := parseClockParts(sub(1), sub(2), secStr, sub(4))
 		if !ok {
 			return nil
 		}
@@ -291,15 +338,18 @@ func parseAbsoluteRetryTime(rest string, now time.Time) *time.Time {
 		if !ok {
 			return nil
 		}
+		pad := time.Duration(0)
+		if secStr == "" {
+			pad = clockMinuteMargin
+		}
 		nowInLoc := now.In(tzLoc)
 		candidate := time.Date(nowInLoc.Year(), nowInLoc.Month(), nowInLoc.Day(), hour, min, sec, 0, tzLoc)
 		if candidate.After(now) {
-			return acceptFutureTime(candidate, now)
+			return acceptFutureTimeWithMargin(candidate, now, pad, maxHorizon)
 		}
 		tomorrow := candidate.AddDate(0, 0, 1)
 		if tomorrow.After(now) && tomorrow.Sub(now) <= maxClockRolloverWindow {
-			u := tomorrow.UTC()
-			return &u
+			return acceptFutureTimeWithMargin(tomorrow, now, pad, maxHorizon)
 		}
 		return nil
 	}
@@ -307,7 +357,7 @@ func parseAbsoluteRetryTime(rest string, now time.Time) *time.Time {
 	return nil
 }
 
-func parseRelativeRetryDuration(rest string, now time.Time) *time.Time {
+func parseRelativeRetryDuration(rest string, now time.Time, maxHorizon time.Duration) *time.Time {
 	remaining := rest
 	var totalSeconds float64
 	seen := map[string]bool{}
@@ -356,11 +406,11 @@ func parseRelativeRetryDuration(rest string, now time.Time) *time.Time {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(remaining)), "ago") {
 		return nil
 	}
-	if totalSeconds <= 0 || totalSeconds > maxParsedRetryAfter.Seconds() {
+	if totalSeconds <= 0 || totalSeconds > maxHorizon.Seconds() {
 		return nil
 	}
 	d := time.Duration(math.Ceil(totalSeconds * float64(time.Second)))
-	if d <= 0 || d > maxParsedRetryAfter {
+	if d < minParsedRelativeDelay || d > maxHorizon {
 		return nil
 	}
 	u := now.Add(d).UTC()
@@ -382,13 +432,21 @@ func normalizeDurationUnit(raw string) (string, float64) {
 	}
 }
 
-func acceptFutureTime(t, now time.Time) *time.Time {
+func acceptFutureTime(t, now time.Time, maxHorizon time.Duration) *time.Time {
+	return acceptFutureTimeWithMargin(t, now, 0, maxHorizon)
+}
+
+func acceptFutureTimeWithMargin(t, now time.Time, margin, maxHorizon time.Duration) *time.Time {
 	if !t.After(now) {
 		return nil
 	}
-	if t.Sub(now) > maxParsedRetryAfter {
+	if t.Sub(now) > maxHorizon {
 		return nil
 	}
-	u := t.UTC()
+	padded := t.Add(margin)
+	if padded.Sub(now) > maxHorizon {
+		padded = now.Add(maxHorizon)
+	}
+	u := padded.UTC()
 	return &u
 }

@@ -204,19 +204,17 @@ func (s *Store) recordCooldown(ctx context.Context, conn *sql.Conn, job *Job, pa
 	if c.ClearedAt == nil && (p.StreakResetAfter == 0 || now.Sub(c.ActiveUntil) < p.StreakResetAfter) {
 		hits += c.ConsecutiveHits
 	}
-	var until time.Time
-	if hasRetryAfter {
-		until = parsedUntil
-	} else {
-		duration := p.Initial
-		if hits > 1 {
-			backoff := float64(p.Initial) * math.Pow(p.Multiplier, float64(hits-1))
-			duration = p.Max
-			if backoff < float64(p.Max) {
-				duration = time.Duration(backoff)
-			}
+	duration := p.Initial
+	if hits > 1 {
+		backoff := float64(p.Initial) * math.Pow(p.Multiplier, float64(hits-1))
+		duration = p.Max
+		if backoff < float64(p.Max) {
+			duration = time.Duration(backoff)
 		}
-		until = now.Add(duration)
+	}
+	until := now.Add(duration)
+	if hasRetryAfter && parsedUntil.After(until) {
+		until = parsedUntil
 	}
 	c = quota.CooldownState{Pool: pool, ActiveUntil: until, TriggeredAt: now, ConsecutiveHits: hits, LastJobID: &job.ID, LastAgent: job.Agent, LastPattern: pattern, UpdatedAt: now}
 	_, err = conn.ExecContext(ctx, `INSERT INTO pool_cooldowns (`+cooldownColumns+`) VALUES (?,?,?,?,?,?,?,NULL,'',?)

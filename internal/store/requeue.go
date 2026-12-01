@@ -77,9 +77,9 @@ func (s *Store) RequeueOnRateLimit(ctx context.Context, jobID int64, claimToken,
 	return s.RequeueOnRateLimitWithRetryAfter(ctx, jobID, claimToken, reason, resultText, pattern, nil)
 }
 
-// RequeueOnRateLimitWithRetryAfter behaves like RequeueOnRateLimit, using retryAfter
-// (when non-nil and strictly after now) as the cooldown and retry_after deadline instead
-// of the exponential cooldown backoff (Issue #78).
+// RequeueOnRateLimitWithRetryAfter behaves like RequeueOnRateLimit, using the later of
+// retryAfterAt (when non-nil) and the exponential cooldown backoff as the cooldown and
+// retry_after deadline (Issue #78).
 func (s *Store) RequeueOnRateLimitWithRetryAfter(ctx context.Context, jobID int64, claimToken, reason, resultText, pattern string, retryAfterAt *time.Time) (*FailResult, error) {
 	var out *FailResult
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
