@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -155,6 +156,13 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 		}
 
 		if info.PID > 0 {
+			if pinned := strings.TrimSpace(info.Meta[adapter.LaunchMetaPinnedModel]); pinned != "" {
+				if err := l.store.RecordLaunchedModel(ctx, job, pinned); err != nil && ctx.Err() == nil {
+					l.logger.Printf("launcher record launched model for job #%d: %v", job.ID, err)
+				} else if err == nil {
+					job.LaunchedModel = pinned
+				}
+			}
 			if err := l.store.AcknowledgeLaunch(ctx, job); err != nil && ctx.Err() == nil {
 				l.logger.Printf("launcher record pid for job #%d: %v", job.ID, err)
 			}

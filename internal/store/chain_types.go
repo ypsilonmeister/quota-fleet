@@ -252,7 +252,7 @@ func (s ChainSnapshot) HeldOwnershipProblem() string {
 	return ""
 }
 
-// Fingerprint summarises every input of the branch function. AdvanceChain compares the
+// Fingerprint summarises inputs to the branch function and review admission. AdvanceChain compares the
 // fingerprint read before admission with the one read inside the commit transaction.
 func (s ChainSnapshot) Fingerprint() string {
 	var b strings.Builder
@@ -269,7 +269,7 @@ func (s ChainSnapshot) Fingerprint() string {
 		b.WriteString("step=none;")
 	}
 	if s.Job != nil {
-		fmt.Fprintf(&b, "jobstatus=%s;", s.Job.Status)
+		fmt.Fprintf(&b, "jobstatus=%s;agent=%q;model=%q;", s.Job.Status, s.Job.Agent, s.Job.Model)
 	}
 	if s.JobMissing {
 		b.WriteString("jobmissing;")

@@ -40,7 +40,9 @@ title や指示文からの推定はしない（docs/10 §2）。
 | judge | agy Neon Medium（※※） | 同左 | agy Neon xhigh |
 
 ※※ judge ロールは docs/10 §4 の表どおり Selector の対象で、record／apply とも agy Gemini（Neon）の専用ルーティングを使う。対象外なのは Gemini Decision 評価器の内部処理であって、judge ロールのジョブ割り当てではない。
-※ 「実装の系統と排他」（docs/10 §4）は親ジョブのモデルを見る S3 の領分で、本実装では未対応。
+apply の review は、親ジョブの割当が分かるとき、その系統と重なる候補を除外する。明示モデルと、Selector が補完またはフォールバックした実効モデルも照合する。系統の定義と不明時の扱いは [docs/22 §2](22-chain-runs.md) を参照。
+
+親付きの light 自動レビューは light 行の候補を使う。別系統の互換候補がない場合や、その候補がすべて枯渇・クールダウン・未測定で選べない場合は、理由を HTTP 400 で返して登録を停止する。
 agy のモデル ID（`gemini-4-neon-medium` 等）は既存テストの表記に合わせた仮置きで、実機の `agy models` との突き合わせは未了。
 
 ## 5. 選択ロジック

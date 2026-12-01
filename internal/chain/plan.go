@@ -43,7 +43,7 @@ func PlanStep(ctx context.Context, adm *admission.Admission, d *Definition, in S
 	if perr != nil {
 		return w, perr, nil
 	}
-	dec := adm.Decide(ctx, admission.Request{Params: params, Role: in.Step})
+	dec := adm.Decide(ctx, admission.Request{Params: params, Role: in.Step, ReviewOf: in.ReviewOf})
 	switch dec.Kind {
 	case admission.KindReject:
 		return w, dec.Reject, nil

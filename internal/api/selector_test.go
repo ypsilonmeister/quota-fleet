@@ -326,3 +326,35 @@ func TestGateAdmissionPaceShadow(t *testing.T) {
 		})
 	}
 }
+
+func TestSelectorApplyReviewLineage(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name, parentModel, weight, exhausted, expectedModel, reason string
+	}{
+		{"standard skips the first candidate", "gpt-6.2-sol", "standard", "", "claude-sonnet-5-5", ""},
+		{"light uses a distinct candidate", "gpt-6.2-sol", "light", "", "gemini-4-neon-medium", ""},
+		{"light has only same-line candidate", "gemini-4-neon-medium", "light", "", "", "no compatible candidate with a distinct review lineage"},
+		{"light distinct candidate exhausted", "gpt-6.2-sol", "light", "agy-gemini", "", "no available candidate with a distinct review lineage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := healthySnap(now)
+			if tc.exhausted != "" {
+				snapshot = healthySnap(now, tc.exhausted)
+			}
+			base := selectorServer(t, config.SelectorModeApply, snapshot, now)
+			status, parent, raw := postJob(t, base, CreateJobRequest{RequestID: "parent", Title: "implement", Agent: "agy", Model: tc.parentModel})
+			if status != http.StatusCreated {
+				t.Fatalf("parent status=%d body=%s", status, raw)
+			}
+			status, review, raw := postJob(t, base, CreateJobRequest{RequestID: "review", Title: "review", Role: "review", Weight: tc.weight, ParentID: &parent.ID})
+			if tc.reason != "" {
+				if status != http.StatusBadRequest || !strings.Contains(raw, tc.reason) {
+					t.Fatalf("review status=%d body=%s", status, raw)
+				}
+			} else if status != http.StatusCreated || review.Model != tc.expectedModel {
+				t.Fatalf("review status=%d job=%+v body=%s", status, review, raw)
+			}
+		})
+	}
+}

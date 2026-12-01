@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -185,7 +186,12 @@ func (e *chainEnv) exec(query string, args ...any) {
 func (e *chainEnv) definition(reqID string, maxRounds int, pool string) *chain.Definition {
 	e.t.Helper()
 	step := func(name, instr string) map[string]any {
-		m := map[string]any{"title": name + " r{{round}}", "agent": "codex", "model": "gpt-5", "instructions": instr}
+		m := map[string]any{"title": name + " r{{round}}", "agent": "codex", "instructions": instr}
+		if name == "review" {
+			m["model"] = "gpt-6.2-astra"
+		} else {
+			m["model"] = "gpt-6.2-sol"
+		}
 		if pool != "" {
 			m["pool"] = pool
 		}
@@ -217,7 +223,11 @@ func (e *chainEnv) definition(reqID string, maxRounds int, pool string) *chain.D
 // createRun registers a run the same way POST /chains does.
 func (e *chainEnv) createRun(reqID string, maxRounds int, pool string) *store.ChainRun {
 	e.t.Helper()
-	d := e.definition(reqID, maxRounds, pool)
+	return e.createDefinedRun(e.definition(reqID, maxRounds, pool))
+}
+
+func (e *chainEnv) createDefinedRun(d *chain.Definition) *store.ChainRun {
+	e.t.Helper()
 	js, hash, err := d.CanonicalJSON()
 	if err != nil {
 		e.t.Fatal(err)
@@ -293,6 +303,12 @@ func (e *chainEnv) claimCurrent(runID string) *store.Job {
 func (e *chainEnv) finishCurrent(runID, verdict string) *store.Job {
 	e.t.Helper()
 	job := e.claimCurrent(runID)
+	if strings.TrimSpace(job.Model) != "" {
+		if err := e.st.RecordLaunchedModel(e.ctx, job, job.Model); err != nil {
+			e.t.Fatalf("RecordLaunchedModel: %v", err)
+		}
+		job.LaunchedModel = strings.TrimSpace(job.Model)
+	}
 	var art *store.ChainArtifact
 	if verdict != "" {
 		st, err := e.st.GetChainStep(e.ctx, runID, job.ChainSeq)

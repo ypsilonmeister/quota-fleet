@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
@@ -54,6 +55,10 @@ func (s *Store) BeginLaunch(ctx context.Context, job *Job) error {
 		if attempt.phase != "" && attempt.phase != "preparing" {
 			return ErrConflict
 		}
+		if _, err := conn.ExecContext(ctx, `UPDATE jobs SET launched_model = '' WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
+			job.ID, job.ClaimedBy); err != nil {
+			return err
+		}
 		return setHostAttempt(ctx, conn, job.ID, job.ClaimedBy, "intent", tracked)
 	})
 	if err != nil {
@@ -68,7 +73,26 @@ func (s *Store) BeginLaunch(ctx context.Context, job *Job) error {
 		return ErrConflict
 	}
 	job.LaunchTracked = tracked
+	job.LaunchedModel = ""
 	return nil
+}
+
+// RecordLaunchedModel records the model explicitly pinned on the launch command line
+// for a claimed job, so subsequent review lineage checks rely on launch-time evidence
+// rather than re-reading the current configuration (Issue #61).
+func (s *Store) RecordLaunchedModel(ctx context.Context, job *Job, model string) error {
+	if job == nil {
+		return ErrInvalidInput
+	}
+	model = strings.TrimSpace(model)
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		if err := verifyHostClaim(ctx, conn, job); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `UPDATE jobs SET launched_model = ? WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
+			model, job.ID, job.ClaimedBy)
+		return err
+	})
 }
 
 func verifyHostClaim(ctx context.Context, conn *sql.Conn, job *Job) error {

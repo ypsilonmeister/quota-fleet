@@ -91,6 +91,7 @@ type Job struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	Model              string
+	LaunchedModel      string
 	Pool               string
 	AltPools           []string
 	SessionID          string

@@ -45,6 +45,9 @@ func TestCLIInitCreatesMinimalSecureConfigAndGuardsOverwrite(t *testing.T) {
 	if !strings.HasPrefix(cfg.InstanceID, "fleet-") || len(cfg.InstanceID) < len("fleet-")+16 {
 		t.Errorf("unexpected instance_id = %q", cfg.InstanceID)
 	}
+	if launch := cfg.Agents["codex"].Launch; !strings.Contains(launch, "--model {model}") {
+		t.Errorf("generated Codex launch does not pass the model: %q", launch)
+	}
 	if cfg.API.Token != "" {
 		t.Error("init generated a legacy api.token")
 	}

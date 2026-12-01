@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -224,5 +226,41 @@ func TestChainsAPIStepOnRateLimit(t *testing.T) {
 	bad["steps"].(map[string]any)["publish"].(map[string]any)["on_rate_limit"] = "sometimes"
 	if resp := doJSON(t, http.MethodPost, base+"/chains", "tok-alice", bad); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid on_rate_limit status %d", resp.StatusCode)
+	}
+}
+
+func TestPostChainsReviewLineage(t *testing.T) {
+	st, base := newChainAPI(t)
+	for _, tc := range []struct {
+		name, implement, review, reviewAgent, reason string
+	}{
+		{"same model across agents", "gpt-6.2-sol", "gpt-6.2-sol", "agy", "same review lineage"},
+		{"distinct GPT series", "gpt-6.2-sol", "gpt-6.2-astra", "codex", ""},
+		{"unknown model uses native family", "gpt-6.2-sol", "custom-id", "codex", "same review lineage"},
+		{"unknown agent and model", "gpt-6.2-sol", "custom-id", "custom-agent", "review lineage unknown"},
+		{"implicit review checked later", "gpt-6.2-sol", "", "codex", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := chainBody(tc.name, nil)
+			steps := body["steps"].(map[string]any)
+			steps["implement"].(map[string]any)["model"] = tc.implement
+			steps["review"].(map[string]any)["model"] = tc.review
+			steps["review"].(map[string]any)["agent"] = tc.reviewAgent
+			resp := doJSON(t, http.MethodPost, base+"/chains", "tok-alice", body)
+			defer resp.Body.Close()
+			if tc.reason == "" {
+				if resp.StatusCode != http.StatusCreated {
+					t.Fatalf("status=%d, want 201", resp.StatusCode)
+				}
+				return
+			}
+			raw, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), tc.reason) {
+				t.Fatalf("status=%d body=%s err=%v", resp.StatusCode, raw, err)
+			}
+			if _, err := st.GetChainRunByRequestID(context.Background(), tc.name); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("rejected run persisted or lookup failed: %v", err)
+			}
+		})
 	}
 }

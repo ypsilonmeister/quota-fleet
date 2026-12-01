@@ -176,6 +176,8 @@ func New(opts Options) (*Runtime, error) {
 		chainInterval = shepherdInterval
 	}
 	adm := admission.New(admission.Options{
+		CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(opts.Config, job) },
+
 		Store:        opts.Store,
 		GateMode:     opts.GateMode,
 		SelectorMode: opts.SelectorMode,
