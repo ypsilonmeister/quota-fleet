@@ -165,6 +165,28 @@ func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunSt
 	return rateLimitMatch{}
 }
 
+func codexShortReset(cfg config.QuotaConfig, pool string, now time.Time) *time.Time {
+	if strings.TrimSpace(cfg.UsageFile) == "" {
+		return nil
+	}
+	snap, err := quota.LoadUsageFileWithFormat(cfg.UsageFile, cfg.EffectiveUsageFormat())
+	if err != nil {
+		return nil
+	}
+	ps := snap.Pools[pool]
+	reset := ps.ShortResetAt
+	if reset == nil || ps.ShortResetAtApprox || !reset.After(now) {
+		return nil
+	}
+	_, resetOffset := reset.Zone()
+	_, currentOffset := now.In(reset.Location()).Zone()
+	_, fleetOffset := now.Zone()
+	if resetOffset == fleetOffset && currentOffset == fleetOffset {
+		return nil
+	}
+	return reset
+}
+
 func (s *Shepherd) failExited(ctx context.Context, job *store.Job, state adapter.RunState, ev adapter.Evidence, evaluatorFailed bool, reason, result string) (*store.FailResult, error) {
 	var match rateLimitMatch
 	if cfg := s.config; cfg != nil {
@@ -177,7 +199,21 @@ func (s *Shepherd) failExited(ctx context.Context, job *store.Job, state adapter
 			if nowFn == nil {
 				nowFn = time.Now
 			}
-			match = classifyRateLimit(job.Agent, cfg.Agents[job.Agent], state, ev, evaluatorFailed, reason, nowFn())
+			now := nowFn()
+			agentCfg := cfg.Agents[job.Agent]
+			match = classifyRateLimit(job.Agent, agentCfg, state, ev, evaluatorFailed, reason, now)
+			if match.Pattern != "" && canonicalRateLimitProvider(job.Agent) == "codex" {
+				if reset := codexShortReset(cfg.Quota, pool, now); reset != nil {
+					// Codex can omit the zone in "try again at". Use the measured reset's
+					// zone only when the parsed deadline agrees with that reset plus the
+					// existing minute margin. Explicit timestamps and unrelated clocks
+					// keep their original interpretation.
+					local := classifyRateLimit(job.Agent, agentCfg, state, ev, evaluatorFailed, reason, now.In(reset.Location()))
+					if local.RetryAfter != nil && local.RetryAfter.Equal(reset.Truncate(time.Minute).Add(clockMinuteMargin)) {
+						match.RetryAfter = local.RetryAfter
+					}
+				}
+			}
 		}
 	}
 	pattern := match.Pattern
