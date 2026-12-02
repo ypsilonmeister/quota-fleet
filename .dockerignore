@@ -1,16 +1,9 @@
-.git
-.github
-.fleet
-.quota-fleet
-*.db
-*.db-shm
-*.db-wal
-fleet.yaml
-usage.json
-docs/
-examples/
-docker/config/
-docker/state/
-docker/usage/
-docker/ssh/
-docker/workspace/
+# Ignore everything by default so host-mounted state, SSH keys, and config
+# directories (including custom FLEET_*_DIR paths) never enter the build context.
+*
+
+# Allow only the files required to build ./cmd/quota-fleet.
+!go.mod
+!go.sum
+!cmd/
+!internal/

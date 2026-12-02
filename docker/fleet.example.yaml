@@ -1,6 +1,10 @@
 # Example fleet.yaml for single-PC Docker Compose deployment (see docker-compose.yml).
-# Copy to ./docker/config/fleet.yaml and replace instance_id and API tokens
-# (or generate a base config with: docker compose run --rm serve init --config /etc/quota-fleet/fleet.yaml).
+# Copy to ./docker/config/fleet.yaml and replace instance_id and API tokens.
+# To generate a base config with random instance_id and tokens instead, either run
+# `quota-fleet init --config ./docker/config/fleet.yaml` on the host, or mount
+# ./docker/config writable at a temporary target path (because /etc/quota-fleet is :ro):
+#   docker compose run --rm --no-deps -v ./docker/config:/tmp/init-config:rw serve init --config /tmp/init-config/fleet.yaml
+# Then update state_dir and hosts.worker to match this Compose example.
 
 instance_id: "fleet-docker-example"
 state_dir: "/var/lib/quota-fleet/state"

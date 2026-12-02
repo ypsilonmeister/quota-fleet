@@ -31,7 +31,8 @@ RUN apt-get update \
         procps \
         python3 \
         util-linux \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
 
 # Optionally install coding-agent CLIs globally into /usr/local/bin.
 # Single-agent setups can disable unused CLIs via build args.
