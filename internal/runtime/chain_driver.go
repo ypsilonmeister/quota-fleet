@@ -24,6 +24,7 @@ const (
 // ChainDriverOptions configures a ChainDriver.
 type ChainDriverOptions struct {
 	Store          *store.Store
+	Config         *config.Config
 	Admission      *admission.Admission
 	Notifier       Notifier
 	LauncherNotify chan<- struct{}
@@ -40,6 +41,8 @@ type ChainDriverOptions struct {
 // chain.Decide, and writes each transition with Store.AdvanceChain in one transaction.
 type ChainDriver struct {
 	store          *store.Store
+	config         *config.Config
+	github         *githubPublishClient
 	adm            *admission.Admission
 	notifier       Notifier
 	launcherNotify chan<- struct{}
@@ -73,6 +76,8 @@ func NewChainDriver(opts ChainDriverOptions) *ChainDriver {
 	}
 	return &ChainDriver{
 		store:          opts.Store,
+		config:         opts.Config,
+		github:         newGitHubPublishClient(opts.Config),
 		adm:            opts.Admission,
 		notifier:       opts.Notifier,
 		launcherNotify: opts.LauncherNotify,
@@ -88,6 +93,11 @@ func (d *ChainDriver) Interval() time.Duration { return d.interval }
 
 // Run sweeps once immediately, then every Interval until ctx is cancelled.
 func (d *ChainDriver) Run(ctx context.Context) error {
+	done := make(chan struct{})
+	workerCtx, cancel := context.WithCancel(ctx)
+	go func() { defer close(done); d.runPublish(workerCtx) }()
+	defer func() { cancel(); <-done }()
+
 	if err := d.SweepOnce(ctx); err != nil && ctx.Err() == nil {
 		d.logger.Printf("chain driver sweep error: %v", err)
 	}
@@ -203,6 +213,13 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 			params.StopOverride = &stop
 			break
 		}
+		if def.Version == 2 && planned.NextStep == store.ChainStepPublish {
+			params.Next = &store.ChainStepWrite{Publish: &store.ChainPublish{
+				Repo: def.PublishRepo, RepoID: snap.Run.PublishRepoID, PR: snap.Target.PR,
+				VerdictHash: snap.Artifact.RawSHA256, ExpectedSHA: snap.Artifact.ReviewedCommit,
+			}}
+			break
+		}
 		in := chain.StepInput{
 			Run:       snap.Run,
 			Step:      planned.NextStep,
@@ -212,6 +229,9 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		}
 		if planned.NextStep == store.ChainStepReview {
 			in.ReviewOf = snap.Job
+			if snap.Target != nil {
+				in.PublishPR = snap.Target.PR
+			}
 		}
 		if snap.Artifact != nil && (planned.NextStep == store.ChainStepFix || planned.NextStep == store.ChainStepPublish) {
 			in.ReviewedCommit = snap.Artifact.ReviewedCommit
@@ -319,7 +339,12 @@ func chainNotificationMessage(n *store.ChainNotification) string {
 		return fmt.Sprintf("chain run %s (%q) stopped at seq %d (%s): %s — %s", n.RunID, p.Title, p.Seq, p.Step, p.StopReason, p.StopDetail)
 	case store.ChainNotifyStalled:
 		return fmt.Sprintf("chain run %s (%q) is stalled at seq %d (%s): %s", n.RunID, p.Title, p.Seq, p.Step, p.StopDetail)
+	case store.ChainNotifyPublishCancelOutcome:
+		return fmt.Sprintf("chain run %s was cancelled during publish: %s — %s", n.RunID, p.StopReason, p.StopDetail)
 	case store.ChainNotifyCompleted:
+		if p.StopDetail != "" {
+			return fmt.Sprintf("chain run %s (%q) completed: %s", n.RunID, p.Title, p.StopDetail)
+		}
 		return fmt.Sprintf("chain run %s (%q) completed", n.RunID, p.Title)
 	}
 	return fmt.Sprintf("chain run %s: %s", n.RunID, n.Kind)

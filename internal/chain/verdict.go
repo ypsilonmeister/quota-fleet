@@ -26,6 +26,14 @@ var verdictKeys = []string{"schema", "run_id", "seq", "nonce", "verdict", "revie
 // ParseVerdict validates a verdict file against the step it must belong to and returns
 // the artifact row (status captured or invalid). raw_sha256 is always the hash of raw.
 func ParseVerdict(raw []byte, runID string, seq int, nonce string) store.ChainArtifact {
+	return parseArtifact(raw, runID, seq, nonce, "", 0, false)
+}
+
+func ParsePublishArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int, target bool) store.ChainArtifact {
+	return parseArtifact(raw, runID, seq, nonce, repo, pr, target)
+}
+
+func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int, target bool) store.ChainArtifact {
 	sum := sha256.Sum256(raw)
 	a := store.ChainArtifact{RunID: runID, Seq: seq, RawSHA256: hex.EncodeToString(sum[:])}
 	invalid := func(format string, args ...any) store.ChainArtifact {
@@ -36,11 +44,19 @@ func ParseVerdict(raw []byte, runID string, seq int, nonce string) store.ChainAr
 	if len(raw) > MaxVerdictBytes {
 		return invalid("verdict file is %d bytes (max %d)", len(raw), MaxVerdictBytes)
 	}
-	fields, err := decodeStrictObject(raw)
+	keys, expectedSchema := verdictKeys, VerdictSchema
+	if target {
+		keys = []string{"schema", "run_id", "seq", "nonce", "pr"}
+		expectedSchema = "qf.publish-target/1"
+	} else if repo != "" {
+		keys = append(append([]string(nil), verdictKeys...), "repo", "pr")
+		expectedSchema = "qf.review-verdict/2"
+	}
+	fields, err := decodeStrictObject(raw, keys)
 	if err != nil {
 		return invalid("%v", err)
 	}
-	for _, k := range verdictKeys {
+	for _, k := range keys {
 		if _, ok := fields[k]; !ok {
 			return invalid("missing key %q", k)
 		}
@@ -52,7 +68,7 @@ func ParseVerdict(raw []byte, runID string, seq int, nonce string) store.ChainAr
 	for _, f := range []struct {
 		key string
 		dst *string
-	}{{"schema", &schema}, {"run_id", &gotRun}, {"nonce", &gotNonce}, {"verdict", &verdict}, {"reviewed_commit", &commit}} {
+	}{{"schema", &schema}, {"run_id", &gotRun}, {"nonce", &gotNonce}} {
 		if err := json.Unmarshal(fields[f.key], f.dst); err != nil {
 			return invalid("key %q must be a string", f.key)
 		}
@@ -67,14 +83,36 @@ func ParseVerdict(raw []byte, runID string, seq int, nonce string) store.ChainAr
 		return invalid("key \"seq\" must be an integer")
 	}
 	switch {
-	case schema != VerdictSchema:
-		return invalid("schema %q is not %q", schema, VerdictSchema)
+	case schema != expectedSchema:
+		return invalid("schema %q is not %q", schema, expectedSchema)
 	case gotRun != runID:
 		return invalid("run_id does not match this run")
 	case seqVal != int64(seq):
 		return invalid("seq %d does not match this step (%d)", seqVal, seq)
 	case nonce == "" || gotNonce != nonce:
 		return invalid("nonce does not match this review step")
+	}
+	if target || repo != "" {
+		var exactSeq int
+		if json.Unmarshal(fields["seq"], &exactSeq) != nil || exactSeq != seq {
+			return invalid("invalid sequence")
+		}
+		if err := json.Unmarshal(fields["pr"], &a.PR); err != nil || a.PR < 1 || a.PR > 2147483647 {
+			return invalid("invalid PR number")
+		}
+		if !target && (json.Unmarshal(fields["repo"], &a.Repo) != nil || a.Repo != repo || a.PR != pr) {
+			return invalid("verdict publish target mismatch")
+		}
+	}
+	if target {
+		a.Status = store.ChainArtifactCaptured
+		a.PublishTarget = true
+		return a
+	}
+	if json.Unmarshal(fields["verdict"], &verdict) != nil || json.Unmarshal(fields["reviewed_commit"], &commit) != nil {
+		return invalid("invalid verdict or reviewed_commit")
+	}
+	switch {
 	case verdict != store.ChainBranchOKToMerge && verdict != store.ChainBranchChangesNeeded:
 		return invalid("verdict %q is not ok_to_merge or changes_needed", verdict)
 	case !commitRe.MatchString(commit):
@@ -88,7 +126,7 @@ func ParseVerdict(raw []byte, runID string, seq int, nonce string) store.ChainAr
 
 // decodeStrictObject decodes exactly one JSON object with no duplicate keys, no unknown
 // keys and no trailing data, returning each value raw.
-func decodeStrictObject(raw []byte) (map[string]json.RawMessage, error) {
+func decodeStrictObject(raw []byte, keys []string) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil {
@@ -98,7 +136,7 @@ func decodeStrictObject(raw []byte) (map[string]json.RawMessage, error) {
 		return nil, errors.New("verdict must be a JSON object")
 	}
 	allowed := map[string]bool{}
-	for _, k := range verdictKeys {
+	for _, k := range keys {
 		allowed[k] = true
 	}
 	out := map[string]json.RawMessage{}

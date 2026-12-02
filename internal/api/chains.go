@@ -64,19 +64,21 @@ type ChainVerdictDTO struct {
 
 // ChainStepDTO is one step of a run with the state of its job or hold.
 type ChainStepDTO struct {
-	HostGate       *store.HostGateJob `json:"host_gate,omitempty"`
-	Seq            int                `json:"seq"`
-	Step           string             `json:"step"`
-	Round          int                `json:"round"`
-	RequestID      string             `json:"request_id"`
-	JobID          *int64             `json:"job_id,omitempty"`
-	JobStatus      string             `json:"job_status,omitempty"`
-	HeldID         string             `json:"held_id,omitempty"`
-	HeldStatus     string             `json:"held_status,omitempty"`
-	DecidedFromSeq *int               `json:"decided_from_seq,omitempty"`
-	DecidedBranch  string             `json:"decided_branch,omitempty"`
-	Verdict        *ChainVerdictDTO   `json:"verdict,omitempty"`
-	CreatedAt      time.Time          `json:"created_at"`
+	Kind           string              `json:"kind"`
+	Publish        *store.ChainPublish `json:"publish,omitempty"`
+	HostGate       *store.HostGateJob  `json:"host_gate,omitempty"`
+	Seq            int                 `json:"seq"`
+	Step           string              `json:"step"`
+	Round          int                 `json:"round"`
+	RequestID      string              `json:"request_id"`
+	JobID          *int64              `json:"job_id,omitempty"`
+	JobStatus      string              `json:"job_status,omitempty"`
+	HeldID         string              `json:"held_id,omitempty"`
+	HeldStatus     string              `json:"held_status,omitempty"`
+	DecidedFromSeq *int                `json:"decided_from_seq,omitempty"`
+	DecidedBranch  string              `json:"decided_branch,omitempty"`
+	Verdict        *ChainVerdictDTO    `json:"verdict,omitempty"`
+	CreatedAt      time.Time           `json:"created_at"`
 }
 
 // ChainNotificationDTO is the delivery state of one chain notification.
@@ -180,8 +182,21 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		owner = p.name
 	}
 
+	repoID := ""
+	if def.Version == 2 {
+		p, _ := authPrincipalFromContext(ctx)
+		if p.tokenID == "" {
+			writeError(w, http.StatusUnauthorized, "publish requires a named bearer token")
+			return
+		}
+		repoID = s.cfg.PublishRepoID(p.name, def.PublishRepo)
+		if !p.hasScope(config.ScopePublish) || !p.hasScope(config.ScopeRegister) || repoID == "" {
+			writeError(w, http.StatusForbidden, "publish is not authorized for this repository")
+			return
+		}
+	}
 	if existing, err := s.store.GetChainRunByRequestID(ctx, def.RequestID); err == nil {
-		if existing.DefinitionHash != defHash || existing.Owner != owner {
+		if existing.DefinitionHash != defHash || existing.Owner != owner || existing.DefinitionVersion != def.EffectiveVersion() {
 			writeError(w, http.StatusConflict, fmt.Sprintf("%v: chain request_id %s already registered with a different definition or owner", store.ErrConflict, def.RequestID))
 			return
 		}
@@ -227,7 +242,8 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		Scope:             def.Scope,
 		DefinitionJSON:    defJSON,
 		DefinitionHash:    defHash,
-		DefinitionVersion: chain.DefinitionVersion,
+		DefinitionVersion: def.EffectiveVersion(),
+		PublishRepoID:     repoID,
 		MaxRounds:         def.MaxRounds,
 		MaxSteps:          chain.MaxSteps(def.MaxRounds),
 		RunID:             runID,
@@ -309,8 +325,15 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, run *s
 	jobs := make([]*store.Job, 0, len(steps))
 	for _, st := range steps {
 		dto := ChainStepDTO{
-			Seq: st.Seq, Step: st.Step, Round: st.Round, RequestID: st.RequestID, JobID: st.JobID,
+			Kind: st.Kind, Seq: st.Seq, Step: st.Step, Round: st.Round, RequestID: st.RequestID, JobID: st.JobID,
 			HeldID: st.HeldID, DecidedFromSeq: st.DecidedFromSeq, DecidedBranch: st.DecidedBranch, CreatedAt: st.CreatedAt,
+		}
+		if st.Kind == store.ChainKindPublish {
+			dto.Publish, err = s.store.GetChainPublish(ctx, run.ID, st.Seq)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "could not read publish execution")
+				return
+			}
 		}
 		if st.JobID != nil {
 			if job, err := s.store.GetJob(ctx, *st.JobID); err == nil {
@@ -405,6 +428,9 @@ func (s *Server) handleCancelChain(w http.ResponseWriter, r *http.Request) {
 	}
 	if out.CancelledJobIDs == nil {
 		out.CancelledJobIDs = []int64{}
+	}
+	if res.PublishMayRun {
+		out.Warning = "The pull request may become ready after cancellation. The verification result will be reported."
 	}
 	if res.RunningJobID != nil {
 		out.Warning = fmt.Sprintf("job #%d is already running and was not stopped; its external side effects may remain. The run will not create further steps.", *res.RunningJobID)

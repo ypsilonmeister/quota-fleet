@@ -204,8 +204,9 @@ func TestLegacySingleTokenBackwardCompatibility(t *testing.T) {
 		t.Fatalf("GET /meta status = %d, want 200", resp.StatusCode)
 	}
 	meta := decodeResp[MetaResponse](t, resp)
-	if !reflect.DeepEqual(meta.Scopes, config.AllAPIScopes) {
-		t.Fatalf("GET /meta scopes = %v, want %v", meta.Scopes, config.AllAPIScopes)
+	wantScopes := []string{"read", "register", "operate", "worker", "agents"}
+	if !reflect.DeepEqual(meta.Scopes, wantScopes) {
+		t.Fatalf("GET /meta scopes = %v, want %v", meta.Scopes, wantScopes)
 	}
 
 	// POST /jobs (register) -> 201 and created_by = "legacy"
