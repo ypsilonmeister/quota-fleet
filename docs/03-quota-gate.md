@@ -21,17 +21,16 @@ The gate has three jobs:
   See [docs/23-usage-snapshot.md](23-usage-snapshot.md) for the formal
   Schema v1 JSON contract, strict validation (`quota-fleet usage validate`),
   `quota.usage_format: legacy | v1`, and atomic deployment recipe.
-- A pool is **healthy** when both windows have remaining quota above zero.
-  Which window blocked a pool is recorded (`weekly` / `short`). A window
-  whose reset time has already passed does not block a pool, whatever
-  remainder it still reports
-  ([docs/23](23-usage-snapshot.md#expired-windows-reset_at-in-the-past)).
-- If the snapshot is older than the staleness bound (45 minutes in the
-  reference deployment), the gate trusts nothing and releases nothing that
-  round.
-- Pools the collector cannot measure are **outside the gate**. The
-  coordinator checks them by eye at registration time; pretending to gate
-  an unmeasured pool is worse than not gating it.
+- A measured pool can be **healthy** when its applicable windows have
+  quota available. Which window blocked a pool is recorded (`weekly` /
+  `short`). A reset time earlier than the evaluation time clears exhaustion
+  for an observed `0%`. Negative remaining values accepted by Legacy stay
+  exhausted ([docs/23](23-usage-snapshot.md#expired-windows-reset_at-in-the-past)).
+- A stale measurement makes the affected measured candidate `unknown`.
+  A pool configured with `unmeasured: true` can bypass snapshot checks.
+  Eligibility for an unmeasured alternative and snapshot reads during release
+  depend on the format and candidates
+  ([docs/23](23-usage-snapshot.md#unmeasured-pools-in-registration-and-release)).
 
 ## Hold and release
 
