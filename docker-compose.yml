@@ -1,0 +1,75 @@
+# Single-PC Docker Compose setup for quota-fleet (serve + worker).
+#
+# Quick preparation on the host before `docker compose up -d --build`:
+#   1. Create local directories:
+#        mkdir -p docker/config docker/state docker/usage docker/ssh docker/workspace
+#   2. Generate an SSH keypair for serve -> worker communication:
+#        ssh-keygen -t ed25519 -N "" -f docker/ssh/id_ed25519
+#   3. Create docker/config/fleet.yaml (see docker/fleet.example.yaml).
+#
+# CREDENTIALS POLICY:
+#   Agent login credentials, OAuth tokens, API keys, and SSH private keys are
+#   NEVER baked into the Docker images. They MUST live on host-mounted volumes
+#   below. Log in using each vendor's official CLI under your own account on the
+#   host (or via `docker compose exec -u fleet worker claude` / `codex`) so
+#   credentials are stored in the mounted host volumes.
+
+services:
+  serve:
+    image: ghcr.io/ypsilonmeister/quota-fleet:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      # Bind to loopback only on the host; use Tailscale or a reverse proxy for remote access.
+      - "127.0.0.1:8737:8737"
+    environment:
+      QUOTA_FLEET_CONFIG: /etc/quota-fleet/fleet.yaml
+    volumes:
+      # Config directory containing fleet.yaml (read-only).
+      - ${FLEET_CONFIG_DIR:-./docker/config}:/etc/quota-fleet:ro
+      # Persistent state directory (fleet.db, deliveries/, vapid-keys.json).
+      - ${FLEET_STATE_DIR:-./docker/state}:/var/lib/quota-fleet/state
+      # Usage snapshot directory containing usage.json (mounted as a directory
+      # rather than a single file so external collectors can atomically rename it).
+      - ${FLEET_USAGE_DIR:-./docker/usage}:/var/lib/quota-fleet/usage:ro
+      # SSH private key and known_hosts for connecting to the worker container.
+      # Kept writable so OpenSSH can update known_hosts when strict_host_key_checking=accept-new.
+      - ${FLEET_SSH_DIR:-./docker/ssh}:/home/fleet/.ssh
+    depends_on:
+      worker:
+        condition: service_healthy
+    networks:
+      - fleet
+
+  worker:
+    build:
+      context: ./docker/worker
+      dockerfile: Dockerfile
+      args:
+        # Set to "false" if you only use a single agent CLI.
+        INSTALL_CLAUDE_CODE: ${INSTALL_CLAUDE_CODE:-true}
+        INSTALL_CODEX: ${INSTALL_CODEX:-true}
+    restart: unless-stopped
+    volumes:
+      # Shared working directory where jobs run (host path <-> /workspace in container).
+      - ${FLEET_WORKSPACE_DIR:-./docker/workspace}:/workspace
+      # Public key authorizing SSH connections from the serve container.
+      - ${FLEET_WORKER_AUTHORIZED_KEYS:-./docker/ssh/id_ed25519.pub}:/run/quota-fleet-ssh/authorized_keys:ro
+      # Agent configuration and login credentials mounted from the host.
+      # Login credentials are NOT included in the worker image; they reside on
+      # these host volumes so they stay outside image layers and persist across rebuilds.
+      - ${FLEET_CLAUDE_DIR:-${HOME}/.claude}:/home/fleet/.claude
+      - ${FLEET_CODEX_DIR:-${HOME}/.codex}:/home/fleet/.codex
+      - ${FLEET_GH_CONFIG_DIR:-${HOME}/.config/gh}:/home/fleet/.config/gh
+      # Uncomment optional single-file mounts below only if those files already exist on the host
+      # (Docker creates an empty directory if a bind-mounted host file does not exist):
+      # - ${HOME}/.claude.json:/home/fleet/.claude.json
+      # - ${HOME}/.gitconfig:/home/fleet/.gitconfig:ro
+    networks:
+      - fleet
+
+networks:
+  fleet:
+    driver: bridge

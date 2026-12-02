@@ -1,0 +1,60 @@
+# Example fleet.yaml for single-PC Docker Compose deployment (see docker-compose.yml).
+# Copy to ./docker/config/fleet.yaml and replace instance_id and API tokens
+# (or generate a base config with: docker compose run --rm serve init --config /etc/quota-fleet/fleet.yaml).
+
+instance_id: "fleet-docker-example"
+state_dir: "/var/lib/quota-fleet/state"
+
+api:
+  listen: "0.0.0.0:8737"
+  tokens:
+    - name: coordinator
+      token: "REPLACE_WITH_64_HEX_COORDINATOR_TOKEN"
+      scopes: [read, register, operate, worker, agents]
+    - name: watch
+      token: "REPLACE_WITH_64_HEX_WATCH_TOKEN"
+      scopes: [read]
+  require_auth: true
+
+runtime:
+  adapter: "ssh"
+
+limits:
+  max_claimed: 3
+  attempts_cap: 3
+
+host_gate:
+  mode: report-only
+  prepare_retry: false
+
+hosts:
+  worker:
+    transport: ssh
+    ssh: "fleet@worker"
+    os: linux
+    key_file: "/home/fleet/.ssh/id_ed25519"
+    known_hosts_file: "/home/fleet/.ssh/known_hosts"
+    strict_host_key_checking: "accept-new"
+    workdir_root: "/workspace"
+
+# Keep only the agent CLI(s) installed and logged in on your worker container.
+agents:
+  claude:
+    preflight: "claude --version"
+    launch: "claude -p --model {model}"
+    resume: "claude -p --resume {session_id}"
+    session_log_glob: "~/.claude/projects/*/*.jsonl"
+  codex:
+    preflight: "codex --version"
+    launch: "codex exec --skip-git-repo-check --model {model}"
+    session_log_glob: "~/.codex/sessions/*/*.jsonl"
+
+# Optional: Quota Gate (see docs/23-usage-snapshot.md).
+# Write usage.json atomically into ./docker/usage/usage.json on the host.
+# pools:
+#   claude:
+#     agent: claude
+# quota:
+#   usage_file: "/var/lib/quota-fleet/usage/usage.json"
+#   usage_format: "v1"
+#   gate_mode: "dry-run"

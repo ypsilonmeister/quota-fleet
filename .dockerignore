@@ -1,0 +1,16 @@
+.git
+.github
+.fleet
+.quota-fleet
+*.db
+*.db-shm
+*.db-wal
+fleet.yaml
+usage.json
+docs/
+examples/
+docker/config/
+docker/state/
+docker/usage/
+docker/ssh/
+docker/workspace/
