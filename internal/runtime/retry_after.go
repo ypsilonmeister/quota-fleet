@@ -105,7 +105,7 @@ type parsedRetryAfter struct {
 // matched rate-limit line (and up to two immediately following lines for multi-line
 // messages). Only recognized provider phrasings are parsed; past, out-of-range, or
 // unparseable values return parsedRetryAfter{} so the caller falls back to cooldown backoff.
-func parseProviderRetryAfter(provider string, lines []string, matchIdx int, now time.Time) parsedRetryAfter {
+func parseProviderRetryAfter(provider string, lines []string, matchIdx int, now time.Time, measuredReset *time.Time) parsedRetryAfter {
 	cues, ok := providerRetryCues[provider]
 	if !ok || matchIdx < 0 || matchIdx >= len(lines) {
 		return parsedRetryAfter{}
@@ -121,17 +121,17 @@ func parseProviderRetryAfter(provider string, lines []string, matchIdx int, now 
 				break
 			}
 		}
-		if t := parseLineRetryAfter(cues, line, now); t.RetryAfter != nil {
+		if t := parseLineRetryAfter(cues, line, now, measuredReset); t.RetryAfter != nil {
 			return t
 		}
 	}
 	return parsedRetryAfter{}
 }
 
-func parseLineRetryAfter(cues providerCueSet, line string, now time.Time) parsedRetryAfter {
+func parseLineRetryAfter(cues providerCueSet, line string, now time.Time, measuredReset *time.Time) parsedRetryAfter {
 	if cues.abs != nil {
 		for _, loc := range cues.abs.FindAllStringIndex(line, -1) {
-			if t := parseAbsoluteRetryTime(line[loc[1]:], now); t.RetryAfter != nil {
+			if t := parseAbsoluteRetryTime(line[loc[1]:], now, measuredReset); t.RetryAfter != nil {
 				return t
 			}
 		}
@@ -260,7 +260,7 @@ func parseMonthName(s string) (time.Month, bool) {
 	}
 }
 
-func parseAbsoluteRetryTime(rest string, now time.Time) parsedRetryAfter {
+func parseAbsoluteRetryTime(rest string, now time.Time, measuredReset *time.Time) parsedRetryAfter {
 	// 1. RFC3339 / ISO-8601 timestamp (explicit date -> up to 7d).
 	if loc := rfc3339PrefixRe.FindStringSubmatchIndex(rest); loc != nil {
 		if !hasTokenBoundary(rest[loc[1]:]) {
@@ -312,13 +312,13 @@ func parseAbsoluteRetryTime(rest string, now time.Time) parsedRetryAfter {
 			if t.Year() != year || t.Month() != month || t.Day() != day {
 				return parsedRetryAfter{}
 			}
-			return acceptClockRetryTime(t, now, precision, maxExtendedParsedRetryAfter)
+			return acceptClockRetryTime(t, now, precision, maxExtendedParsedRetryAfter, measuredReset)
 		}
 		nowInLoc := now.In(tzLoc)
 		year := nowInLoc.Year()
 		t := time.Date(year, month, day, hour, min, sec, 0, tzLoc)
 		if t.Year() == year && t.Month() == month && t.Day() == day {
-			if accepted := acceptClockRetryTime(t, now, precision, maxExtendedParsedRetryAfter); accepted.RetryAfter != nil {
+			if accepted := acceptClockRetryTime(t, now, precision, maxExtendedParsedRetryAfter, measuredReset); accepted.RetryAfter != nil {
 				return accepted
 			}
 		}
@@ -326,7 +326,7 @@ func parseAbsoluteRetryTime(rest string, now time.Time) parsedRetryAfter {
 		nextYear := year + 1
 		tNext := time.Date(nextYear, month, day, hour, min, sec, 0, tzLoc)
 		if tNext.Year() == nextYear && tNext.Month() == month && tNext.Day() == day {
-			return acceptClockRetryTime(tNext, now, precision, maxExtendedParsedRetryAfter)
+			return acceptClockRetryTime(tNext, now, precision, maxExtendedParsedRetryAfter, measuredReset)
 		}
 		return parsedRetryAfter{}
 	}
@@ -354,12 +354,13 @@ func parseAbsoluteRetryTime(rest string, now time.Time) parsedRetryAfter {
 		}
 		nowInLoc := now.In(tzLoc)
 		candidate := time.Date(nowInLoc.Year(), nowInLoc.Month(), nowInLoc.Day(), hour, min, sec, 0, tzLoc)
-		if candidate.After(now) {
-			return acceptClockRetryTime(candidate, now, precision, maxParsedRetryAfter)
+		accepted := acceptClockRetryTime(candidate, now, precision, maxParsedRetryAfter, measuredReset)
+		if accepted.RetryAfter != nil || candidate.After(now) {
+			return accepted
 		}
 		tomorrow := candidate.AddDate(0, 0, 1)
 		if tomorrow.After(now) && tomorrow.Sub(now) <= maxClockRolloverWindow {
-			return acceptClockRetryTime(tomorrow, now, precision, maxParsedRetryAfter)
+			return acceptClockRetryTime(tomorrow, now, precision, maxParsedRetryAfter, measuredReset)
 		}
 		return parsedRetryAfter{}
 	}
@@ -446,13 +447,19 @@ func normalizeDurationUnit(raw string) (string, float64) {
 	}
 }
 
-func acceptClockRetryTime(t, now time.Time, precision, maxHorizon time.Duration) parsedRetryAfter {
+func acceptClockRetryTime(t, now time.Time, precision, maxHorizon time.Duration, measuredReset *time.Time) parsedRetryAfter {
 	margin := time.Duration(0)
 	if precision == time.Minute {
 		margin = clockMinuteMargin
 	}
+	deadline := acceptFutureTimeWithMargin(t, now, margin, maxHorizon)
+	// A future measured reset can confirm a displayed minute that has already started.
+	if !t.After(now) && precision == time.Minute && measuredReset != nil &&
+		measuredReset.After(now) && t.Equal(measuredReset.Truncate(precision)) {
+		deadline = acceptFutureTimeWithMargin(t.Add(margin), now, 0, maxHorizon)
+	}
 	return parsedRetryAfter{
-		RetryAfter:     acceptFutureTimeWithMargin(t, now, margin, maxHorizon),
+		RetryAfter:     deadline,
 		clockTime:      t,
 		clockPrecision: precision,
 	}

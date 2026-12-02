@@ -368,19 +368,20 @@ func TestShepherdCodexCooldownUsesShortResetOffset(t *testing.T) {
 		name   string
 		layout string
 		delay  time.Duration
+		lead   time.Duration
 	}{
-		{name: "minute precision", layout: "3:04 PM", delay: 30 * time.Second},
-		{name: "second precision", layout: "3:04:05 PM"},
+		{name: "minute precision", layout: "3:04 PM", delay: 30 * time.Second, lead: 4*time.Hour + 30*time.Second},
+		{name: "minute precision during reset minute", layout: "3:04 PM", delay: 30 * time.Second, lead: 20 * time.Second},
+		{name: "second precision", layout: "3:04:05 PM", lead: 4*time.Hour + 30*time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
 			// Put the reset in the future for the store and on the same
 			// calendar day in both zones for the shepherd's parser.
 			tomorrow := time.Now().UTC().AddDate(0, 0, 1)
-			now := time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 5, 20, 0, 0, time.UTC)
+			reset := time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 18, 20, 30, 0, time.FixedZone("JST", 9*60*60))
+			now := reset.UTC().Add(-tc.lead)
 			e.shepherd.now = func() time.Time { return now }
-			reset := now.In(time.FixedZone("JST", 9*60*60)).Add(4 * time.Hour).Truncate(time.Minute)
-			reset = reset.Add(30 * time.Second)
 			want := reset.Add(tc.delay).UTC()
 			e.cfg.Quota.UsageFile = filepath.Join(t.TempDir(), "usage.json")
 			raw := fmt.Sprintf(`{"updatedAt":%q,"services":{"codex":{"remainingPercent":80,"subText":"5h 0%%","subResetAt":%q}}}`,

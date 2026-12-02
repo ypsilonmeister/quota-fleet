@@ -57,7 +57,7 @@ func stripANSI(s string) string {
 
 // Detect only in the final CLI output (falling back to lastError when evidence logs
 // are empty). Custom patterns replace the built-in set.
-func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunState, ev adapter.Evidence, evaluatorFailed bool, lastError string, now time.Time) rateLimitMatch {
+func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunState, ev adapter.Evidence, evaluatorFailed bool, lastError string, now time.Time, measuredReset *time.Time) rateLimitMatch {
 	if state.ExitCodeUnknown {
 		if !evaluatorFailed {
 			return rateLimitMatch{}
@@ -141,7 +141,7 @@ func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunSt
 					}
 					var retryAfter parsedRetryAfter
 					if isTrustedRetryAfterLine(line, matchLoc[0]) {
-						retryAfter = parseProviderRetryAfter(provider, lines, i, now)
+						retryAfter = parseProviderRetryAfter(provider, lines, i, now, measuredReset)
 					}
 					switch {
 					case strings.Contains(normalized, "429"):
@@ -155,7 +155,7 @@ func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunSt
 					if re != nil && re.MatchString(line) {
 						return rateLimitMatch{
 							Pattern:          fmt.Sprintf("custom:%d", j+1),
-							parsedRetryAfter: parseProviderRetryAfter(provider, lines, i, now),
+							parsedRetryAfter: parseProviderRetryAfter(provider, lines, i, now, measuredReset),
 						}
 					}
 				}
@@ -201,12 +201,12 @@ func (s *Shepherd) failExited(ctx context.Context, job *store.Job, state adapter
 			}
 			now := nowFn()
 			agentCfg := cfg.Agents[job.Agent]
-			match = classifyRateLimit(job.Agent, agentCfg, state, ev, evaluatorFailed, reason, now)
+			match = classifyRateLimit(job.Agent, agentCfg, state, ev, evaluatorFailed, reason, now, nil)
 			if match.Pattern != "" && canonicalRateLimitProvider(job.Agent) == "codex" {
 				if reset := codexShortReset(cfg.Quota, pool, now); reset != nil {
 					// Codex can omit the zone in "try again at". Use the measured
 					// reset's zone only when the clock matches at its reported precision.
-					local := classifyRateLimit(job.Agent, agentCfg, state, ev, evaluatorFailed, reason, now.In(reset.Location()))
+					local := classifyRateLimit(job.Agent, agentCfg, state, ev, evaluatorFailed, reason, now.In(reset.Location()), reset)
 					if local.RetryAfter != nil && local.clockPrecision != 0 &&
 						local.clockTime.Equal(reset.Truncate(local.clockPrecision)) {
 						match.RetryAfter = local.RetryAfter
