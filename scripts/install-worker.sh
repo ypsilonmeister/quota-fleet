@@ -7,7 +7,7 @@
 #
 # Logins are NEVER automated. No secret values are printed.
 #
-# Usage: scripts/install-worker.sh [--dry-run] [--agents agy,codex,claude]
+# Usage: scripts/install-worker.sh [--dry-run] [--agents codex,claude[,agy]]
 #                                  [--workdir DIR] [--skip-auth-check] [--help]
 #
 # Exit codes: 0 all verified / 1 verification or install failure / 2 prerequisites not met
@@ -29,7 +29,7 @@ AGY_SHA256_ARM64=""
 
 PREFIX="${QF_PREFIX:-$HOME/.local}"     # binaries land in $PREFIX/bin
 WORKDIR="${QF_WORKDIR:-$HOME/agent-work}"
-AGENTS="agy,codex,claude"
+AGENTS=""   # default decided after option parsing (agy only if AGY_URL_TEMPLATE is set)
 DRY_RUN=0
 SKIP_AUTH_CHECK=0
 NET_PROBES=("https://registry.npmjs.org/" "https://github.com/")
@@ -52,14 +52,18 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
     --skip-auth-check) SKIP_AUTH_CHECK=1 ;;
-    --agents) AGENTS="${2:?--agents needs a value}"; shift ;;
-    --workdir) WORKDIR="${2:?--workdir needs a value}"; shift ;;
+    --agents) [ -n "${2:-}" ] || die "--agents needs a value" 2; AGENTS="$2"; shift ;;
+    --workdir) [ -n "${2:-}" ] || die "--workdir needs a value" 2; WORKDIR="$2"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1 (see --help)" 2 ;;
   esac
   shift
 done
 
+if [ -z "$AGENTS" ]; then
+  AGENTS="codex,claude"
+  [ -z "$AGY_URL_TEMPLATE" ] || AGENTS="agy,$AGENTS"
+fi
 want_agent() { case ",$AGENTS," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 for a in ${AGENTS//,/ }; do
   case "$a" in agy|codex|claude) ;; *) die "unknown agent: $a" 2 ;; esac
@@ -89,7 +93,7 @@ check_prereqs() {
   [ "$(id -u)" -ne 0 ] || problems+=("do not run as root (installs into \$HOME)")
 
   local t
-  for t in git curl tar sha256sum uname; do
+  for t in git curl tar sha256sum uname diff; do
     command -v "$t" >/dev/null 2>&1 || problems+=("required tool missing: $t (install with your package manager, e.g. apt-get install $t)")
   done
   if want_agent codex || want_agent claude; then
@@ -123,9 +127,16 @@ TMPD=""
 cleanup() { [ -n "$TMPD" ] && rm -rf "$TMPD"; return 0; }
 trap cleanup EXIT
 
-install_tarball() { # name url sha256-or-"" strip-binary-path-in-tar
-  local name="$1" url="$2" sum="$3" binpath="$4" arch
+install_tarball() { # name url sha256-or-"" binary-path-in-tar ; returns 1 on failure (already recorded)
+  local name="$1" url="$2" sum="$3" binpath="$4" rc=0
   TMPD="$(mktemp -d)"
+  _install_tarball_in "$name" "$url" "$sum" "$binpath" || rc=1
+  rm -rf "$TMPD"; TMPD=""
+  return "$rc"
+}
+
+_install_tarball_in() {
+  local name="$1" url="$2" sum="$3" binpath="$4"
   curl -fsSL --max-time 300 -o "$TMPD/pkg.tgz" "$url" || { fail_item "$name: download failed ($url)"; return 1; }
   if [ -n "$sum" ]; then
     printf '%s  %s\n' "$sum" "$TMPD/pkg.tgz" | sha256sum -c --quiet - \
@@ -133,7 +144,7 @@ install_tarball() { # name url sha256-or-"" strip-binary-path-in-tar
   fi
   tar -xzf "$TMPD/pkg.tgz" -C "$TMPD" || { fail_item "$name: extract failed"; return 1; }
   mkdir -p "$PREFIX/bin"
-  install -m 0755 "$TMPD/$binpath" "$PREFIX/bin/$name"
+  install -m 0755 "$TMPD/$binpath" "$PREFIX/bin/$name" || { fail_item "$name: install into $PREFIX/bin failed"; return 1; }
 }
 
 install_gh() {
@@ -153,8 +164,8 @@ install_gh() {
   sum="$(curl -fsSL --max-time 60 "${base}/gh_${GH_VERSION}_checksums.txt" \
         | awk -v f="gh_${GH_VERSION}_linux_${arch}.tar.gz" '$2==f{print $1}')"
   [ -n "$sum" ] || { fail_item "gh: checksum not found for linux_${arch}"; return; }
-  install_tarball gh "${base}/gh_${GH_VERSION}_linux_${arch}.tar.gz" "$sum" \
-    "gh_${GH_VERSION}_linux_${arch}/bin/gh" && ok "gh ${GH_VERSION} installed"
+  if install_tarball gh "${base}/gh_${GH_VERSION}_linux_${arch}.tar.gz" "$sum" \
+    "gh_${GH_VERSION}_linux_${arch}/bin/gh"; then ok "gh ${GH_VERSION} installed"; fi
 }
 
 install_npm() { # agent-name bin pkg version
@@ -188,7 +199,7 @@ install_agy() {
   if [ "$arch" = amd64 ]; then sum="$AGY_SHA256_AMD64"; else sum="$AGY_SHA256_ARM64"; fi
   [ -n "$sum" ] || { fail_item "agy: AGY_SHA256_* not set for $arch"; return; }
   if [ "$DRY_RUN" = 1 ]; then plan "download $url, verify sha256, install to $PREFIX/bin/agy"; return; fi
-  install_tarball agy "$url" "$sum" agy && ok "agy ${AGY_VERSION} installed"
+  if install_tarball agy "$url" "$sum" agy; then ok "agy ${AGY_VERSION} installed"; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -210,39 +221,44 @@ place_file() { # path content
     return
   fi
   if [ "$(cat "$path")" = "$(printf '%s' "$content")" ]; then ok "$path already up to date"; return; fi
-  # Differs: keep the existing file, back it up, report only the size of the diff
-  # (diff text itself is not echoed — an existing file might hold sensitive content).
-  local ts bak diffn
-  ts="$(date +%Y%m%d%H%M%S)"; bak="$path.bak.$ts"
+  # Differs: leave the existing file untouched (no backup: re-runs must have zero
+  # side effects) and report only the size of the diff (the diff text itself is
+  # not echoed — an existing file might hold sensitive content).
+  local diffn
   diffn="$(diff <(printf '%s' "$content") "$path" | grep -c '^[<>]' || true)"
   if [ "$DRY_RUN" = 1 ]; then
-    plan "$path exists and differs ($diffn lines); would back up to $bak and leave it untouched"
+    plan "$path exists and differs ($diffn lines); would leave it untouched"
   else
-    cp -p "$path" "$bak"
-    warn "$path exists and differs from baseline ($diffn differing lines); NOT overwritten. Backup: $bak"
+    warn "$path exists and differs from baseline ($diffn differing lines); NOT overwritten"
   fi
   MANUAL+=("$path が基準設定と異なる。確認: diff <(baseline) $path（上書きはしていない）")
 }
 
 setup_workdir() {
   if [ -d "$WORKDIR" ]; then ok "work dir $WORKDIR exists"; else run mkdir -p "$WORKDIR"; [ "$DRY_RUN" = 1 ] || ok "created $WORKDIR"; fi
+  case ":$PATH_ORIG:" in *":$PREFIX/bin:"*) ;; *)
+    MANUAL+=("PATH に $PREFIX/bin を追加する（例: ~/.profile に export PATH=\"$PREFIX/bin:\$PATH\"）") ;; esac
   if [ "$DRY_RUN" = 1 ] && [ ! -d "$WORKDIR" ]; then
     plan "create $WORKDIR/AGENTS.md and $WORKDIR/CLAUDE.md (baseline)"
     return
   fi
   place_file "$WORKDIR/AGENTS.md" "$BASELINE_FILE_CONTENT"
   place_file "$WORKDIR/CLAUDE.md" "$BASELINE_FILE_CONTENT"
-  case ":$PATH_ORIG:" in *":$PREFIX/bin:"*) ;; *)
-    MANUAL+=("PATH に $PREFIX/bin を追加する（例: ~/.profile に export PATH=\"$PREFIX/bin:\$PATH\"）") ;; esac
 }
 
 # ---------------------------------------------------------------------------
 # 5. Verification
 # ---------------------------------------------------------------------------
 VERIFY_LINES=()
+GH_LOGGED_IN=0
 verify_cli() { # name bin pinned
   local name="$1" bin="$2" pinned="$3" v
   if ! command -v "$bin" >/dev/null 2>&1; then
+    if [ "$bin" = agy ] && [ -z "$AGY_URL_TEMPLATE" ]; then
+      # same text in dry-run and real run: this script cannot install it
+      fail_item "$name: not installed and no install channel configured (manual install required)"
+      VERIFY_LINES+=("$name: MISSING (manual install required; AGY_URL_TEMPLATE empty)"); return
+    fi
     if [ "$DRY_RUN" = 1 ]; then VERIFY_LINES+=("$name: (dry-run) not installed yet"); return; fi
     fail_item "$name: command not found"; VERIFY_LINES+=("$name: MISSING"); return
   fi
@@ -272,6 +288,7 @@ verify_all() {
     if out="$(gh auth status 2>&1)"; then
       acct="$(printf '%s\n' "$out" | grep -Eo 'account [^ ]+' | head -n1 || true)"
       VERIFY_LINES+=("gh auth: logged in ${acct:+($acct)}")
+      GH_LOGGED_IN=1
     else
       fail_item "gh auth status: not logged in (run: gh auth login)"
       VERIFY_LINES+=("gh auth: NOT LOGGED IN")
@@ -295,12 +312,13 @@ main() {
   want_agent claude && MANUAL+=("claude にログイン: claude を起動して認証（または claude auth login）")
   want_agent codex  && MANUAL+=("codex にログイン: codex login")
   want_agent agy    && MANUAL+=("agy にログイン: agy を起動して認証")
-  MANUAL+=("gh にログイン: gh auth login（トークンはこの script では扱わない）")
   MANUAL+=("fleet.yaml にこのホストを登録する（workdir_root: $WORKDIR を絶対パスで）")
 
   log ""; log "== 検証 =="
   verify_all
   printf '  - %s\n' "${VERIFY_LINES[@]}"
+  # gh login is a manual step unless it was verified (not when skipped / not checkable)
+  [ "$GH_LOGGED_IN" = 1 ] || MANUAL+=("gh にログイン: gh auth login（トークンはこの script では扱わない）")
 
   log ""; log "== 残りの手作業 =="
   local i=1 m
