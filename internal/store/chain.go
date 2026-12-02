@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS chain_artifacts (
 CREATE TABLE IF NOT EXISTS chain_notifications (
     run_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ('chain_stopped','chain_stalled','chain_completed')),
+    kind TEXT NOT NULL CHECK(kind IN ('chain_stopped','chain_stalled','chain_completed','chain_publish_cancel_outcome')),
     payload_json TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',
@@ -105,6 +105,9 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if _, err := db.ExecContext(ctx, chainSchemaSQL); err != nil {
+		return err
+	}
+	if err := migrateChainPublish(ctx, db); err != nil {
 		return err
 	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_jobs_chain_run ON jobs(chain_run_id, chain_seq)`); err != nil {
@@ -139,12 +142,12 @@ func ensureHeldChainPrefixFree(ctx context.Context, db *sql.DB) error {
 const chainRunColumns = `
 	id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 	status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
-	next_check_at, check_failures, created_at, updated_at
+	next_check_at, check_failures, created_at, updated_at, publish_repo_id
 `
 
 const chainStepColumns = `
 	run_id, seq, step, round, request_id, job_id, held_id, verdict_nonce,
-	decided_from_seq, decided_branch, created_at
+	decided_from_seq, decided_branch, created_at, kind
 `
 
 func scanChainRun(s rowScanner) (*ChainRun, error) {
@@ -157,7 +160,7 @@ func scanChainRun(s rowScanner) (*ChainRun, error) {
 	)
 	if err := s.Scan(&r.ID, &r.RequestID, &r.Owner, &r.Title, &r.Scope, &r.DefinitionJSON, &r.DefinitionHash,
 		&r.DefinitionVersion, &status, &r.CurrentSeq, &r.Revision, &r.Round, &r.MaxRounds, &r.MaxSteps,
-		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt); err != nil {
+		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt, &r.PublishRepoID); err != nil {
 		return nil, err
 	}
 	r.Status = ChainRunStatus(status)
@@ -187,7 +190,7 @@ func scanChainStep(s rowScanner) (*ChainStep, error) {
 		createdAt string
 	)
 	if err := s.Scan(&st.RunID, &st.Seq, &st.Step, &st.Round, &st.RequestID, &jobID, &heldID,
-		&st.VerdictNonce, &fromSeq, &st.DecidedBranch, &createdAt); err != nil {
+		&st.VerdictNonce, &fromSeq, &st.DecidedBranch, &createdAt, &st.Kind); err != nil {
 		return nil, err
 	}
 	if jobID.Valid {
@@ -237,9 +240,9 @@ func queryChainArtifact(ctx context.Context, q queryRower, jobID int64) (*ChainA
 		capturedAt string
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at
+		SELECT job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr
 		FROM chain_artifacts WHERE job_id = ?
-	`, jobID).Scan(&a.JobID, &a.RunID, &a.Seq, &a.Status, &a.Verdict, &a.ReviewedCommit, &a.RawSHA256, &a.Reason, &capturedAt)
+	`, jobID).Scan(&a.JobID, &a.RunID, &a.Seq, &a.Status, &a.Verdict, &a.ReviewedCommit, &a.RawSHA256, &a.Reason, &capturedAt, &a.Repo, &a.PR)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -268,6 +271,30 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 		return nil, err
 	}
 	snap.Step = step
+	if run.DefinitionVersion == 2 {
+		snap.Target, err = queryChainTarget(ctx, q, run.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if step.Kind == ChainKindPublish {
+		snap.Publish, err = queryChainPublish(ctx, q, run.ID, step.Seq)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+	}
+	if snap.Publish != nil && snap.Publish.ReviewSeq == step.Seq-1 {
+		review, err := queryChainStep(ctx, q, runID, snap.Publish.ReviewSeq)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if review != nil && review.Step == ChainStepReview && review.Round == step.Round && review.JobID != nil {
+			snap.Artifact, err = queryChainArtifact(ctx, q, *review.JobID)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return nil, err
+			}
+		}
+	}
 	if step.JobID != nil {
 		job, err := queryJobByID(ctx, q, *step.JobID)
 		switch {
@@ -513,6 +540,12 @@ func (s *Store) insertChainStepTx(
 		return 0, "", err
 	}
 
+	if w.Publish != nil {
+		if run.DefinitionVersion != 2 || stepName != ChainStepPublish || fromSeq == nil {
+			return 0, "", ErrInvalidInput
+		}
+		return 0, "", insertChainPublishTx(ctx, conn, run, seq, round, *fromSeq, w.Publish, nowStr)
+	}
 	p := w.Params
 	p.RequestID = reqID
 	p.ParentID = parentJobID
@@ -665,7 +698,7 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
 		existing, err := queryChainRunByRequestID(ctx, conn, reqID)
 		if err == nil {
-			if existing.DefinitionHash != p.DefinitionHash || existing.Owner != p.Owner {
+			if existing.DefinitionHash != p.DefinitionHash || existing.Owner != p.Owner || existing.DefinitionVersion != p.DefinitionVersion {
 				out = existing
 				return fmt.Errorf("%w: chain request_id %s already registered with a different definition or owner", ErrConflict, reqID)
 			}
@@ -678,15 +711,15 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 		}
 
 		nowStr := formatTime(time.Now().UTC())
-		run := &ChainRun{ID: runID}
+		run := &ChainRun{ID: runID, DefinitionVersion: p.DefinitionVersion}
 		if _, err := conn.ExecContext(ctx, `
 			INSERT INTO chain_runs (
 				id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 				status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
-				next_check_at, check_failures, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, 0, ?, ?, '', '', NULL, 0, ?, ?)
+				next_check_at, check_failures, created_at, updated_at, publish_repo_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, 0, ?, ?, '', '', NULL, 0, ?, ?, ?)
 		`, runID, reqID, p.Owner, strings.TrimSpace(p.Title), strings.TrimSpace(p.Scope), p.DefinitionJSON,
-			p.DefinitionHash, p.DefinitionVersion, p.MaxRounds, p.MaxSteps, nowStr, nowStr); err != nil {
+			p.DefinitionHash, p.DefinitionVersion, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID); err != nil {
 			return err
 		}
 		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, 0, nil, nil, ChainBranchStart, p.First, nowStr); err != nil {
@@ -755,8 +788,8 @@ func buildChainPayload(snap *ChainSnapshot, status ChainRunStatus, reason, detai
 
 func insertChainNotificationTx(ctx context.Context, conn *sql.Conn, runID string, revision int, kind, payload, nowStr string) error {
 	_, err := conn.ExecContext(ctx, `
-		INSERT OR IGNORE INTO chain_notifications (run_id, revision, kind, payload_json, created_at)
-		VALUES (?, ?, ?, ?, ?)
+		INSERT INTO chain_notifications (run_id, revision, kind, payload_json, created_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(run_id, revision, kind) DO NOTHING
 	`, runID, revision, kind, payload, nowStr)
 	return err
 }
@@ -910,6 +943,14 @@ func (s *Store) AdvanceChain(ctx context.Context, p AdvanceChainParams) (*Advanc
 				out.Run, _ = queryChainRun(ctx, conn, run.ID)
 				return nil
 			}
+			if decision.NextStep == ChainStepPublish && run.DefinitionVersion == 2 {
+				x := p.Next.Publish
+				a := snap.Artifact
+				if x == nil || a == nil || snap.Target == nil || x.RepoID != run.PublishRepoID ||
+					x.Repo != a.Repo || x.PR != snap.Target.PR || x.ExpectedSHA != a.ReviewedCommit || x.VerdictHash != a.RawSHA256 {
+					return fmt.Errorf("%w: publish plan differs from saved review", ErrConflict)
+				}
+			}
 			parent := snap.Job.ID
 			from := snap.Step.Seq
 			jobID, heldID, err := s.insertChainStepTx(ctx, conn, changes, run, nextSeq, decision.NextStep,
@@ -1025,6 +1066,7 @@ func (s *Store) CancelChainRun(ctx context.Context, runID, reason string) (*Canc
 		case ChainRunCancelled:
 			out.Run = run
 			out.AlreadyCancelled = true
+			out.PublishMayRun = snap.Publish != nil && (snap.Publish.State == "mutation_intent" || snap.Publish.State == "reconciling")
 			return nil
 		case ChainRunRunning:
 		default:
@@ -1044,6 +1086,14 @@ func (s *Store) CancelChainRun(ctx context.Context, runID, reason string) (*Canc
 		// run's job, a missing row, a job reached through a foreign hold).
 		problem := snap.OwnershipProblem()
 		out.Inconsistency = problem
+		if snap.Publish != nil && problem == "" {
+			out.PublishMayRun = snap.Publish.State == "mutation_intent" || snap.Publish.State == "reconciling"
+			if !out.PublishMayRun {
+				if _, err := conn.ExecContext(ctx, `UPDATE chain_publish SET state='cancelled', finished_at=? WHERE run_id=? AND seq=?`, nowStr, run.ID, snap.Step.Seq); err != nil {
+					return err
+				}
+			}
+		}
 		if snap.Held != nil && snap.Held.Status == HeldStatusHeld && snap.HeldOwnershipProblem() == "" {
 			if _, err := conn.ExecContext(ctx, `
 				UPDATE held_jobs SET status = 'cancelled', cancel_reason = 'chain cancelled', cancelled_at = ?, updated_at = ?
@@ -1196,11 +1246,16 @@ func (s *Store) CompleteWithArtifact(ctx context.Context, jobID int64, claimToke
 		if capturedAt.IsZero() {
 			capturedAt = time.Now().UTC()
 		}
+		if artifact.PublishTarget {
+			_, err := conn.ExecContext(ctx, `INSERT INTO chain_publish_targets (run_id,seq,job_id,status,pr,raw_sha256) VALUES (?,?,?,?,?,?)`,
+				artifact.RunID, artifact.Seq, jobID, artifact.Status, artifact.PR, artifact.RawSHA256)
+			return err
+		}
 		_, err := conn.ExecContext(ctx, `
-			INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, jobID, artifact.RunID, artifact.Seq, artifact.Status, artifact.Verdict, artifact.ReviewedCommit,
-			artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt))
+			artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR)
 		return err
 	})
 }

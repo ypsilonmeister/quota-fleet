@@ -26,46 +26,83 @@ func (s *Shepherd) captureVerdict(ctx context.Context, job *store.Job) (*store.C
 	if err != nil {
 		return nil, fmt.Errorf("read chain step: %w", err)
 	}
-	if step.Step != store.ChainStepReview {
+	if step.Step != store.ChainStepReview && step.Step != store.ChainStepImplement {
+		return nil, nil
+	}
+	run, err := s.store.GetChainRun(ctx, job.ChainRunID)
+	if err != nil {
+		return nil, err
+	}
+	target := step.Step == store.ChainStepImplement
+	v2 := run.DefinitionVersion == 2
+	if target && !v2 {
 		return nil, nil
 	}
 	path := chain.VerdictPath(job.ChainRunID, job.ChainSeq)
+	if target {
+		path = chain.PublishTargetPath(job.ChainRunID, job.ChainSeq)
+	}
+	artifact := func(status, reason string) *store.ChainArtifact {
+		a := s.verdictArtifact(job, status, reason)
+		a.PublishTarget = target
+		return a
+	}
 
 	provider, ok := s.adapter.(adapter.FileAccessProvider)
 	if !ok {
-		return s.verdictArtifact(job, store.ChainArtifactUnavailable, "the adapter provides no file access to read the verdict"), nil
+		return artifact(store.ChainArtifactUnavailable, "the adapter provides no file access to read the verdict"), nil
 	}
 	fa, err := provider.FileAccessFor(job)
 	if err != nil {
-		return nil, fmt.Errorf("resolve host file access: %w", err)
+		return artifact(store.ChainArtifactUnavailable, "host file access unavailable"), fmt.Errorf("resolve host file access: %w", err)
 	}
 	nf, ok := fa.(adapter.NoFollowReader)
 	if !ok {
-		return s.verdictArtifact(job, store.ChainArtifactUnavailable, "the host file access cannot read without following symbolic links"), nil
+		return artifact(store.ChainArtifactUnavailable, "the host file access cannot read without following symbolic links"), nil
 	}
 	// One operation checks the path for links, opens it, checks again while it is open
 	// and reads at most MaxVerdictBytes+1 bytes from the opened file (docs/22 §7.1).
 	rd, err := nf.ReadFileNoFollow(ctx, path, chain.MaxVerdictBytes)
 	if err != nil {
 		if errors.Is(err, adapter.ErrNotRelative) || errors.Is(err, adapter.ErrDeniedPath) {
-			return s.verdictArtifact(job, store.ChainArtifactInvalid, err.Error()), nil
+			return artifact(store.ChainArtifactInvalid, err.Error()), nil
 		}
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return artifact(store.ChainArtifactUnavailable, "artifact read unavailable"), fmt.Errorf("read %s: %w", path, err)
 	}
 	switch {
 	case rd.Changed:
-		return s.verdictArtifact(job, store.ChainArtifactInvalid, path+" changed while it was being read (link or replacement)"), nil
+		return artifact(store.ChainArtifactInvalid, path+" changed while it was being read (link or replacement)"), nil
 	case !rd.Exists:
-		return s.verdictArtifact(job, store.ChainArtifactMissing, path+" does not exist"), nil
+		return artifact(store.ChainArtifactMissing, path+" does not exist"), nil
 	case rd.Symlink:
-		return s.verdictArtifact(job, store.ChainArtifactInvalid, path+" is or passes through a symbolic link"), nil
+		return artifact(store.ChainArtifactInvalid, path+" is or passes through a symbolic link"), nil
 	case !rd.IsRegular:
-		return s.verdictArtifact(job, store.ChainArtifactInvalid, path+" is not a regular file"), nil
+		return artifact(store.ChainArtifactInvalid, path+" is not a regular file"), nil
 	case rd.TooLarge:
-		return s.verdictArtifact(job, store.ChainArtifactInvalid, fmt.Sprintf("%s is larger than %d bytes", path, chain.MaxVerdictBytes)), nil
+		return artifact(store.ChainArtifactInvalid, fmt.Sprintf("%s is larger than %d bytes", path, chain.MaxVerdictBytes)), nil
 	}
 	data := rd.Data
-	a := chain.ParseVerdict(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce)
+	var a store.ChainArtifact
+	if v2 {
+		d, err := chain.DecodeStored(run.DefinitionJSON)
+		if err != nil {
+			return nil, err
+		}
+		pr := 0
+		if !target {
+			snap, err := s.store.LoadChainSnapshot(ctx, job.ChainRunID)
+			if err != nil {
+				return nil, err
+			}
+			if snap.Target != nil {
+				pr = snap.Target.PR
+			}
+		}
+		a = chain.ParsePublishArtifact(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce, d.PublishRepo, pr, target)
+		a.PublishTarget = target
+	} else {
+		a = chain.ParseVerdict(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce)
+	}
 	a.JobID = job.ID
 	a.CapturedAt = time.Now().UTC()
 	return &a, nil

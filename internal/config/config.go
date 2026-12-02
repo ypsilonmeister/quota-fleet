@@ -80,13 +80,14 @@ const (
 	ScopeOperate  = "operate"
 	ScopeWorker   = "worker"
 	ScopeAgents   = "agents"
+	ScopePublish  = "publish"
 
 	// LegacyTokenName is the audit name assigned to the legacy single api.token.
 	LegacyTokenName = "legacy"
 )
 
-// AllAPIScopes lists all valid API token scopes in canonical order.
-var AllAPIScopes = []string{
+// DefaultAPIScopes are used by legacy authentication and generated coordinator tokens.
+var DefaultAPIScopes = []string{
 	ScopeRead,
 	ScopeRegister,
 	ScopeOperate,
@@ -94,10 +95,13 @@ var AllAPIScopes = []string{
 	ScopeAgents,
 }
 
+// AllAPIScopes lists all valid API token scopes in canonical order.
+var AllAPIScopes = append(append([]string(nil), DefaultAPIScopes...), ScopePublish)
+
 // ValidAPIScope reports whether s is a supported API token scope name.
 func ValidAPIScope(s string) bool {
 	switch s {
-	case ScopeRead, ScopeRegister, ScopeOperate, ScopeWorker, ScopeAgents:
+	case ScopeRead, ScopeRegister, ScopeOperate, ScopeWorker, ScopeAgents, ScopePublish:
 		return true
 	default:
 		return false
@@ -138,6 +142,7 @@ const (
 
 // ChainsConfig configures chain runs and the Chain Driver (docs/22).
 type ChainsConfig struct {
+	Publish ChainPublishConfig `yaml:"publish"`
 	// SweepInterval is the Chain Driver period; empty uses runtime.shepherd_interval.
 	SweepInterval string `yaml:"sweep_interval"`
 	// StallAfter reports a step that has not finished for this long (default 24h).
@@ -836,6 +841,9 @@ func (c *Config) Validate() error {
 	}
 
 	if err := c.validateCooldown(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.validateChainPublish(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := c.validateRequeue(); err != nil {

@@ -303,8 +303,10 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 					if count < s.maxEvalRetries {
 						return nil
 					}
-					artifact = s.verdictArtifact(job, store.ChainArtifactUnavailable,
-						fmt.Sprintf("verdict could not be read after %d attempts: %v", count, capErr))
+					if artifact == nil {
+						artifact = s.verdictArtifact(job, store.ChainArtifactUnavailable, "chain artifact unavailable")
+					}
+					artifact.Reason = fmt.Sprintf("artifact could not be read after %d attempts: %v", count, capErr)
 				}
 				s.clearCaptureFailure(job.ID)
 				res, err := s.store.CompleteWithArtifact(ctx, job.ID, job.ClaimedBy, resultText, artifact)

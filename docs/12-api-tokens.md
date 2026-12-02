@@ -12,7 +12,7 @@
 
 ```yaml
 api:
-  token: "<従来の単一トークン>"   # 後方互換。全スコープを持つ name=legacy として扱う
+  token: "<従来の単一トークン>"   # 後方互換。従来の5スコープを持つ name=legacy として扱う
   tokens:
     - name: coordinator           # 監査用の識別名。ジョブや操作の記録に残る
       token: "<値>"
@@ -25,7 +25,7 @@ api:
       scopes: [read, register]
 ```
 
-新規の `quota-fleet init` は `coordinator`（全スコープ）と `watch`（read のみ）を生成する。トークン値は設定ファイルにのみ書き込む。
+新規の `quota-fleet init` は `coordinator`（従来の5スコープ）と `watch`（read のみ）を生成する。トークン値は設定ファイルにのみ書き込む。
 
 - `api.tokens` が空なら従来どおり `api.token` のみで動く（既存の本番・自動化は無変更で継続）。
 - トークン値の比較は従来どおり constant-time で行う。値そのものはログ・応答に出さない。
@@ -40,6 +40,7 @@ api:
 | operate | POST /jobs/{id}/cancel、/requeue、/reset、/deliver、POST /gate/held/{id}/release、DELETE /gate/held/{id}、DELETE /gate/cooldowns/{pool}、POST /agents/check、POST /decision/review-verdict（[docs/18](18-review-gate.md)） |
 | worker | POST /jobs/{id}/claim、/complete、/fail、/cancel-claimed、/reject-invalid（実行系の内部用。MCP には公開しない） |
 | agents | 将来のエージェント管理用に予約（当面は operate に含まれる /agents/check のみ） |
+| publish | `POST /chains` の v2 登録・再送。専用の名前付きトークンに明示付与し、`register` と対象リポジトリの許可も必要（[docs/22 §13](22-chain-runs.md#13-v2-の-publish)） |
 
 - `POST /decision/review-verdict` は匿名では使えない。トークン未設定の場合は `require_auth: false` でも 401（[docs/18](18-review-gate.md)）。
 - 認証なし（トークン不一致・欠落）は従来どおり 401。認証は通ったがスコープ不足は 403 とし、不足したスコープ名だけを返す（トークンの情報は返さない）。
@@ -53,14 +54,14 @@ api:
 ## 3. 移行手順（本番）
 
 1. 実装とテストをマージし、デプロイする（この時点では `api.tokens` 未設定で従来動作）。
-2. 本番 fleet.yaml に名前付きトークンを追加する: coordinator（全スコープ、コーディネーター用）、watch（read、見守り cron 用）、mcp-register（read＋register、他の AI の MCP 用）。値はサーバー上で生成し、設定ファイル以外に残さない。
+2. 本番 fleet.yaml に名前付きトークンを追加する: coordinator（従来の5スコープ、コーディネーター用）、watch（read、見守り cron 用）、mcp-register（read＋register、他の AI の MCP 用）。値はサーバー上で生成し、設定ファイル以外に残さない。
 3. 見守り cron とコーディネーターの利用を名前付きトークンへ切り替え、動作を確認する。
 4. 従来の単一トークン（legacy）は移行完了まで残し、切り替え確認後にメンテナの判断で廃止する。
 
 ## 4. テスト要件
 
 - スコープ×エンドポイントの表テスト（許可・403 の両方）。
-- `api.tokens` 未設定時に従来の単一トークンで全操作できる後方互換テスト。
+- `api.tokens` 未設定時に従来の単一トークンで従来の操作ができる後方互換テスト。
 - `created_by` がジョブに記録され、GET で返ること。
 - 不正なスコープ名・名前重複で起動時エラーになること。
 - /meta にスコープ一覧が含まれること。
