@@ -165,9 +165,10 @@ func (s *Store) ClaimChainPublish(ctx context.Context, attempt string) (out *Cha
 		now := time.Now()
 		var id string
 		var seq int
+		var deadline int64
 		var previous string
-		err := c.QueryRowContext(ctx, `SELECT run_id,seq,state FROM chain_publish
-   WHERE state IN ('checking','mutation_intent','reconciling')`).Scan(&id, &seq, &previous)
+		err := c.QueryRowContext(ctx, `SELECT run_id,seq,state,deadline FROM chain_publish
+   WHERE state IN ('checking','mutation_intent','reconciling')`).Scan(&id, &seq, &previous, &deadline)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = c.QueryRowContext(ctx, `SELECT p.run_id,p.seq,p.state FROM chain_publish p JOIN chain_runs r ON r.id=p.run_id
     WHERE p.state='pending' AND r.status='running' AND r.current_seq=p.seq ORDER BY r.created_at,r.id LIMIT 1`).Scan(&id, &seq, &previous)
@@ -178,15 +179,26 @@ func (s *Store) ClaimChainPublish(ctx context.Context, attempt string) (out *Cha
 		if err != nil {
 			return err
 		}
+		if previous != "pending" && deadline > now.UnixNano() {
+			return nil
+		}
 		snap, err := loadChainSnapshot(ctx, c, id)
 		if err != nil {
 			return err
 		}
 		if snap.Step == nil || snap.Step.Seq != seq || snap.Publish == nil || snap.OwnershipProblem() != "" {
-			return ErrConflict
-		}
-		if previous != "pending" && snap.Publish.Deadline > now.UnixNano() {
-			return nil
+			if previous == "pending" {
+				return ErrConflict
+			}
+			// The lease has expired. Quarantine only the selected execution row.
+			// Its target cannot be trusted for a GitHub read or mutation.
+			reason := ChainStopInternalInconsistency
+			if previous != "checking" {
+				reason = "publish_outcome_unknown"
+			}
+			_, err := c.ExecContext(ctx, `UPDATE chain_publish SET state='stopped',finished_at=?,reason=?,detail=?
+   WHERE run_id=? AND seq=?`, formatTime(now.UTC()), reason, "invalid_publish_ownership", id, seq)
+			return err
 		}
 		next := "checking"
 		if previous == "mutation_intent" || previous == "reconciling" {
@@ -194,7 +206,7 @@ func (s *Store) ClaimChainPublish(ctx context.Context, attempt string) (out *Cha
 		} else if snap.Run.Status != ChainRunRunning {
 			return ErrConflict
 		}
-		deadline := now.Add(90 * time.Second).UnixNano()
+		deadline = now.Add(90 * time.Second).UnixNano()
 		_, err = c.ExecContext(ctx, `UPDATE chain_publish SET state=?,attempt_id=?,started_at=CASE WHEN started_at='' OR ?='checking' THEN ? ELSE started_at END,deadline=?
    WHERE run_id=? AND seq=?`, next, attempt, next, formatTime(now.UTC()), deadline, id, seq)
 		if err != nil {

@@ -189,7 +189,7 @@ func (c *githubPublishClient) readPR(ctx context.Context, token, repo string, pr
 			if r == nil || r.ID == "" {
 				return nil, false
 			}
-			if p := r.PR; p != nil && (p.ID == "" || p.Number <= 0 || p.State == "" || !githubHeadPattern.MatchString(p.Head) || p.Draft == nil) {
+			if p := r.PR; p == nil || p.ID == "" || p.Number <= 0 || p.State == "" || !githubHeadPattern.MatchString(p.Head) || p.Draft == nil {
 				return nil, false
 			}
 			return r, true

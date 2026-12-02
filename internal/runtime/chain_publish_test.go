@@ -172,6 +172,8 @@ func publishObservation(repoID, head string, draft bool) string {
 	return fmt.Sprintf(`{"data":{"repository":{"id":%q,"pullRequest":{"id":"pr-node","number":17,"state":"OPEN","headRefOid":%q,"isDraft":%t}}}}`, repoID, head, draft)
 }
 
+const missingPullRequest = `{"data":{"repository":{"id":"repo-node"}}}`
+
 func TestPublishOutcomes(t *testing.T) {
 	cfg := publishConfig(t)
 	draft := publishObservation("repo-node", testCommit, true)
@@ -195,6 +197,8 @@ func TestPublishOutcomes(t *testing.T) {
 		{"wrong PR before", wrongPR, "", "", "publish_precondition_failed", "target_mismatch", 0},
 		{"closed before", closed, "", "", "publish_precondition_failed", "target_mismatch", 0},
 		{"PR identity changed after", draft, differentNode, mutationSuccess, "publish_target_changed", "postcheck_target_mismatch", 1},
+		{"missing PR before", missingPullRequest, "", "", "publish_precondition_failed", "target_unavailable", 0},
+		{"missing PR after success", draft, missingPullRequest, mutationSuccess, "publish_outcome_unknown", "postcheck_unavailable", 1},
 		{"missing after", draft, `{"data":{"repository":null}}`, "", "publish_outcome_unknown", "postcheck_unavailable", 1},
 		{"head changed after", draft, wrongHead, mutationSuccess, "publish_target_changed", "postcheck_target_mismatch", 1},
 	} {
@@ -329,6 +333,36 @@ func TestPublishCancelBeforeIntentAndExpiredClaim(t *testing.T) {
 	}
 	if next := claim("other"); next == nil || next.RunID != other.ID {
 		t.Fatalf("slot was not released: %+v", next)
+	}
+}
+
+func TestPublishQuarantinesExpiredOwnershipMismatch(t *testing.T) {
+	e := newChainEnv(t, "off")
+	r := advancePublish(e, "invalid")
+	other := advancePublish(e, "other")
+	first, err := e.st.ClaimChainPublish(e.ctx, "first")
+	if err != nil || first == nil || first.RunID != r.ID {
+		t.Fatalf("first claim: %+v %v", first, err)
+	}
+	e.exec("UPDATE chain_publish SET verdict_hash='invalid' WHERE run_id=?", r.ID)
+	e.sweep()
+	if snap := e.snapshot(r.ID); snap.Run.Status != store.ChainRunStopped {
+		t.Fatalf("invalid run was not stopped: %+v", snap.Run)
+	}
+	if p, err := e.st.ClaimChainPublish(e.ctx, "unexpired"); err != nil || p != nil {
+		t.Fatalf("unexpired lease: %+v %v", p, err)
+	}
+	e.exec("UPDATE chain_publish SET deadline=1 WHERE run_id=?", r.ID)
+	if p, err := e.st.ClaimChainPublish(e.ctx, "recover"); err != nil || p != nil {
+		t.Fatalf("recover invalid claim: %+v %v", p, err)
+	}
+	p, err := e.st.GetChainPublish(e.ctx, r.ID, first.Seq)
+	if err != nil || p.State != "stopped" || p.FinishedAt == "" || p.Reason != store.ChainStopInternalInconsistency {
+		t.Fatalf("invalid claim was not quarantined: %+v %v", p, err)
+	}
+	next, err := e.st.ClaimChainPublish(e.ctx, "next")
+	if err != nil || next == nil || next.RunID != other.ID {
+		t.Fatalf("waiting run could not claim the slot: %+v %v", next, err)
 	}
 }
 
