@@ -31,8 +31,8 @@ var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 var exitCodePrefixRe = regexp.MustCompile(`^agent exited with code \d+:\s*`)
 
 type rateLimitMatch struct {
-	Pattern    string
-	RetryAfter *time.Time
+	Pattern string
+	parsedRetryAfter
 }
 
 func canonicalRateLimitProvider(agent string) string {
@@ -139,23 +139,23 @@ func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunSt
 					if normalized == "quota exceeded" && strings.Contains(lowerLine, "disk quota exceeded") {
 						continue
 					}
-					var retryAfter *time.Time
+					var retryAfter parsedRetryAfter
 					if isTrustedRetryAfterLine(line, matchLoc[0]) {
 						retryAfter = parseProviderRetryAfter(provider, lines, i, now)
 					}
 					switch {
 					case strings.Contains(normalized, "429"):
-						return rateLimitMatch{Pattern: agent + ":http_429", RetryAfter: retryAfter}
+						return rateLimitMatch{Pattern: agent + ":http_429", parsedRetryAfter: retryAfter}
 					default:
-						return rateLimitMatch{Pattern: agent + ":quota_limit", RetryAfter: retryAfter}
+						return rateLimitMatch{Pattern: agent + ":quota_limit", parsedRetryAfter: retryAfter}
 					}
 				}
 			} else {
 				for j, re := range customPatterns {
 					if re != nil && re.MatchString(line) {
 						return rateLimitMatch{
-							Pattern:    fmt.Sprintf("custom:%d", j+1),
-							RetryAfter: parseProviderRetryAfter(provider, lines, i, now),
+							Pattern:          fmt.Sprintf("custom:%d", j+1),
+							parsedRetryAfter: parseProviderRetryAfter(provider, lines, i, now),
 						}
 					}
 				}
@@ -204,12 +204,11 @@ func (s *Shepherd) failExited(ctx context.Context, job *store.Job, state adapter
 			match = classifyRateLimit(job.Agent, agentCfg, state, ev, evaluatorFailed, reason, now)
 			if match.Pattern != "" && canonicalRateLimitProvider(job.Agent) == "codex" {
 				if reset := codexShortReset(cfg.Quota, pool, now); reset != nil {
-					// Codex can omit the zone in "try again at". Use the measured reset's
-					// zone only when the parsed deadline agrees with that reset plus the
-					// existing minute margin. Explicit timestamps and unrelated clocks
-					// keep their original interpretation.
+					// Codex can omit the zone in "try again at". Use the measured
+					// reset's zone only when the clock matches at its reported precision.
 					local := classifyRateLimit(job.Agent, agentCfg, state, ev, evaluatorFailed, reason, now.In(reset.Location()))
-					if local.RetryAfter != nil && local.RetryAfter.Equal(reset.Truncate(time.Minute).Add(clockMinuteMargin)) {
+					if local.RetryAfter != nil && local.clockPrecision != 0 &&
+						local.clockTime.Equal(reset.Truncate(local.clockPrecision)) {
 						match.RetryAfter = local.RetryAfter
 					}
 				}

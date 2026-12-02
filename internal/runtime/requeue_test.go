@@ -364,54 +364,69 @@ func TestRuntimeNewGatesRequeuedJobsAfterRequeueDisabled(t *testing.T) {
 }
 
 func TestShepherdCodexCooldownUsesShortResetOffset(t *testing.T) {
-	e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
-	now := time.Now().UTC()
-	e.shepherd.now = func() time.Time { return now }
-	reset := now.In(time.FixedZone("JST", 9*60*60)).Add(4 * time.Hour).Truncate(time.Minute)
-	want := reset.Add(time.Minute).UTC()
-	e.cfg.Quota.UsageFile = filepath.Join(t.TempDir(), "usage.json")
-	raw := fmt.Sprintf(`{"updatedAt":%q,"services":{"codex":{"remainingPercent":80,"subText":"5h 0%%","subResetAt":%q}}}`,
-		e.measured.Format(time.RFC3339), reset.Format(time.RFC3339))
-	if err := os.WriteFile(e.cfg.Quota.UsageFile, []byte(raw), 0600); err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range []struct {
+		name   string
+		layout string
+		delay  time.Duration
+	}{
+		{name: "minute precision", layout: "3:04 PM", delay: 30 * time.Second},
+		{name: "second precision", layout: "3:04:05 PM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRequeueRuntimeEnv(t, config.UsageFormatLegacy)
+			// Put the reset in the future for the store and on the same
+			// calendar day in both zones for the shepherd's parser.
+			tomorrow := time.Now().UTC().AddDate(0, 0, 1)
+			now := time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 5, 20, 0, 0, time.UTC)
+			e.shepherd.now = func() time.Time { return now }
+			reset := now.In(time.FixedZone("JST", 9*60*60)).Add(4 * time.Hour).Truncate(time.Minute)
+			reset = reset.Add(30 * time.Second)
+			want := reset.Add(tc.delay).UTC()
+			e.cfg.Quota.UsageFile = filepath.Join(t.TempDir(), "usage.json")
+			raw := fmt.Sprintf(`{"updatedAt":%q,"services":{"codex":{"remainingPercent":80,"subText":"5h 0%%","subResetAt":%q}}}`,
+				e.measured.Format(time.RFC3339), reset.Format(time.RFC3339))
+			if err := os.WriteFile(e.cfg.Quota.UsageFile, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
 
-	job, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "offset", Title: "offset", Agent: "codex"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed := e.claim()
-	if claimed == nil || claimed.ID != job.ID {
-		t.Fatalf("claim = %+v", claimed)
-	}
-	msg := "ERROR: You've hit your usage limit. Try again at " + reset.Format("3:04 PM") + "."
-	e.mock.SetJobBehavior(job.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
-	if _, err := e.mock.Launch(e.ctx, claimed); err != nil {
-		t.Fatal(err)
-	}
-	got := e.shepherd.finishExitedJobFrom(e.ctx, claimed, adapter.RunState{ExitCode: 1}, "shepherd")
-	if got == nil || got.Status != store.StatusQueued || got.RetryAfter == nil || !got.RetryAfter.Equal(want) {
-		t.Fatalf("finish = %+v, want requeue until %s", got, want)
-	}
-	cooldowns, err := e.st.ListCooldowns(e.ctx)
-	if err != nil || len(cooldowns) != 1 {
-		t.Fatalf("cooldowns = %+v, err = %v", cooldowns, err)
-	}
-	c := cooldowns[0]
-	if until := c.ActiveUntil.Format(time.RFC3339); until != want.Format(time.RFC3339) {
-		t.Fatalf("active_until = %s, want %s", until, want.Format(time.RFC3339))
-	}
-	if !c.Active(want.Add(-time.Second)) || c.Active(want) {
-		t.Fatalf("cooldown did not expire at %s", want)
-	}
+			job, _, err := e.st.CreateJob(e.ctx, store.CreateJobParams{RequestID: "offset", Title: "offset", Agent: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			claimed := e.claim()
+			if claimed == nil || claimed.ID != job.ID {
+				t.Fatalf("claim = %+v", claimed)
+			}
+			msg := "ERROR: You've hit your usage limit. Try again at " + reset.Format(tc.layout) + "."
+			e.mock.SetJobBehavior(job.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
+			if _, err := e.mock.Launch(e.ctx, claimed); err != nil {
+				t.Fatal(err)
+			}
+			got := e.shepherd.finishExitedJobFrom(e.ctx, claimed, adapter.RunState{ExitCode: 1}, "shepherd")
+			if got == nil || got.Status != store.StatusQueued || got.RetryAfter == nil || !got.RetryAfter.Equal(want) {
+				t.Fatalf("finish = %+v, want requeue until %s", got, want)
+			}
+			cooldowns, err := e.st.ListCooldowns(e.ctx)
+			if err != nil || len(cooldowns) != 1 {
+				t.Fatalf("cooldowns = %+v, err = %v", cooldowns, err)
+			}
+			c := cooldowns[0]
+			if until := c.ActiveUntil.Format(time.RFC3339); until != want.Format(time.RFC3339) {
+				t.Fatalf("active_until = %s, want %s", until, want.Format(time.RFC3339))
+			}
+			if !c.Active(want.Add(-time.Second)) || c.Active(want) {
+				t.Fatalf("cooldown did not expire at %s", want)
+			}
 
-	adm := admission.New(admission.Options{
-		Store: e.st, GateMode: config.GateModeEnforce, Pools: e.cfg.Pools,
-		UsageFormat: config.UsageFormatLegacy, UsageFile: e.cfg.Quota.UsageFile,
-	})
-	decision := adm.Gate(store.CreateJobParams{Pool: "codex"}, nil, adm.NewUsage())
-	if decision.Kind != admission.KindHold || !strings.Contains(decision.HoldSummary, `"cooldown_until":"`+want.Format(time.RFC3339)+`"`) {
-		t.Fatalf("hold summary = %s, want cooldown_until %s", decision.HoldSummary, want.Format(time.RFC3339))
+			adm := admission.New(admission.Options{
+				Store: e.st, GateMode: config.GateModeEnforce, Pools: e.cfg.Pools,
+				UsageFormat: config.UsageFormatLegacy, UsageFile: e.cfg.Quota.UsageFile,
+			})
+			decision := adm.Gate(store.CreateJobParams{Pool: "codex"}, nil, adm.NewUsage())
+			if decision.Kind != admission.KindHold || !strings.Contains(decision.HoldSummary, `"cooldown_until":"`+want.Format(time.RFC3339)+`"`) {
+				t.Fatalf("hold summary = %s, want cooldown_until %s", decision.HoldSummary, want.Format(time.RFC3339))
+			}
+		})
 	}
 }
 
