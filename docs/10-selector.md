@@ -12,7 +12,7 @@
 - usage が未測定のプールは候補に入れない（登録時バイパスの原則と整合）。**全候補が未測定の場合、Selector は自動割り当てをせず（abstain）**、ジョブは既存の既定で登録し、選択記録に「全候補が未測定のため自動選択を見送った」旨と理由を残す（2026-11-25 確定）。
 
 ## 2. 入力
-- **role ヒント**（登録時に任意指定）: implementation / fix / review / research / judge。未指定なら title や指示文からの推定はせず、standard 扱いの既定表を使う。
+- **role ヒント**（登録時に任意指定）: `implement` / `review` / `judge` / `fix` / `publish` / `misc`（[現行の登録 API](19-selector.md#3-登録-api)）。role 未指定時は `implement` を使い、title や指示文からは推定しない。
 - **weight ヒント**（任意）: light / standard / heavy。
 - **チェーン制約**: レビューは実装と**別系統**にする。系統はエージェントではなく**モデル由来**で判定する（系統 = Gemini 系 / Claude 系 / GPT 系）。agy は3系統すべてを内包する（Gemini モデル、3p 経由の Claude、GPT-OSS）ため、エージェント単位の分類では同系統のすり合わせを防げない。親ジョブの model が分かれば自動で適用する（2026-11-24、Claude（かなめ）の指摘を受けて改訂）。
 - **host 制約**: ジョブに host 指定があれば、その host で実行可能な agent／model の中から選ぶ。
@@ -28,10 +28,9 @@
 ## 4. 選択表（役割×重さ → 第一候補。枠の状況で同格候補へ繰り替える）
 | 役割 | light | standard | heavy |
 |---|---|---|---|
-| implementation | agy Neon Medium / Codex sol | Codex sol / agy Neon Medium / Sonnet 5.5 | Opus 5.5（effort high〜xhigh）/ gpt-6.2-astra（同）/ agy Neon xhigh |
+| implement | agy Neon Medium / Codex sol | Codex sol / agy Neon Medium / Sonnet 5.5 | Opus 5.5（effort high〜xhigh）/ gpt-6.2-astra（同）/ agy Neon xhigh |
 | fix | 実装者と同一（セッション継続が既定） | 同左 | 同左 |
 | review | agy Neon Medium（別系統） | Codex sol / Sonnet 5.5（別系統） | 実装の系統と排他に選ぶ（下記） |
-| research | agy Flash / Neon Low | Orchestrator (Neon) / Neon Medium | Orchestrator（司令塔 Neon High＋実行 Hydrogen High） |
 | judge | agy Gemini（Neon）の専用ルーティング（Selector の対象。Decision 評価器の内部処理とは別） | 同左 | 同左 |
 
 補足（2026-11-25 確定）: fix の親プールが枯渇し他プールが健全な場合、選択記録の理由に別系統への切替提案を含める（提案のみで、勝手に系統は変えない）。同じ役割×重さの行に健全な別系統が無ければ、同じ役割の他の重さ、さらに表全体へ探索を広げる。

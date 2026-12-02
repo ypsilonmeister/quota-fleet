@@ -1,8 +1,10 @@
 # 19 Selector（エージェント／モデル自動選択）の実装
 
-docs/10 の設計のうち **S1（記録のみ）** と **S2（未指定時の自動適用）** の実装メモ。S3（チェーン自動編成）は未実装。実装: `internal/selector`、配線: `internal/api` の `POST /jobs`。
+docs/10 の設計のうち **S1（記録のみ）** と **S2（未指定時の自動適用）** の実装メモ。S3（チェーン自動編成）は未実装。Selector の実装は `internal/selector` にある。
 
 ## 1. 位置づけ
+- 単体ジョブの登録（`POST /jobs`）では、`internal/api` の `handleCreateJob` がリクエストから role / weight を含む `admission.Request` を組み立て、admission で検証・選択する。Gate の判定も mode に応じて admission を使う。
+- チェーンのステップ登録では、`internal/chain` の `PlanStep` がステップ名を role として `Admission.Decide` に渡す。`Decide` は Selector を含む前処理の後に Gate を判定する。
 - Selector は Gate の**前段**。ジョブ登録時に agent / model / pool の未指定項目を決め、その結果を Gate が従来どおり判定する。Gate の判定ロジックは変更していない。
 - **明示指定は絶対に上書きしない**。補完されるのは空の項目だけ。
 
