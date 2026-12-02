@@ -31,8 +31,8 @@ var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 var exitCodePrefixRe = regexp.MustCompile(`^agent exited with code \d+:\s*`)
 
 type rateLimitMatch struct {
-	Pattern    string
-	RetryAfter *time.Time
+	Pattern string
+	parsedRetryAfter
 }
 
 func canonicalRateLimitProvider(agent string) string {
@@ -57,7 +57,7 @@ func stripANSI(s string) string {
 
 // Detect only in the final CLI output (falling back to lastError when evidence logs
 // are empty). Custom patterns replace the built-in set.
-func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunState, ev adapter.Evidence, evaluatorFailed bool, lastError string, now time.Time) rateLimitMatch {
+func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunState, ev adapter.Evidence, evaluatorFailed bool, lastError string, now time.Time, measuredReset *time.Time) rateLimitMatch {
 	if state.ExitCodeUnknown {
 		if !evaluatorFailed {
 			return rateLimitMatch{}
@@ -139,23 +139,23 @@ func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunSt
 					if normalized == "quota exceeded" && strings.Contains(lowerLine, "disk quota exceeded") {
 						continue
 					}
-					var retryAfter *time.Time
+					var retryAfter parsedRetryAfter
 					if isTrustedRetryAfterLine(line, matchLoc[0]) {
-						retryAfter = parseProviderRetryAfter(provider, lines, i, now)
+						retryAfter = parseProviderRetryAfter(provider, lines, i, now, measuredReset)
 					}
 					switch {
 					case strings.Contains(normalized, "429"):
-						return rateLimitMatch{Pattern: agent + ":http_429", RetryAfter: retryAfter}
+						return rateLimitMatch{Pattern: agent + ":http_429", parsedRetryAfter: retryAfter}
 					default:
-						return rateLimitMatch{Pattern: agent + ":quota_limit", RetryAfter: retryAfter}
+						return rateLimitMatch{Pattern: agent + ":quota_limit", parsedRetryAfter: retryAfter}
 					}
 				}
 			} else {
 				for j, re := range customPatterns {
 					if re != nil && re.MatchString(line) {
 						return rateLimitMatch{
-							Pattern:    fmt.Sprintf("custom:%d", j+1),
-							RetryAfter: parseProviderRetryAfter(provider, lines, i, now),
+							Pattern:          fmt.Sprintf("custom:%d", j+1),
+							parsedRetryAfter: parseProviderRetryAfter(provider, lines, i, now, measuredReset),
 						}
 					}
 				}
@@ -163,6 +163,28 @@ func classifyRateLimit(agent string, cfg config.AgentConfig, state adapter.RunSt
 		}
 	}
 	return rateLimitMatch{}
+}
+
+func codexShortReset(cfg config.QuotaConfig, pool string, now time.Time) *time.Time {
+	if strings.TrimSpace(cfg.UsageFile) == "" {
+		return nil
+	}
+	snap, err := quota.LoadUsageFileWithFormat(cfg.UsageFile, cfg.EffectiveUsageFormat())
+	if err != nil {
+		return nil
+	}
+	ps := snap.Pools[pool]
+	reset := ps.ShortResetAt
+	if reset == nil || ps.ShortResetAtApprox || !reset.After(now) {
+		return nil
+	}
+	_, resetOffset := reset.Zone()
+	_, currentOffset := now.In(reset.Location()).Zone()
+	_, fleetOffset := now.Zone()
+	if resetOffset == fleetOffset && currentOffset == fleetOffset {
+		return nil
+	}
+	return reset
 }
 
 func (s *Shepherd) failExited(ctx context.Context, job *store.Job, state adapter.RunState, ev adapter.Evidence, evaluatorFailed bool, reason, result string) (*store.FailResult, error) {
@@ -177,7 +199,20 @@ func (s *Shepherd) failExited(ctx context.Context, job *store.Job, state adapter
 			if nowFn == nil {
 				nowFn = time.Now
 			}
-			match = classifyRateLimit(job.Agent, cfg.Agents[job.Agent], state, ev, evaluatorFailed, reason, nowFn())
+			now := nowFn()
+			agentCfg := cfg.Agents[job.Agent]
+			match = classifyRateLimit(job.Agent, agentCfg, state, ev, evaluatorFailed, reason, now, nil)
+			if match.Pattern != "" && canonicalRateLimitProvider(job.Agent) == "codex" {
+				if reset := codexShortReset(cfg.Quota, pool, now); reset != nil {
+					// Codex can omit the zone in "try again at". Use the measured
+					// reset's zone only when the clock matches at its reported precision.
+					local := classifyRateLimit(job.Agent, agentCfg, state, ev, evaluatorFailed, reason, now.In(reset.Location()), reset)
+					if local.RetryAfter != nil && local.clockPrecision != 0 &&
+						local.clockTime.Equal(reset.Truncate(local.clockPrecision)) {
+						match.RetryAfter = local.RetryAfter
+					}
+				}
+			}
 		}
 	}
 	pattern := match.Pattern
