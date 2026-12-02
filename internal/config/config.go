@@ -51,6 +51,8 @@ const (
 	// PromptStyleArgument passes prompt.txt contents as a command-line argument (`"$(cat prompt.txt)"`).
 	PromptStyleArgument = "argument"
 
+	// EvaluatorModeTypedOnly runs deterministic typed checks without calling Decision 1.
+	EvaluatorModeTypedOnly = "typed-only"
 	// EvaluatorModeTypedDecision runs deterministic typed checks plus Gemini Decision 1 for free-form criteria.
 	EvaluatorModeTypedDecision = "typed+decision"
 	// EvaluatorModeAlwaysPass marks all acceptance criteria as PASS without running checks or calling Decision 1.
@@ -960,8 +962,8 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("selector.mode %q is not supported (allowed: %q, %q, %q)", mode, SelectorModeOff, SelectorModeRecord, SelectorModeApply))
 	}
 
-	if mode := strings.TrimSpace(c.Evaluator.Mode); mode != "" && mode != EvaluatorModeTypedDecision && mode != EvaluatorModeAlwaysPass {
-		errs = append(errs, fmt.Errorf("evaluator.mode %q is not supported (allowed: %q, %q)", mode, EvaluatorModeTypedDecision, EvaluatorModeAlwaysPass))
+	if mode := strings.TrimSpace(c.Evaluator.Mode); mode != "" && mode != EvaluatorModeTypedOnly && mode != EvaluatorModeTypedDecision && mode != EvaluatorModeAlwaysPass {
+		errs = append(errs, fmt.Errorf("evaluator.mode %q is not supported (allowed: %q, %q, %q)", mode, EvaluatorModeTypedOnly, EvaluatorModeTypedDecision, EvaluatorModeAlwaysPass))
 	}
 	if c.Evaluator.DecisionThreshold != nil {
 		th := *c.Evaluator.DecisionThreshold

@@ -87,7 +87,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 
 ## 3. 実施順序
 1. **Phase UI-0（導入基盤）**（レビュー M2）:
-   - `quota-fleet init`: 既存 fleet.yaml の上書きガード、暗号学的に安全なランダムトークンと instance_id の生成、ファイルパーミッション 0600、ローカルホスト＋主要エージェント（claude／codex／agy）の最小テンプレート出力。テンプレートの adapter は実動する構成（ssh／local transport）にし、mock を既定にしない。
+   - `quota-fleet init`: 既存 fleet.yaml の上書きガード、暗号学的に安全なランダムトークンと instance_id の生成、ファイルパーミッション 0600、ローカルホストと PATH 上で検出したエージェント（claude／codex／agy）の最小テンプレート出力。検出が 0 件なら警告する。state_dir と workdir_root は init 時のカレントディレクトリを基準に絶対パスで書き出し、evaluator.mode は Gemini API キー不要の typed-only を明記する。テンプレートの adapter は実動する構成（ssh／local transport）にし、mock を既定にしない。
    - 既定値の見直し: limits（max_claimed／attempts_cap）に既定値を持たせる。Evaluator は API キー未設定のとき起動バナーで明確に警告し、自由文条件が評価エラーになることを初回体験で踏ませない。
    - 起動バナー: 有効な設定（adapter、gate_mode、evaluator mode、notifier の有無、API 認証の有無、UI の URL）を起動時に一覧表示する。
    - `quota-fleet mcp config`: Claude Code／汎用 JSON のスニペット出力（トークンは環境変数参照の形で出し、値そのものは出力しない）。

@@ -548,3 +548,30 @@ func TestSharedInputTruncation(t *testing.T) {
 		t.Errorf("expected truncation marker in oversized shared input")
 	}
 }
+
+func TestTypedOnlyRejectsFreeFormWithoutDecision(t *testing.T) {
+	eval := NewTypedDecision(TypedDecisionOptions{
+		TypedOnly: true,
+		Getenv: func(string) string {
+			t.Fatal("typed-only attempted to read a Decision API key")
+			return ""
+		},
+	})
+	wd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wd, "result.txt"), []byte("done"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job := &store.Job{Workdir: wd, AcceptanceCriteria: "file_nonempty: result.txt"}
+	res, err := eval.Evaluate(context.Background(), job, adapter.Evidence{})
+	if err != nil || !res.Passed {
+		t.Fatalf("typed criterion alone: result=%+v err=%v", res, err)
+	}
+
+	job.AcceptanceCriteria += "\nThe result is clear"
+	res, err = eval.Evaluate(context.Background(), job, adapter.Evidence{})
+	if err != nil || res.Passed || len(res.Criteria) != 2 ||
+		!res.Criteria[0].Passed || res.Criteria[1].Passed ||
+		!strings.Contains(res.Criteria[1].Evidence, "typed+decision") {
+		t.Fatalf("mixed criteria: result=%+v err=%v", res, err)
+	}
+}

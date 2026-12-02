@@ -236,6 +236,20 @@ OS can do.
 
    Existing configurations with a single `api.token` are still accepted.
 
+   Run `init` from the directory you want to use as the local job root. It
+   writes that directory and its `.quota-fleet` subdirectory to
+   `hosts.local.workdir_root` and `state_dir` as absolute paths.
+
+   Install and sign in to at least one supported agent CLI (`claude`, `codex`,
+   or `agy`) before running jobs. Init adds only executables it finds on
+   `PATH` and warns if it finds none. If you run `serve` as a systemd user
+   service, include the CLI's directory in the service's `PATH`.
+
+   The generated `evaluator.mode: typed-only` checks criteria such as
+   `file_nonempty: result.txt` locally without a Gemini API key. To use
+   free-form criteria, set the mode to `typed+decision` and make
+   `GEMINI_API_KEY` available to `serve` (or set `evaluator.api_key`).
+
    Then start the server:
    ```bash
    ./quota-fleet serve

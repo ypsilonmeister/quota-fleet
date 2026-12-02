@@ -51,6 +51,8 @@ const (
 
 // TypedDecisionOptions configures a TypedDecisionEvaluator.
 type TypedDecisionOptions struct {
+	// TypedOnly rejects free-form criteria without contacting Decision 1.
+	TypedOnly bool
 	// Endpoint overrides the Decisions API URL (defaults to DefaultDecisionsEndpoint).
 	Endpoint string
 	// Model overrides the Decisions model name (defaults to DefaultDecisionModel).
@@ -78,6 +80,7 @@ type TypedDecisionOptions struct {
 // (`file_exists:`, `file_nonempty:`, `contains:`, `command:`) first and Gemini Decision 1
 // for any remaining free-form criteria.
 type TypedDecisionEvaluator struct {
+	typedOnly bool
 	// Endpoint is the Decisions API URL; can be overridden directly or via TypedDecisionOptions.
 	Endpoint          string
 	Model             string
@@ -121,6 +124,7 @@ func NewTypedDecision(opts TypedDecisionOptions) *TypedDecisionEvaluator {
 		getenv = os.Getenv
 	}
 	return &TypedDecisionEvaluator{
+		typedOnly:         opts.TypedOnly,
 		Endpoint:          endpoint,
 		Model:             model,
 		APIKeyEnv:         apiKeyEnv,
@@ -197,6 +201,16 @@ func (e *TypedDecisionEvaluator) EvaluateWithFileAccess(ctx context.Context, job
 		if !cr.Passed {
 			allTypedPassed = false
 		}
+	}
+
+	if e.typedOnly {
+		for _, item := range freeformItems {
+			results[item.idx] = CriterionResult{
+				Criterion: item.text,
+				Evidence:  "typed-only requires a typed criterion; enable typed+decision for free-form criteria",
+			}
+		}
+		return Result{Passed: allTypedPassed && len(freeformItems) == 0, Criteria: results}, nil
 	}
 
 	// Short-circuit: if any typed check failed, fail immediately without calling Decision 1.
