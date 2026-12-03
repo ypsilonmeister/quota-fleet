@@ -1,0 +1,30 @@
+{
+  "design": {
+    "title": "Design",
+    "instructions": "Read the issue and repository. Write the design, including the issue URL and verification plan, to .qf-chain/{{run.id}}/design.md. Create its parent directory. Leave operational files under .qf-chain uncommitted throughout the run.",
+    "acceptance_criteria": "file_nonempty: .qf-chain/{{run.id}}/design.md\ncontains: .qf-chain/{{run.id}}/design.md :: $issue"
+  },
+  "design_review": {
+    "title": "Review design",
+    "instructions": "Review .qf-chain/{{run.id}}/design.md against the issue and repository. Write findings to .qf-chain/{{run.id}}/design-review.md. Create the parent directory of {{verdict.path}} and write this JSON there: {\"schema\":\"qf.design-verdict/1\",\"run_id\":\"{{run.id}}\",\"seq\":{{step.seq}},\"nonce\":\"{{verdict.nonce}}\",\"verdict\":\"approved\"}. Use changes_needed if the design needs revision.",
+    "acceptance_criteria": "file_nonempty: .qf-chain/{{run.id}}/design-review.md\nfile_nonempty: {{verdict.path}}"
+  },
+  "implement": {
+    "title": "Implement",
+    "instructions": "Implement the issue following .qf-chain/{{run.id}}/design.md and .qf-chain/{{run.id}}/design-review.md. Test the implementation, push the worktree branch and create a Draft PR in $repo. Keep .qf-chain out of commits. Create the parent directory of {{publish_target.path}} and write {\"schema\":\"qf.publish-target/1\",\"run_id\":\"{{run.id}}\",\"seq\":{{step.seq}},\"nonce\":\"{{publish_target.nonce}}\",\"pr\":17} there, replacing 17 with the actual PR number.",
+    "acceptance_criteria": "file_nonempty: {{publish_target.path}}"
+  },
+  "review": {
+    "title": "Review round {{round}}",
+    "instructions": "Read the current GitHub head SHA for {{publish.repo}} PR #{{publish.pr}}. Review that exact commit against the issue. If its SHA equals the previous reviewed SHA '{{prev_review.reviewed_commit}}', reuse the previous verdict '{{prev_review.verdict}}' and carry forward the outstanding findings. Always write findings or their carried-forward summary to .qf-chain/{{run.id}}/{{round}}-review.md. Create the parent directory of {{verdict.path}} and write {\"schema\":\"qf.review-verdict/2\",\"run_id\":\"{{run.id}}\",\"seq\":{{step.seq}},\"nonce\":\"{{verdict.nonce}}\",\"repo\":\"{{publish.repo}}\",\"pr\":{{publish.pr}},\"reviewed_commit\":\"REPLACE_WITH_40_LOWERCASE_HEX_DIGITS\",\"verdict\":\"ok_to_merge\"} there. Use changes_needed for blocking findings. Record the exact SHA you reviewed or inherited.",
+    "acceptance_criteria": "file_nonempty: .qf-chain/{{run.id}}/{{round}}-review.md\nfile_nonempty: {{verdict.path}}"
+  },
+  "fix": {
+    "title": "Fix round {{round}}",
+    "instructions": "Read .qf-chain/{{run.id}}/{{prev.round}}-review.md. Check that the GitHub head of {{publish.repo}} PR #{{publish.pr}} still equals {{verdict.reviewed_commit}}. If it has moved, report the discrepancy and stop without pushing. Otherwise fix the findings, test, and push to the same PR branch without force-pushing. Keep .qf-chain out of commits. Write the result and tested head to .qf-chain/{{run.id}}/{{round}}-fix.md.",
+    "acceptance_criteria": "file_nonempty: .qf-chain/{{run.id}}/{{round}}-fix.md"
+  },
+  "publish": {
+    "action": "gh_pr_ready"
+  }
+}

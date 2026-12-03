@@ -226,13 +226,13 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stub := &store.ChainRun{ID: runID, Scope: def.Scope, Owner: owner}
-	first, reject, err := chain.PlanStep(ctx, s.adm, def, chain.StepInput{Run: stub, Step: store.ChainStepImplement, Seq: 1, Round: 0})
+	first, reject, err := chain.PlanStep(ctx, s.adm, def, chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if reject != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("admission rejected the implement step: %v", reject))
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("admission rejected the %s step: %v", def.Start, reject))
 		return
 	}
 	run, created, err := s.store.CreateChainRun(ctx, store.CreateChainRunParams{
@@ -245,9 +245,9 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		DefinitionVersion: def.EffectiveVersion(),
 		PublishRepoID:     repoID,
 		MaxRounds:         def.MaxRounds,
-		MaxSteps:          chain.MaxSteps(def.MaxRounds),
+		MaxSteps:          def.StepBudget(),
 		RunID:             runID,
-		FirstStep:         store.ChainStepImplement,
+		FirstStep:         def.Start,
 		First:             first,
 	})
 	if err != nil {

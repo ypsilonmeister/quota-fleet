@@ -97,6 +97,21 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 		return store.ChainDecision{Action: store.ChainActionAdvance, NextStep: next, NextRound: round, Branch: branch}
 	}
 	switch st.Step {
+	case store.ChainStepDesign:
+		return advance(store.ChainStepDesignReview, 0, store.ChainBranchDone)
+	case store.ChainStepDesignReview:
+		a := s.Artifact
+		if a == nil || a.Status != store.ChainArtifactCaptured || a.RunID != run.ID || a.Seq != st.Seq || a.JobID != s.Job.ID {
+			return stop(store.ChainStopVerdictUnavailable, "design review did not capture a valid verdict")
+		}
+		switch a.Verdict {
+		case store.ChainBranchApproved:
+			return advance(store.ChainStepImplement, 0, store.ChainBranchApproved)
+		case store.ChainBranchChangesNeeded:
+			return stop(store.ChainStopDesignChangesNeeded, "design review requested changes")
+		}
+		return stop(store.ChainStopVerdictUnavailable, "unknown design verdict")
+
 	case store.ChainStepImplement:
 		if run.DefinitionVersion == 2 && (s.Target == nil || s.Target.Seq != st.Seq || s.Target.JobID != s.Job.ID || s.Target.Status != store.ChainArtifactCaptured) {
 			return stop("publish_target_unavailable", "implement did not capture a valid PR number")
@@ -122,6 +137,16 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 			if err != nil || s.Target == nil || s.Target.Status != store.ChainArtifactCaptured || a.Repo != d.PublishRepo || a.PR != s.Target.PR {
 				return stop(store.ChainStopVerdictUnavailable, "verdict does not match frozen publish target")
 			}
+			if d.ReuseVerdictOnSameHead && st.Round > 1 {
+				p := s.PrevReview
+				if p == nil || p.Repo != a.Repo || p.PR != a.PR || p.Verdict != store.ChainBranchChangesNeeded || !commitRe.MatchString(p.ReviewedCommit) {
+					return stop(store.ChainStopVerdictUnavailable, "previous review verdict is unavailable")
+				}
+				if p.ReviewedCommit == a.ReviewedCommit && p.Verdict != a.Verdict {
+					return stop(store.ChainStopVerdictUnavailable, "verdict changed for the same reviewed commit")
+				}
+			}
+
 		}
 		switch a.Verdict {
 		case store.ChainBranchOKToMerge:

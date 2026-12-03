@@ -191,7 +191,7 @@ steps:
     action: gh_pr_ready
 ```
 
-- implement の指示には `{{publish_target.path}}` と `{{publish_target.nonce}}` が必要。PR を作成したら、そのパスに `{"schema":"qf.publish-target/1","run_id":"…","seq":1,"nonce":"…","pr":17}` を書く。run ID は `{{run.id}}` で展開できる。Shepherd は通常の受け入れ条件に合格した後に読み、ジョブ完了と同時に PR 番号を DB に保存する。番号は fix を挟んでも固定される。欠損・不正・手動 complete は `publish_target_unavailable` で停止する。
+- implement の指示には `{{publish_target.path}}` と `{{publish_target.nonce}}` が必要。PR を作成したら、そのパスに `{"schema":"qf.publish-target/1","run_id":"…","seq":…,"nonce":"…","pr":17}` を書く。run ID と工程番号は `{{run.id}}` と `{{step.seq}}` で展開できる。Shepherd は通常の受け入れ条件に合格した後に読み、ジョブ完了と同時に PR 番号を DB に保存する。番号は fix を挟んでも固定される。欠損・不正・手動 complete は `publish_target_unavailable` で停止する。
 - review の指示には既存の `{{verdict.path}}`・`{{verdict.nonce}}` に加えて、`{{publish.repo}}`・`{{publish.pr}}` が必要。レビュー対象の PR とコミットを確かめ、§7 の verdict に `repo`・`pr` を追加して `schema` を `qf.review-verdict/2` にする。保存済みの `ok_to_merge` が確定済みの repo と PR に一致すると publish に進む。
 - serve は GitHub API だけで repository ID・PR・OPEN・head SHA を照合する。Draft なら送信予定を DB に記録して一度だけ Ready 化を要求し、事後照合する。先に取り消された場合は送信を止める。送信予定の確定後に取消や再起動が起きた場合は読み取りで照合する。成功応答の後に Draft が観測された場合は `publish_target_changed` で停止する。API は期待 SHA を更新条件として受け取らないため、競合の検出は事前・事後の観測範囲に限られる。［[GitHub GraphQL の入力仕様](https://docs.github.com/en/graphql/reference/pulls#markpullrequestreadyforreviewinput)］
 - `chain show` の publish 工程に状態・期待 SHA・観測 SHA・理由を表示する。取消後の Ready 化または結果不明は、取消済みの状態を保ったまま `chain_publish_cancel_outcome` で通知する。
@@ -221,3 +221,44 @@ api:
 serve の専用 UID だけが鍵を読めるようにし、ワーカーから鍵・DB・serve のプロセス環境にアクセスできない構成で使う。同じ DB を使う serve は単一の設定世代で運用し、許可変更時は旧設定の serve を停止してから切り替える。新規 v2 登録と送信前の工程を止めるには `enabled: false` に切り替える。送信予定を記録済みの工程を照合できるよう、v2 対応の serve と App の読み取り経路を残す。
 
 本番導入前に検証用 repo で App の実効権限、serve とワーカーの権限分離、Ready 化と通知の到達を確認する。
+
+## 14. コーディネーター向け標準 v2 登録
+
+新規チェーンは `scripts/register_chain_v2.py` から登録する。登録先の serve は
+`start: design` に対応した版へ更新し、§13 の公開先とトークンを設定しておく。
+スクリプトは Python 3 と `quota-fleet` CLI を使う。トークンは
+`QUOTA_FLEET_TOKEN`、接続先は `QUOTA_FLEET_API_URL` または `--url` で渡す。
+
+`steps.json` に工程ごとのエージェントとモデルを指定する。実装とレビュー、
+設計と設計レビューはそれぞれ独立したモデルを選ぶ。個別の
+`acceptance_criteria` はテンプレートの条件に追加される。
+
+```json
+{
+  "design": {"agent": "codex", "model": "gpt-6.2-sol"},
+  "design_review": {"agent": "codex", "model": "gpt-6.2-astra"},
+  "implement": {"agent": "codex", "model": "gpt-6.2-sol"},
+  "review": {"agent": "codex", "model": "gpt-6.2-astra"},
+  "fix": {"agent": "codex", "model": "gpt-6.2-sol"}
+}
+```
+
+```sh
+scripts/register_chain_v2.py https://github.com/owner/repo/issues/42 \
+  --host worker --repo-path /repos/repo --base-ref origin/main \
+  --branch chain/issue-42-1 --workdir /work/issue-42-1 \
+  --step-settings steps.json --trial 1 --render-only
+```
+
+`--render-only` を外すと登録する。公開先は既定で Issue のリポジトリになり、
+`--publish-repo owner/repo` で指定できる。同じ引数で再送すると同じ
+`request_id` と定義を使う。定義を変えて同じ ID を送ると 409 になる。
+停止したチェーンをやり直す場合は試行番号、workdir、ブランチを変える。
+
+- `start: design` は v2 専用で、`steps.design` と `steps.design_review` を両方指定する。設計と設計レビューは round 0 で動き、工程予算は `2 × max_rounds + 3`。既存の実装開始の定義は従来どおり登録できる。
+- 設計レビューは `{{verdict.path}}` に `qf.design-verdict/1` の JSON を書く。キーは `schema`、`run_id`、`seq`、`nonce`、`verdict`。確定した `approved` で実装に進む。`changes_needed` は `design_changes_needed`、判定の欠損や不正は `verdict_unavailable` で停止する。
+- v2 の `{{step.seq}}` は現在工程の番号を展開する。publish-target の `seq` は設計開始なら 3、実装開始なら 1。`{{prev.round}}` は直前工程の round で、fix はこの値で修正元のレビュー報告を参照できる。
+- 標準テンプレートは `reuse_verdict_on_same_head: true` を指定する。再レビューには `{{prev_review.verdict}}` と `{{prev_review.reviewed_commit}}` が渡る。初回は空欄。再レビューで同じ SHA なら前回の判定を今回の seq と nonce で書き直し、修正点も今回の報告へ引き継ぐ。前回の判定を照合できない場合や同じ SHA で判定を変更した場合は `verdict_unavailable` で停止する。
+- レビューが `ok_to_merge` なら fix を省略する。`changes_needed` なら上限まで fix と再レビューを繰り返す。Ready 化は §13 の `gh_pr_ready` が行う。
+
+serve 更新後の確認では、許可済みのリポジトリの実 Issue を登録し、run ID と Draft PR 番号を記録する。完走後に `quota-fleet chain show <run-id>` で publish の完了と期待 SHA を確認し、GitHub の PR が同じ SHA で Ready になったことを照合する。対照として `changes_needed` で上限に達する run では GitHub の Draft 状態が続くことを確認する。

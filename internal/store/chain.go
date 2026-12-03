@@ -21,6 +21,22 @@ import (
 // (POST /jobs/{id}/requeue, docs/22 §5.3).
 var ErrChainManaged = errors.New("chain-managed job; register a new chain run")
 
+const chainStepsDDL = `CREATE TABLE IF NOT EXISTS chain_steps (
+    run_id TEXT NOT NULL REFERENCES chain_runs(id),
+    seq INTEGER NOT NULL,
+    step TEXT NOT NULL CHECK(step IN ('design','design_review','implement','review','fix','publish')),
+    round INTEGER NOT NULL,
+    request_id TEXT NOT NULL UNIQUE,
+    job_id INTEGER NULL REFERENCES jobs(id),
+    held_id TEXT NULL REFERENCES held_jobs(id),
+    verdict_nonce TEXT NOT NULL DEFAULT '',
+    decided_from_seq INTEGER NULL,
+    decided_branch TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'job' CHECK(kind IN ('job','gh_pr_ready')),
+    PRIMARY KEY (run_id, seq)
+);`
+
 const chainSchemaSQL = `
 CREATE TABLE IF NOT EXISTS chain_runs (
     id TEXT PRIMARY KEY,
@@ -47,20 +63,7 @@ CREATE TABLE IF NOT EXISTS chain_runs (
 
 CREATE INDEX IF NOT EXISTS idx_chain_runs_status_created ON chain_runs(status, created_at, id);
 
-CREATE TABLE IF NOT EXISTS chain_steps (
-    run_id TEXT NOT NULL REFERENCES chain_runs(id),
-    seq INTEGER NOT NULL,
-    step TEXT NOT NULL CHECK(step IN ('implement','review','fix','publish')),
-    round INTEGER NOT NULL,
-    request_id TEXT NOT NULL UNIQUE,
-    job_id INTEGER NULL REFERENCES jobs(id),
-    held_id TEXT NULL REFERENCES held_jobs(id),
-    verdict_nonce TEXT NOT NULL DEFAULT '',
-    decided_from_seq INTEGER NULL,
-    decided_branch TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (run_id, seq)
-);
+` + chainStepsDDL + `
 
 CREATE TABLE IF NOT EXISTS chain_artifacts (
     job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
@@ -108,6 +111,9 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateChainPublish(ctx, db); err != nil {
+		return err
+	}
+	if err := migrateChainDesignSteps(ctx, db); err != nil {
 		return err
 	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_jobs_chain_run ON jobs(chain_run_id, chain_seq)`); err != nil {
@@ -277,6 +283,12 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 			return nil, err
 		}
 	}
+	if run.DefinitionVersion == 2 && (step.Step == ChainStepFix || (step.Step == ChainStepReview && step.Round > 1)) {
+		snap.PrevReview, err = loadPreviousReview(ctx, q, step)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if step.Kind == ChainKindPublish {
 		snap.Publish, err = queryChainPublish(ctx, q, run.ID, step.Seq)
 		if err != nil && !errors.Is(err, ErrNotFound) {
@@ -359,6 +371,48 @@ func (s *Store) GetChainRunByRequestID(ctx context.Context, requestID string) (*
 // GetChainStep returns one step of a run.
 func (s *Store) GetChainStep(ctx context.Context, runID string, seq int) (*ChainStep, error) {
 	return queryChainStep(ctx, s.readDB, runID, seq)
+}
+
+// A fix points to the review that requested it. A re-review points to that fix.
+func loadPreviousReview(ctx context.Context, q queryRower, step *ChainStep) (*ChainArtifact, error) {
+	fix := step
+	if step.Step == ChainStepReview {
+		if step.DecidedFromSeq == nil || *step.DecidedFromSeq != step.Seq-1 {
+			return nil, nil
+		}
+		var err error
+		fix, err = queryChainStep(ctx, q, step.RunID, *step.DecidedFromSeq)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if fix.Step != ChainStepFix || fix.Round != step.Round || fix.DecidedFromSeq == nil || *fix.DecidedFromSeq != fix.Seq-1 {
+		return nil, nil
+	}
+	review, err := queryChainStep(ctx, q, step.RunID, *fix.DecidedFromSeq)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if review.Step != ChainStepReview || review.Round != step.Round-1 || review.JobID == nil {
+		return nil, nil
+	}
+	a, err := queryChainArtifact(ctx, q, *review.JobID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if a.RunID != step.RunID || a.Seq != review.Seq || a.Status != ChainArtifactCaptured {
+		return nil, nil
+	}
+	return a, nil
 }
 
 // GetChainArtifact returns the captured verdict of a review job.

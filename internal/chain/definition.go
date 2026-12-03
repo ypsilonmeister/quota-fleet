@@ -32,7 +32,7 @@ const (
 	// DefaultMaxRoundsCap is the server-side cap when chains.max_rounds_cap is unset.
 	DefaultMaxRoundsCap = 10
 	// StartImplement is the only start point in C1 (§3.4 is deferred).
-	StartImplement = "implement"
+	StartImplement = store.ChainStepImplement
 )
 
 // ErrInvalidDefinition marks a definition the server rejects with 400.
@@ -58,10 +58,12 @@ type StepTemplate struct {
 
 // Steps is the fixed set of C1 step templates.
 type Steps struct {
-	Implement *StepTemplate `json:"implement"`
-	Review    *StepTemplate `json:"review"`
-	Fix       *StepTemplate `json:"fix"`
-	Publish   *StepTemplate `json:"publish"`
+	Design       *StepTemplate `json:"design,omitempty"`
+	DesignReview *StepTemplate `json:"design_review,omitempty"`
+	Implement    *StepTemplate `json:"implement"`
+	Review       *StepTemplate `json:"review"`
+	Fix          *StepTemplate `json:"fix"`
+	Publish      *StepTemplate `json:"publish"`
 }
 
 // Workspace is shared by all steps of a run.
@@ -73,21 +75,26 @@ type Workspace struct {
 
 // Definition is the POST /chains body (docs/22 §3.1).
 type Definition struct {
-	Version         int       `json:"definition_version,omitempty"`
-	PublishRepo     string    `json:"publish_repo,omitempty"`
-	RequestID       string    `json:"request_id"`
-	Title           string    `json:"title"`
-	Scope           string    `json:"scope,omitempty"`
-	MaxRounds       int       `json:"max_rounds,omitempty"`
-	Start           string    `json:"start,omitempty"`
-	StartAfterJobID *int64    `json:"start_after_job_id,omitempty"`
-	Workspace       Workspace `json:"workspace"`
-	Steps           Steps     `json:"steps"`
+	ReuseVerdictOnSameHead bool      `json:"reuse_verdict_on_same_head,omitempty"`
+	Version                int       `json:"definition_version,omitempty"`
+	PublishRepo            string    `json:"publish_repo,omitempty"`
+	RequestID              string    `json:"request_id"`
+	Title                  string    `json:"title"`
+	Scope                  string    `json:"scope,omitempty"`
+	MaxRounds              int       `json:"max_rounds,omitempty"`
+	Start                  string    `json:"start,omitempty"`
+	StartAfterJobID        *int64    `json:"start_after_job_id,omitempty"`
+	Workspace              Workspace `json:"workspace"`
+	Steps                  Steps     `json:"steps"`
 }
 
 // Step returns the template for a step name.
 func (d *Definition) Step(name string) *StepTemplate {
 	switch name {
+	case store.ChainStepDesign:
+		return d.Steps.Design
+	case store.ChainStepDesignReview:
+		return d.Steps.DesignReview
 	case store.ChainStepImplement:
 		return d.Steps.Implement
 	case store.ChainStepReview:
@@ -118,6 +125,7 @@ func ParseDefinition(raw []byte, maxRoundsCap int) (*Definition, error) {
 	// Check the action object before normalization so even empty job fields are rejected.
 	var wire struct {
 		Version json.RawMessage            `json:"definition_version"`
+		Reuse   json.RawMessage            `json:"reuse_verdict_on_same_head"`
 		Repo    json.RawMessage            `json:"publish_repo"`
 		Steps   map[string]json.RawMessage `json:"steps"`
 	}
@@ -148,6 +156,9 @@ func ParseDefinition(raw []byte, maxRoundsCap int) (*Definition, error) {
 		}
 		d.PublishRepo = strings.ToLower(d.PublishRepo)
 	} else {
+		if len(wire.Reuse) != 0 {
+			return nil, fmt.Errorf("%w: reuse_verdict_on_same_head requires v2", ErrInvalidDefinition)
+		}
 		if len(wire.Repo) != 0 {
 			return nil, fmt.Errorf("%w: publish_repo requires v2", ErrInvalidDefinition)
 		}
@@ -182,8 +193,17 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	if d.Start == "" {
 		d.Start = StartImplement
 	}
-	if d.Start != StartImplement {
-		return fmt.Errorf("%w: start %q is not supported (C1 starts at implement; attaching to existing jobs is deferred)", ErrInvalidDefinition, d.Start)
+	switch d.Start {
+	case StartImplement:
+		if d.Steps.Design != nil || d.Steps.DesignReview != nil {
+			return fmt.Errorf("%w: design steps require start: design", ErrInvalidDefinition)
+		}
+	case store.ChainStepDesign:
+		if d.Version != 2 || d.Steps.Design == nil || d.Steps.DesignReview == nil {
+			return fmt.Errorf("%w: start: design requires v2 and both design steps", ErrInvalidDefinition)
+		}
+	default:
+		return fmt.Errorf("%w: start %q is not supported", ErrInvalidDefinition, d.Start)
 	}
 	if d.StartAfterJobID != nil {
 		return fmt.Errorf("%w: start_after_job_id is not supported in C1", ErrInvalidDefinition)
@@ -208,7 +228,11 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		}
 		return fmt.Errorf("%w: workspace.workdir is required (all steps share it)", ErrInvalidDefinition)
 	}
-	for _, name := range []string{store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish} {
+	names := []string{store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish}
+	if d.Start == store.ChainStepDesign {
+		names = append(names, store.ChainStepDesign, store.ChainStepDesignReview)
+	}
+	for _, name := range names {
 		if name == store.ChainStepPublish && d.Version == 2 {
 			continue
 		}
@@ -260,9 +284,13 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 			}
 		}
 	}
-	for _, v := range []string{"verdict.path", "verdict.nonce"} {
-		if !mentions(d.Steps.Review.Instructions, v) {
-			return fmt.Errorf("%w: steps.review.instructions must contain {{%s}} so the reviewer can write the verdict", ErrInvalidDefinition, v)
+	for _, name := range []string{store.ChainStepReview, store.ChainStepDesignReview} {
+		if t := d.Step(name); t != nil {
+			for _, v := range []string{"verdict.path", "verdict.nonce"} {
+				if !mentions(t.Instructions, v) {
+					return fmt.Errorf("%w: steps.%s.instructions must contain {{%s}}", ErrInvalidDefinition, name, v)
+				}
+			}
 		}
 	}
 	return nil
@@ -270,7 +298,16 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 
 // ValidateReviewLineage checks an explicit pair before admitting a new run.
 func (d *Definition) ValidateReviewLineage() error {
-	implement, review := d.Steps.Implement, d.Steps.Review
+	if err := validateReviewPair(d.Steps.Implement, d.Steps.Review); err != nil {
+		return err
+	}
+	if d.Start == store.ChainStepDesign {
+		return validateReviewPair(d.Steps.Design, d.Steps.DesignReview)
+	}
+	return nil
+}
+
+func validateReviewPair(implement, review *StepTemplate) error {
 	if implement.Model == "" || review.Model == "" {
 		return nil
 	}
@@ -292,6 +329,14 @@ func (d *Definition) CanonicalJSON() (string, string, error) {
 
 // MaxSteps is the step budget stored on the run: 2 × max_rounds + 1 (§3.2).
 func MaxSteps(maxRounds int) int { return 2*maxRounds + 1 }
+
+func (d Definition) StepBudget() int {
+	budget := MaxSteps(d.MaxRounds)
+	if d.Start == store.ChainStepDesign {
+		budget += 2
+	}
+	return budget
+}
 
 // VerdictPath is the workdir-relative verdict file of review step seq (§7.1).
 func VerdictPath(runID string, seq int) string {
@@ -336,7 +381,7 @@ func mentions(text, name string) bool {
 func allowedVars(step string) []string {
 	vars := []string{"round", "prev.job_id", "run.id", "run.scope"}
 	switch step {
-	case store.ChainStepReview:
+	case store.ChainStepReview, store.ChainStepDesignReview:
 		vars = append(vars, "verdict.path", "verdict.nonce")
 	case store.ChainStepFix, store.ChainStepPublish:
 		vars = append(vars, "verdict.reviewed_commit")
@@ -347,11 +392,17 @@ func allowedVars(step string) []string {
 func placeholderVars(step string, version int) map[string]string {
 	out := map[string]string{}
 	if version == 2 {
+		out["step.seq"] = "x"
+		out["prev.round"] = "x"
 		switch step {
 		case store.ChainStepImplement:
 			out["publish_target.path"] = "x"
 			out["publish_target.nonce"] = "x"
 		case store.ChainStepReview:
+			out["prev_review.verdict"] = "x"
+			out["prev_review.reviewed_commit"] = "x"
+			fallthrough
+		case store.ChainStepFix:
 			out["publish.repo"] = "x"
 			out["publish.pr"] = "x"
 		}
@@ -392,6 +443,8 @@ type StepInput struct {
 	VerdictNonce   string
 	ReviewedCommit string
 	PublishPR      int
+	PrevRound      int
+	PrevReview     *store.ChainArtifact
 }
 
 // BuildStepParams expands the step template into job parameters. RequestID and ParentID
@@ -411,17 +464,27 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		vars["prev.job_id"] = strconv.FormatInt(in.PrevJobID, 10)
 	}
 	if d.Version == 2 {
+		vars["step.seq"] = strconv.Itoa(in.Seq)
+		vars["prev.round"] = strconv.Itoa(in.PrevRound)
 		switch in.Step {
 		case store.ChainStepImplement:
 			vars["publish_target.path"] = PublishTargetPath(in.Run.ID, in.Seq)
 			vars["publish_target.nonce"] = in.VerdictNonce
 		case store.ChainStepReview:
+			vars["prev_review.verdict"] = ""
+			vars["prev_review.reviewed_commit"] = ""
+			if in.PrevReview != nil {
+				vars["prev_review.verdict"] = in.PrevReview.Verdict
+				vars["prev_review.reviewed_commit"] = in.PrevReview.ReviewedCommit
+			}
+			fallthrough
+		case store.ChainStepFix:
 			vars["publish.repo"] = d.PublishRepo
 			vars["publish.pr"] = strconv.Itoa(in.PublishPR)
 		}
 	}
 	switch in.Step {
-	case store.ChainStepReview:
+	case store.ChainStepReview, store.ChainStepDesignReview:
 		vars["verdict.path"] = VerdictPath(in.Run.ID, in.Seq)
 		vars["verdict.nonce"] = in.VerdictNonce
 	case store.ChainStepFix, store.ChainStepPublish:

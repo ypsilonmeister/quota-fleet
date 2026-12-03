@@ -234,7 +234,7 @@ func (e *chainEnv) createDefinedRun(d *chain.Definition) *store.ChainRun {
 	}
 	runID, _ := chain.NewRunID()
 	first, reject, err := chain.PlanStep(e.ctx, e.adm, d, chain.StepInput{
-		Run: &store.ChainRun{ID: runID, Scope: d.Scope, Owner: "owner"}, Step: store.ChainStepImplement, Seq: 1,
+		Run: &store.ChainRun{ID: runID, Scope: d.Scope, Owner: "owner"}, Step: d.Start, Seq: 1,
 	})
 	if err != nil || reject != nil {
 		e.t.Fatalf("PlanStep: %v %v", err, reject)
@@ -246,8 +246,8 @@ func (e *chainEnv) createDefinedRun(d *chain.Definition) *store.ChainRun {
 	run, created, err := e.st.CreateChainRun(e.ctx, store.CreateChainRunParams{
 		RequestID: d.RequestID, Owner: "owner", Title: d.Title, Scope: d.Scope,
 		DefinitionJSON: js, DefinitionHash: hash, DefinitionVersion: d.EffectiveVersion(), PublishRepoID: repoID,
-		MaxRounds: d.MaxRounds, MaxSteps: chain.MaxSteps(d.MaxRounds), RunID: runID,
-		FirstStep: store.ChainStepImplement, First: first,
+		MaxRounds: d.MaxRounds, MaxSteps: d.StepBudget(), RunID: runID,
+		FirstStep: d.Start, First: first,
 	})
 	if err != nil || !created {
 		e.t.Fatalf("CreateChainRun: created=%v err=%v", created, err)

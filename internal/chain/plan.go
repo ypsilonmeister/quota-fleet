@@ -34,7 +34,7 @@ func NewRunID() (string, error) {
 // writing anything. A non-nil reject error means admission rejected the request itself
 // (the run stops with admission_rejected); err is an internal failure.
 func PlanStep(ctx context.Context, adm *admission.Admission, d *Definition, in StepInput) (w store.ChainStepWrite, reject error, err error) {
-	needsNonce := in.Step == store.ChainStepReview || (d.Version == 2 && in.Step == store.ChainStepImplement)
+	needsNonce := in.Step == store.ChainStepReview || in.Step == store.ChainStepDesignReview || (d.Version == 2 && in.Step == store.ChainStepImplement)
 	if needsNonce && in.VerdictNonce == "" {
 		if in.VerdictNonce, err = NewNonce(); err != nil {
 			return w, nil, err
@@ -44,7 +44,14 @@ func PlanStep(ctx context.Context, adm *admission.Admission, d *Definition, in S
 	if perr != nil {
 		return w, perr, nil
 	}
-	dec := adm.Decide(ctx, admission.Request{Params: params, Role: in.Step, ReviewOf: in.ReviewOf})
+	role := in.Step
+	switch in.Step {
+	case store.ChainStepDesign:
+		role = "misc"
+	case store.ChainStepDesignReview:
+		role = "review"
+	}
+	dec := adm.Decide(ctx, admission.Request{Params: params, Role: role, ReviewOf: in.ReviewOf})
 	switch dec.Kind {
 	case admission.KindReject:
 		return w, dec.Reject, nil
