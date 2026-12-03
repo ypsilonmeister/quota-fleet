@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -667,6 +668,36 @@ quota:
 				t.Fatalf("Validate() err = %v, want substring %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestShortWeeklyRatioValidation(t *testing.T) {
+	cfg, err := Parse([]byte(`
+instance_id: test
+pools:
+  codex:
+    short_weekly_ratio_percent: 15.5
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := cfg.Pools["codex"]
+	if pool.ShortWeeklyRatioPercent == nil || *pool.ShortWeeklyRatioPercent != 15.5 {
+		t.Fatalf("ratio was not decoded: %+v", pool)
+	}
+	for _, ratio := range []float64{15.5, 16, 100} {
+		pool.ShortWeeklyRatioPercent = &ratio
+		cfg.Pools["codex"] = pool
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("rejected ratio %v: %v", ratio, err)
+		}
+	}
+	for _, ratio := range []float64{0, -1, 101, math.NaN(), math.Inf(1)} {
+		pool.ShortWeeklyRatioPercent = &ratio
+		cfg.Pools["codex"] = pool
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "pools.codex.short_weekly_ratio_percent") {
+			t.Errorf("expected ratio validation error for %v, got %v", ratio, err)
+		}
 	}
 }
 

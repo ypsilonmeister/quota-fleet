@@ -88,21 +88,23 @@ type CollectorInfo struct {
 
 // PoolSnapshot is the normalized quota measurement for a single pool.
 type PoolSnapshot struct {
-	Status                 string     `json:"status,omitempty"`
-	Error                  string     `json:"error,omitempty"`
-	WeeklyAbsent           bool       `json:"-"`
-	WeeklyRemainingPercent int        `json:"weekly_remaining_percent"`
-	WeeklyResetAt          *time.Time `json:"weekly_reset_at"`
-	WeeklyResetAtApprox    bool       `json:"weekly_reset_at_approx,omitempty"`
-	ShortApplicable        *bool      `json:"short_applicable,omitempty"`
-	ShortRemainingPercent  *int       `json:"short_remaining_percent"`
-	ShortResetAt           *time.Time `json:"short_reset_at"`
-	ShortResetAtApprox     bool       `json:"short_reset_at_approx,omitempty"`
-	ShortWindow            string     `json:"short_window,omitempty"`
-	ShortNormalized        bool       `json:"-"`
-	MeasuredAt             time.Time  `json:"measured_at"`
-	ServiceStale           bool       `json:"service_stale,omitempty"`
-	FetchedAt              *time.Time `json:"fetched_at,omitempty"`
+	Status                  string     `json:"status,omitempty"`
+	Error                   string     `json:"error,omitempty"`
+	WeeklyAbsent            bool       `json:"-"`
+	WeeklyRemainingPercent  int        `json:"weekly_remaining_percent"`
+	WeeklyResetAt           *time.Time `json:"weekly_reset_at"`
+	WeeklyResetAtApprox     bool       `json:"weekly_reset_at_approx,omitempty"`
+	ShortApplicable         *bool      `json:"short_applicable,omitempty"`
+	ShortRemainingPercent   *int       `json:"short_remaining_percent"`
+	ShortResetAt            *time.Time `json:"short_reset_at"`
+	ShortResetAtApprox      bool       `json:"short_reset_at_approx,omitempty"`
+	ShortWindow             string     `json:"short_window,omitempty"`
+	ShortWeeklyRatioPercent *float64   `json:"short_weekly_ratio_percent,omitempty"`
+	ShortWeeklyRatioSource  string     `json:"short_weekly_ratio_source,omitempty"`
+	ShortNormalized         bool       `json:"-"`
+	MeasuredAt              time.Time  `json:"measured_at"`
+	ServiceStale            bool       `json:"service_stale,omitempty"`
+	FetchedAt               *time.Time `json:"fetched_at,omitempty"`
 }
 
 // EffectiveStatus returns "ok" unless Status is explicitly "error".

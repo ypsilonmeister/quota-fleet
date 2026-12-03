@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -532,6 +533,8 @@ func decodeWeeklyV1(poolName string, raw json.RawMessage) (int, *time.Time, bool
 	return pct, resetAt, approx, nil
 }
 
+var shortWeeklyRatioSourcePattern = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+
 func decodeShortV1(poolName string, raw json.RawMessage, ps *PoolSnapshot) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
@@ -549,7 +552,7 @@ func decodeShortV1(poolName string, raw json.RawMessage, ps *PoolSnapshot) error
 	}
 
 	if !applicable {
-		for _, forbidden := range []string{"remaining_percent", "reset_at", "reset_at_approx", "window"} {
+		for _, forbidden := range []string{"remaining_percent", "reset_at", "reset_at_approx", "window", "weekly_ratio_percent", "weekly_ratio_source"} {
 			if _, exists := fields[forbidden]; exists {
 				return fmt.Errorf("pools.%s.short must not combine applicable=false with %q", poolName, forbidden)
 			}
@@ -596,6 +599,23 @@ func decodeShortV1(poolName string, raw json.RawMessage, ps *PoolSnapshot) error
 			return fmt.Errorf("pools.%s.short.window must not be empty", poolName)
 		}
 		ps.ShortWindow = w
+	}
+	if raw, ok := fields["weekly_ratio_percent"]; ok && !isJSONNull(raw) {
+		var ratio float64
+		if err := json.Unmarshal(raw, &ratio); err != nil || ratio <= 0 || ratio > 100 {
+			return fmt.Errorf("pools.%s.short.weekly_ratio_percent must be a number in (0, 100]", poolName)
+		}
+		ps.ShortWeeklyRatioPercent = &ratio
+	}
+	if raw, ok := fields["weekly_ratio_source"]; ok && !isJSONNull(raw) {
+		source, err := decodeStrictString(raw, fmt.Sprintf("pools.%s.short.weekly_ratio_source", poolName))
+		if err != nil {
+			return err
+		}
+		if !shortWeeklyRatioSourcePattern.MatchString(source) {
+			return fmt.Errorf("pools.%s.short.weekly_ratio_source must match %s", poolName, shortWeeklyRatioSourcePattern)
+		}
+		ps.ShortWeeklyRatioSource = source
 	}
 
 	return nil

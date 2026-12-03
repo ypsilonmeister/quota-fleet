@@ -727,14 +727,15 @@ type AgentConfig struct {
 
 // PoolConfig defines a quota pool.
 type PoolConfig struct {
-	WeeklyHours    float64        `yaml:"weekly_hours"`
-	ReservePercent float64        `yaml:"reserve_percent"`
-	Cooldown       CooldownConfig `yaml:"cooldown"`
-	Requeue        RequeueConfig  `yaml:"requeue"`
-	Provider       string         `yaml:"provider"`
-	Unmeasured     bool           `yaml:"unmeasured"`
-	ShortWindow    *bool          `yaml:"short_window"`
-	AppliesTo      []PoolTarget   `yaml:"applies_to"`
+	WeeklyHours             float64        `yaml:"weekly_hours"`
+	ReservePercent          float64        `yaml:"reserve_percent"`
+	Cooldown                CooldownConfig `yaml:"cooldown"`
+	Requeue                 RequeueConfig  `yaml:"requeue"`
+	Provider                string         `yaml:"provider"`
+	Unmeasured              bool           `yaml:"unmeasured"`
+	ShortWindow             *bool          `yaml:"short_window"`
+	ShortWeeklyRatioPercent *float64       `yaml:"short_weekly_ratio_percent,omitempty"`
+	AppliesTo               []PoolTarget   `yaml:"applies_to"`
 }
 
 // EffectiveShortWindow reports whether this pool enforces a short rolling window check (defaults to true).
@@ -960,6 +961,9 @@ func (c *Config) Validate() error {
 	for name, pool := range c.Pools {
 		if v := pool.EffectiveWeeklyHours(); math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
 			errs = append(errs, fmt.Errorf("pools.%s.weekly_hours must be finite and positive (got %v)", name, v))
+		}
+		if v := pool.ShortWeeklyRatioPercent; v != nil && (math.IsNaN(*v) || *v <= 0 || *v > 100) {
+			errs = append(errs, fmt.Errorf("pools.%s.short_weekly_ratio_percent must be a number in (0, 100] (got %v)", name, *v))
 		}
 		if v := pool.ReservePercent; math.IsNaN(v) || v < 0 || v > 100 {
 			errs = append(errs, fmt.Errorf("pools.%s.reserve_percent must be between 0 and 100 (got %v)", name, v))

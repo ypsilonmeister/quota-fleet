@@ -109,11 +109,17 @@ For one example of a collection script (a reference sample, not a supported comp
 | `weekly.reset_at` | string (RFC3339) \| `null` | Optional | Weekly reset timestamp. Empty string `""` is invalid; use `null` or omit when unknown. |
 | `weekly.reset_at_approx` | boolean | Optional (default `false`) | `true` marks an estimated reset timestamp (treated as unknown for candidate ordering). |
 | `short` | object \| `null` | Optional | Canonical missing form for producers is `null` or omitted key. Any type other than object or `null` is a schema violation. |
-| `short.applicable` | boolean | Optional (default `true`) | Must be boolean. When `false`, combining it with `remaining_percent`, `reset_at`, `reset_at_approx`, or `window` (even with `null` values) is a file-wide schema violation (`snapshot_error`). Cross-checked against `fleet.yaml` `pools.<name>.short_window`. |
+| `short.applicable` | boolean | Optional (default `true`) | Must be boolean. When `false`, combining it with `remaining_percent`, `reset_at`, `reset_at_approx`, `window`, `weekly_ratio_percent`, or `weekly_ratio_source` (even with `null` values) is a file-wide schema violation (`snapshot_error`). Cross-checked against `fleet.yaml` `pools.<name>.short_window`. |
 | `short.remaining_percent` | integer (`0..100`) \| `null` / omitted | Normalized on receive | When present and non-null, must be a strict JSON integer `0..100` (out-of-range or wrong type is a file-wide schema violation). When `short` is an object with `applicable != false` and `remaining_percent` is omitted or `null`, the receiver normalizes it to missing (`short_window_missing` for that pool only, not a file-wide error). |
 | `short.reset_at` | string (RFC3339) \| `null` | Optional | Short window reset timestamp. Empty string `""` is invalid. |
 | `short.reset_at_approx` | boolean | Optional (default `false`) | `true` marks an estimated reset timestamp. |
 | `short.window` | string | Optional (default `"5h"`) | Non-empty label (e.g. `"5h"`, `"1h"`, `"24h"`). |
+| `short.weekly_ratio_percent` | number \| `null` | Optional | Full short-window allowance as a percentage of the weekly allowance. Accepts decimals in `(0, 100]`. |
+| `short.weekly_ratio_source` | string \| `null` | Optional | Source identifier matching `^[a-z0-9_-]{1,32}$`, for example `measured`. |
+
+The dashboard reads the ratio from the usage snapshot, falling back to the optional
+`pools.<name>.short_weekly_ratio_percent` in `fleet.yaml` (also in `(0, 100]`).
+Both fields are display metadata and are excluded from quota decisions.
 
 ### Strict decoding and fault isolation
 

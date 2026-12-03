@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -828,5 +829,32 @@ func TestParseUsageJSONV1ResetTimesPreserved(t *testing.T) {
 				t.Errorf("%s: err=%v (code=%s), want schema_violation", tc.name, err, ParseErrorCode(err))
 			}
 		})
+	}
+}
+
+func TestDecodeShortWeeklyRatio(t *testing.T) {
+	for _, raw := range []string{
+		`{"weekly_ratio_percent":0}`,
+		`{"weekly_ratio_percent":-5}`,
+		`{"weekly_ratio_percent":100.1}`,
+		`{"weekly_ratio_percent":"16"}`,
+		`{"weekly_ratio_percent":true}`,
+		`{"weekly_ratio_percent":1e400}`,
+		`{"weekly_ratio_source":"Bad source"}`,
+		`{"weekly_ratio_source":""}`,
+		`{"weekly_ratio_source":42}`,
+		`{"applicable":false,"weekly_ratio_percent":null}`,
+		`{"applicable":false,"weekly_ratio_source":null}`,
+	} {
+		var ps PoolSnapshot
+		if err := decodeShortV1("test", json.RawMessage(raw), &ps); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"weekly_ratio_percent":null,"weekly_ratio_source":null}`} {
+		var ps PoolSnapshot
+		if err := decodeShortV1("test", json.RawMessage(raw), &ps); err != nil || ps.ShortWeeklyRatioPercent != nil || ps.ShortWeeklyRatioSource != "" {
+			t.Errorf("expected absent metadata for %s, got %+v, %v", raw, ps, err)
+		}
 	}
 }
