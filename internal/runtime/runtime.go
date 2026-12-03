@@ -199,6 +199,7 @@ func New(opts Options) (*Runtime, error) {
 		logger.Printf("WARNING: %s", w)
 	}
 	chainDriver := NewChainDriver(ChainDriverOptions{
+		Config:         opts.Config,
 		Store:          opts.Store,
 		Admission:      adm,
 		Notifier:       notifier,

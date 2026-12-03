@@ -794,6 +794,7 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 				tc.evaluatorFailed,
 				tc.lastError,
 				tc.now,
+				nil,
 			)
 			if got.Pattern != tc.wantPat {
 				t.Fatalf("pattern = %q, want %q", got.Pattern, tc.wantPat)

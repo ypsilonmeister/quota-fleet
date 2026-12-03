@@ -33,6 +33,8 @@ func (s ChainRunStatus) Valid() bool {
 
 // Chain step names (C1 fixed shape).
 const (
+	ChainKindJob       = "job"
+	ChainKindPublish   = "gh_pr_ready"
 	ChainStepImplement = "implement"
 	ChainStepReview    = "review"
 	ChainStepFix       = "fix"
@@ -91,6 +93,7 @@ func ChainStepRequestID(runID string, seq int) string {
 
 // ChainRun is a row of chain_runs.
 type ChainRun struct {
+	PublishRepoID     string
 	ID                string
 	RequestID         string
 	Owner             string
@@ -115,6 +118,7 @@ type ChainRun struct {
 
 // ChainStep is a row of chain_steps.
 type ChainStep struct {
+	Kind           string
 	RunID          string
 	Seq            int
 	Step           string
@@ -131,6 +135,9 @@ type ChainStep struct {
 // ChainArtifact is a row of chain_artifacts: the review verdict captured by Shepherd in
 // the same transaction that completed the review job (docs/22 §7).
 type ChainArtifact struct {
+	Repo           string
+	PR             int
+	PublishTarget  bool
 	JobID          int64
 	RunID          string
 	Seq            int
@@ -164,9 +171,11 @@ func (n ChainNotification) EventID() string {
 // ChainSnapshot is everything the branch function may look at for one run: the run row,
 // the step at current_seq and the entity that step points to.
 type ChainSnapshot struct {
-	Run  *ChainRun
-	Step *ChainStep // nil when chain_steps(current_seq) does not exist
-	Job  *Job       // the step's job (nil when job_id is NULL or the row is missing)
+	Target  *ChainPublishTarget
+	Publish *ChainPublish
+	Run     *ChainRun
+	Step    *ChainStep // nil when chain_steps(current_seq) does not exist
+	Job     *Job       // the step's job (nil when job_id is NULL or the row is missing)
 	// JobMissing is true when job_id is set but no jobs row exists.
 	JobMissing bool
 	Held       *HeldJob // the step's hold (nil when held_id is NULL or the row is missing)
@@ -199,6 +208,19 @@ func (s ChainSnapshot) OwnershipProblem() string {
 		return problem
 	}
 	st := s.Step
+	if st.Kind == ChainKindPublish {
+		p, a := s.Publish, s.Artifact
+		if s.Run.DefinitionVersion != 2 || st.Step != ChainStepPublish || st.JobID != nil || st.HeldID != "" ||
+			p == nil || p.RunID != s.Run.ID || p.Seq != st.Seq || p.ReviewSeq != st.Seq-1 ||
+			st.DecidedFromSeq == nil || *st.DecidedFromSeq != p.ReviewSeq || st.DecidedBranch != ChainBranchOKToMerge ||
+			st.RequestID != ChainStepRequestID(s.Run.ID, st.Seq) || s.Target == nil || s.Target.Status != ChainArtifactCaptured || s.Target.PR != p.PR || p.RepoID != s.Run.PublishRepoID ||
+			a == nil || a.RunID != p.RunID || a.Seq != p.ReviewSeq || a.Verdict != ChainBranchOKToMerge ||
+			a.Status != ChainArtifactCaptured || a.Repo != p.Repo || a.PR != p.PR || a.RawSHA256 != p.VerdictHash ||
+			a.ReviewedCommit != p.ExpectedSHA {
+			return fmt.Sprintf("invalid publish ownership at seq %d", st.Seq)
+		}
+		return ""
+	}
 	owned := func(j *Job, allowUnowned bool) bool {
 		if j.ChainRunID == "" {
 			return allowUnowned
@@ -264,7 +286,7 @@ func (s ChainSnapshot) Fingerprint() string {
 		if s.Step.JobID != nil {
 			jobID = *s.Step.JobID
 		}
-		fmt.Fprintf(&b, "step=%d:%s:%d job=%d held=%s;", s.Step.Seq, s.Step.Step, s.Step.Round, jobID, s.Step.HeldID)
+		fmt.Fprintf(&b, "step=%d:%s:%d job=%d held=%s kind=%s;", s.Step.Seq, s.Step.Step, s.Step.Round, jobID, s.Step.HeldID, s.Step.Kind)
 	} else {
 		b.WriteString("step=none;")
 	}
@@ -292,6 +314,12 @@ func (s ChainSnapshot) Fingerprint() string {
 	}
 	if s.Artifact != nil {
 		fmt.Fprintf(&b, "artifact=%s:%s:%s:%d;", s.Artifact.Status, s.Artifact.RawSHA256, s.Artifact.RunID, s.Artifact.Seq)
+	}
+	if s.Target != nil {
+		fmt.Fprintf(&b, "target=%+v;", *s.Target)
+	}
+	if s.Publish != nil {
+		fmt.Fprintf(&b, "publish=%s:%s;", s.Publish.State, s.Publish.AttemptID)
 	}
 	return b.String()
 }
@@ -329,6 +357,7 @@ func (d ChainDecision) Key() string {
 
 // ChainStepWrite describes the jobs or held_jobs row to create for a new step.
 type ChainStepWrite struct {
+	Publish *ChainPublish
 	// Params is the job payload after admission. RequestID, ParentID and Draft are set by
 	// the Store.
 	Params CreateJobParams
@@ -371,6 +400,7 @@ type AdvanceChainResult struct {
 
 // CreateChainRunParams registers a run and its first step in one transaction.
 type CreateChainRunParams struct {
+	PublishRepoID     string
 	RequestID         string
 	Owner             string
 	Title             string
@@ -403,6 +433,7 @@ type ListChainRunsPage struct {
 
 // CancelChainRunResult reports POST /chains/{id}/cancel.
 type CancelChainRunResult struct {
+	PublishMayRun    bool
 	Run              *ChainRun
 	AlreadyCancelled bool
 	// RunningJobID is set when the current step's job was claimed and was left running.

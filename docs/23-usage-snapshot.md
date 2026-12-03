@@ -143,7 +143,7 @@ In this table `weekly == 0` means a weekly `0%` whose window has not expired. An
 
 A quota window may not roll over until it is next used (for example, Claude's 5-hour window). Until then the usage source keeps returning the old window: `0%` remaining with a `reset_at` that has already passed. The quota has in fact recovered, and holding on that value would also hold the very job that would start the new window.
 
-**The remaining percentage of a window whose reset time has passed is not used to judge exhaustion.**
+**A reset time in the past clears exhaustion for a window with an observed `0%`.**
 
 - A window is expired when its `reset_at` is **earlier than the evaluation time** (`reset_at < now`). The comparison uses the evaluator's clock (`--now` for `gate check` and `usage validate`), not `measured_at`. A `reset_at` equal to `now` is not expired.
 - It applies to the weekly and the short window **independently**: a pool with an expired weekly `0%` and a running short `0%` is still `exhausted` by the short window.
@@ -193,18 +193,36 @@ Among healthy measured candidates:
 
 Configure `quota.usage_format: legacy | v1` in `fleet.yaml` (default: `"legacy"`). There is no `auto` mode.
 
-- **`usage_format: legacy` (default)**: Preserves all existing runtime behavior (empty `usage_file` allowed on startup with warning, legacy `resetBefore`, legacy hold rules, unmeasured alt bypass on snapshot error, `json.Unmarshal` legacy parsing when `schema_version` key is absent) while rejecting any JSON with a `schema_version` key (no fallback) and logging `legacy_compat_diff` diagnostics.
+- **`usage_format: legacy` (default)**: Preserves all existing runtime behavior (empty `usage_file` allowed on startup with warning, legacy `resetBefore`, legacy hold rules, `json.Unmarshal` legacy parsing when `schema_version` key is absent) while rejecting any JSON with a `schema_version` key (no fallback) and logging `legacy_compat_diff` diagnostics.
 - **`usage_format: v1`**:
   - `config.Validate()` fails fast if `gate_mode` is `dry-run` or `enforce`, at least one measured pool exists, and `usage_file` is empty.
   - Registration follows strict 6-step evaluation order:
     - **Step 0**: No candidates → skip Gate (pass, log unmapped warning).
     - **Step 1**: Verify **all** candidates exist in `fleet.yaml` `pools:` **before** bypass or snapshot load. If any candidate is undefined: `enforce` immediately rejects (`HTTP 400 Bad Request` / Chain Driver `admission_rejected`), `dry-run` passes and records `unknown` / `pool_not_configured`.
-    - **Step 2**: Primary pool is `unmeasured: true`, OR primary is empty and all `alt_pools` are defined `unmeasured: true` → bypass without reading usage file.
+    - **Step 2**: Apply the [unmeasured bypass rules](#unmeasured-pools-in-registration-and-release) before loading the usage file.
     - **Step 3**: Load snapshot and evaluate all candidates (ranks 1–11).
     - **Step 4**: Healthy measured candidate exists → select best by v1 weekly reset order.
-    - **Step 5**: Detour to `unmeasured: true` alt **only** when there is at least one measured candidate and **every** measured candidate is definitively `exhausted` (`len(unknown) == 0`).
+    - **Step 5**: Apply the [unmeasured alternative rules](#unmeasured-pools-in-registration-and-release).
     - **Step 6**: Hold (fail-closed) in `enforce` / record in `dry-run` with rank-prioritized primary reason.
   - **Held jobs after config changes (periodic & manual release unified)**: Stored `(held.Pool, held.AltPools)` are preserved and evaluated against current `fleet.yaml` attributes. Empty candidates or all-deleted candidates cannot be released (`no_candidate_pools` / `pool_not_configured`). If stored primary `held.Pool` is changed to `unmeasured: true`, bypass release to `held.Pool` is permitted even if some `alt_pools` were removed (with a warning). On partial deletion of measured candidates, remaining healthy measured candidates can still release (with a warning), while deleted candidates stay `unknown` (`pool_not_configured`) and prevent unmeasured-alt detour.
+
+### Unmeasured pools in registration and release
+
+An available unmeasured pool is configured with `unmeasured: true` and has no active cooldown.
+
+| Candidates | Legacy | Schema v1 |
+| --- | --- | --- |
+| Available unmeasured primary | Bypass measurement and select the primary. | Bypass measurement and select the primary after the applicable pool configuration checks. |
+| No primary and all alternatives are configured as unmeasured | Select the first available alternative. | Select the first available alternative. |
+| Available unmeasured alternative alongside measured candidates | Prefer a healthy measured candidate, then fall back to the unmeasured alternative. Stale measurements and snapshot read errors still allow this fallback. | Prefer a healthy measured candidate. An unmeasured alternative is eligible when the measured candidates are exhausted or cooling down and no candidate is `unknown`. Stale measurements and snapshot read errors can leave measured candidates `unknown`. |
+
+| Snapshot reads | Legacy | Schema v1 |
+| --- | --- | --- |
+| Registration Gate evaluation | Skips the read for an available unmeasured primary or when all candidates are configured as unmeasured. | Uses the same skip rules after checking candidate configuration. |
+| Periodic release | Loads the snapshot once per sweep with held jobs, including for an unmeasured primary. This preserves the audit measurement time when available and logs a warning when release bypasses a snapshot error. | Skips the per-job read for a configured unmeasured primary, an empty primary with only configured unmeasured alternatives, no candidates, or all candidates removed from config. |
+| Manual release | Skips the read for a configured unmeasured primary. | Uses the same per-job skip rules as periodic v1 release. |
+
+With cooldown enabled for an unmeasured primary, a configured measured alternative can require a read during release. A periodic sweep can also read the snapshot for cooldown maintenance before evaluating individual jobs.
 
 ## 6. CLI verification & side-by-side comparison
 

@@ -239,9 +239,13 @@ func (e *chainEnv) createDefinedRun(d *chain.Definition) *store.ChainRun {
 	if err != nil || reject != nil {
 		e.t.Fatalf("PlanStep: %v %v", err, reject)
 	}
+	repoID := ""
+	if d.Version == 2 {
+		repoID = "repo-node"
+	}
 	run, created, err := e.st.CreateChainRun(e.ctx, store.CreateChainRunParams{
 		RequestID: d.RequestID, Owner: "owner", Title: d.Title, Scope: d.Scope,
-		DefinitionJSON: js, DefinitionHash: hash, DefinitionVersion: chain.DefinitionVersion,
+		DefinitionJSON: js, DefinitionHash: hash, DefinitionVersion: d.EffectiveVersion(), PublishRepoID: repoID,
 		MaxRounds: d.MaxRounds, MaxSteps: chain.MaxSteps(d.MaxRounds), RunID: runID,
 		FirstStep: store.ChainStepImplement, First: first,
 	})

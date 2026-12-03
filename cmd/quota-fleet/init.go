@@ -175,7 +175,7 @@ hosts:
 #   usage_format: "v1"        # legacy (default) | v1
 #   stale_after: "45m"        # tune from measured collect + sync latency
 #   gate_mode: "dry-run"      # off | dry-run | enforce
-`, instanceID, filepath.Join(cwd, ".quota-fleet"), config.DefaultAPIListen, coordinatorToken, strings.Join(config.AllAPIScopes, ", "), watchToken, config.ScopeRead, config.RuntimeAdapterSSH, config.EvaluatorModeTypedOnly, config.DefaultMaxClaimed, config.DefaultAttemptsCap, cwd, agentsYAML)
+`, instanceID, filepath.Join(cwd, ".quota-fleet"), config.DefaultAPIListen, coordinatorToken, strings.Join(config.DefaultAPIScopes, ", "), watchToken, config.ScopeRead, config.RuntimeAdapterSSH, config.EvaluatorModeTypedOnly, config.DefaultMaxClaimed, config.DefaultAttemptsCap, cwd, agentsYAML)
 }
 
 func detectInitAgents() []string {

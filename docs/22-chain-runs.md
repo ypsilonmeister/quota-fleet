@@ -178,3 +178,46 @@ chains:
 - Linux リモート用の `ReadFileNoFollow` のコマンドはローカルの sh（dash・bash）で、最終要素の読み取りを python3（3.14）と perl（5.40）のそれぞれに固定して、差し替えの注入を含めて実行した。SSH 越しの実ホストでは動かしていない。python3 も perl もないホスト（BusyBox だけの最小環境など）では verdict を読めず（exit 5）、工程は `verdict_unavailable` で停止する。perl に Time::HiRes がない場合（Debian 系で perl-base だけのとき）、読み取り後の mtime・ctime 比較は秒単位になる。Windows の C#・PowerShell は組み立てのみ確認し、実ホストでのコンパイル・実行は未確認。
 - 実エージェントを使ったチェーンの実運用（v2 §14 の 4）は未実施。
 - Webhook 失敗時の再送は `CheckedReporter` を返すテスト用 Notifier で確認した。実 Webhook 受け手での重複排除は未確認。
+
+## 13. v2 の publish
+
+`definition_version: 2` の最終工程は、GitHub.com の PR を Ready for review にする `gh_pr_ready`。既存の v1 は `definition_version` を省略するか `1` とし、publish もジョブとして登録する。v2 ではトップレベルに `publish_repo: owner/repo` を指定し、`steps.publish` を次の形にする。implement・review・fix と workspace は従来の雛形を使う。
+
+```yaml
+definition_version: 2
+publish_repo: owner/repo
+steps:
+  publish:
+    action: gh_pr_ready
+```
+
+- implement の指示には `{{publish_target.path}}` と `{{publish_target.nonce}}` が必要。PR を作成したら、そのパスに `{"schema":"qf.publish-target/1","run_id":"…","seq":1,"nonce":"…","pr":17}` を書く。run ID は `{{run.id}}` で展開できる。Shepherd は通常の受け入れ条件に合格した後に読み、ジョブ完了と同時に PR 番号を DB に保存する。番号は fix を挟んでも固定される。欠損・不正・手動 complete は `publish_target_unavailable` で停止する。
+- review の指示には既存の `{{verdict.path}}`・`{{verdict.nonce}}` に加えて、`{{publish.repo}}`・`{{publish.pr}}` が必要。レビュー対象の PR とコミットを確かめ、§7 の verdict に `repo`・`pr` を追加して `schema` を `qf.review-verdict/2` にする。保存済みの `ok_to_merge` が確定済みの repo と PR に一致すると publish に進む。
+- serve は GitHub API だけで repository ID・PR・OPEN・head SHA を照合する。Draft なら送信予定を DB に記録して一度だけ Ready 化を要求し、事後照合する。先に取り消された場合は送信を止める。送信予定の確定後に取消や再起動が起きた場合は読み取りで照合する。成功応答の後に Draft が観測された場合は `publish_target_changed` で停止する。API は期待 SHA を更新条件として受け取らないため、競合の検出は事前・事後の観測範囲に限られる。［[GitHub GraphQL の入力仕様](https://docs.github.com/en/graphql/reference/pulls#markpullrequestreadyforreviewinput)］
+- `chain show` の publish 工程に状態・期待 SHA・観測 SHA・理由を表示する。取消後の Ready 化または結果不明は、取消済みの状態を保ったまま `chain_publish_cancel_outcome` で通知する。
+
+### serve の設定
+
+既定は無効。許可 repo にのみインストールした専用 GitHub App に Pull requests の書き込み権限を付与する。serve はアクションごとに対象 repo と権限を絞った installation token を取得する。［[GitHub App の installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)］
+
+```yaml
+chains:
+  publish:
+    enabled: true
+    app_id: 123
+    installation_id: 456
+    private_key_file: /etc/quota-fleet/publish-app.pem
+    repositories:
+      owner/repo:
+        node_id: R_…
+        tokens: [chain-publisher]
+api:
+  tokens:
+    - name: chain-publisher
+      token: "<管理者が配備する登録用トークン>"
+      scopes: [read, register, publish]
+```
+
+serve の専用 UID だけが鍵を読めるようにし、ワーカーから鍵・DB・serve のプロセス環境にアクセスできない構成で使う。同じ DB を使う serve は単一の設定世代で運用し、許可変更時は旧設定の serve を停止してから切り替える。新規 v2 登録と送信前の工程を止めるには `enabled: false` に切り替える。送信予定を記録済みの工程を照合できるよう、v2 対応の serve と App の読み取り経路を残す。
+
+本番導入前に検証用 repo で App の実効権限、serve とワーカーの権限分離、Ready 化と通知の到達を確認する。

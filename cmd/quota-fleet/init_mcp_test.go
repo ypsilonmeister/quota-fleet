@@ -69,7 +69,7 @@ func TestCLIInitCreatesMinimalSecureConfigAndGuardsOverwrite(t *testing.T) {
 		t.Error("init generated a legacy api.token")
 	}
 	wantScopes := map[string][]string{
-		"coordinator": config.AllAPIScopes,
+		"coordinator": config.DefaultAPIScopes,
 		"watch":       {config.ScopeRead},
 	}
 	if len(cfg.API.Tokens) != len(wantScopes) {

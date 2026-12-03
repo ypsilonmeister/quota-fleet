@@ -1,2 +1,9 @@
 # GoReleaser output
 /dist/
+
+# Local Docker Compose runtime mounts (config, state, usage, SSH keys, workspaces)
+/docker/config/
+/docker/state/
+/docker/usage/
+/docker/ssh/
+/docker/workspace/

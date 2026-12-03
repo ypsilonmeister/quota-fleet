@@ -238,7 +238,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 
 	tokens := make([]apiToken, 0, len(opts.Tokens)+1)
 	if opts.Token != "" {
-		allScopes, allScopeSet := normalizeScopes(config.AllAPIScopes)
+		allScopes, allScopeSet := normalizeScopes(config.DefaultAPIScopes)
 		tokens = append(tokens, apiToken{
 			name:     config.LegacyTokenName,
 			token:    opts.Token,
@@ -404,7 +404,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
-	allScopes, allScopeSet := normalizeScopes(config.AllAPIScopes)
+	allScopes, allScopeSet := normalizeScopes(config.DefaultAPIScopes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(s.tokens) == 0 {
 			if s.requireAuth {

@@ -42,6 +42,7 @@ var ErrInvalidDefinition = errors.New("invalid chain definition")
 // parent_id, draft, host/workdir, chain columns) is decided by the server; unknown keys
 // are rejected.
 type StepTemplate struct {
+	Action             string   `json:"action,omitempty"`
 	Title              string   `json:"title"`
 	Agent              string   `json:"agent"`
 	Model              string   `json:"model,omitempty"`
@@ -72,6 +73,8 @@ type Workspace struct {
 
 // Definition is the POST /chains body (docs/22 §3.1).
 type Definition struct {
+	Version         int       `json:"definition_version,omitempty"`
+	PublishRepo     string    `json:"publish_repo,omitempty"`
 	RequestID       string    `json:"request_id"`
 	Title           string    `json:"title"`
 	Scope           string    `json:"scope,omitempty"`
@@ -111,6 +114,44 @@ func ParseDefinition(raw []byte, maxRoundsCap int) (*Definition, error) {
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: trailing data after the definition", ErrInvalidDefinition)
+	}
+	// Check the action object before normalization so even empty job fields are rejected.
+	var wire struct {
+		Version json.RawMessage            `json:"definition_version"`
+		Repo    json.RawMessage            `json:"publish_repo"`
+		Steps   map[string]json.RawMessage `json:"steps"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return nil, ErrInvalidDefinition
+	}
+	if len(wire.Version) != 0 && d.Version != 1 && d.Version != 2 {
+		return nil, fmt.Errorf("%w: unsupported definition_version", ErrInvalidDefinition)
+	}
+	for name, step := range wire.Steps {
+		if d.Version == 2 && name == store.ChainStepPublish {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(step, &fields); err != nil {
+			return nil, ErrInvalidDefinition
+		}
+		for k := range fields {
+			if strings.EqualFold(k, "action") {
+				return nil, fmt.Errorf("%w: action is only allowed on v2 publish", ErrInvalidDefinition)
+			}
+		}
+	}
+	if d.Version == 2 {
+		fields, err := decodeStrictObject(wire.Steps[store.ChainStepPublish], []string{"action"})
+		if err != nil || len(fields) != 1 || d.Steps.Publish == nil || d.Steps.Publish.Action != "gh_pr_ready" || !repoPattern.MatchString(d.PublishRepo) || strings.HasSuffix(d.PublishRepo, "/.") || strings.HasSuffix(d.PublishRepo, "/..") {
+			return nil, fmt.Errorf("%w: v2 requires publish_repo and steps.publish.action=gh_pr_ready", ErrInvalidDefinition)
+		}
+		d.PublishRepo = strings.ToLower(d.PublishRepo)
+	} else {
+		if len(wire.Repo) != 0 {
+			return nil, fmt.Errorf("%w: publish_repo requires v2", ErrInvalidDefinition)
+		}
+		d.Version = 0
 	}
 	if err := d.normalize(maxRoundsCap); err != nil {
 		return nil, err
@@ -168,7 +209,13 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		return fmt.Errorf("%w: workspace.workdir is required (all steps share it)", ErrInvalidDefinition)
 	}
 	for _, name := range []string{store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish} {
+		if name == store.ChainStepPublish && d.Version == 2 {
+			continue
+		}
 		t := d.Step(name)
+		if t != nil && t.Action != "" {
+			return fmt.Errorf("%w: action is only allowed on v2 publish", ErrInvalidDefinition)
+		}
 		if t == nil {
 			return fmt.Errorf("%w: steps.%s is required", ErrInvalidDefinition, name)
 		}
@@ -196,8 +243,20 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		for _, field := range []struct{ name, text string }{
 			{"title", t.Title}, {"instructions", t.Instructions}, {"acceptance_criteria", t.AcceptanceCriteria},
 		} {
-			if _, err := Expand(field.text, placeholderVars(name)); err != nil {
+			if _, err := Expand(field.text, placeholderVars(name, d.Version)); err != nil {
 				return fmt.Errorf("%w: steps.%s.%s: %v", ErrInvalidDefinition, name, field.name, err)
+			}
+		}
+	}
+	if d.Version == 2 {
+		for _, v := range []string{"publish_target.path", "publish_target.nonce"} {
+			if !mentions(d.Steps.Implement.Instructions, v) {
+				return fmt.Errorf("%w: implement instructions require {{%s}}", ErrInvalidDefinition, v)
+			}
+		}
+		for _, v := range []string{"publish.repo", "publish.pr"} {
+			if !mentions(d.Steps.Review.Instructions, v) {
+				return fmt.Errorf("%w: review instructions require {{%s}}", ErrInvalidDefinition, v)
 			}
 		}
 	}
@@ -239,6 +298,29 @@ func VerdictPath(runID string, seq int) string {
 	return ".qf-chain/" + runID + "/" + strconv.Itoa(seq) + "/verdict.json"
 }
 
+func (t StepTemplate) MarshalJSON() ([]byte, error) {
+	if t.Action != "" {
+		return json.Marshal(struct {
+			Action string `json:"action"`
+		}{t.Action})
+	}
+	type plain StepTemplate
+	return json.Marshal(plain(t))
+}
+
+func (d Definition) EffectiveVersion() int {
+	if d.Version == 2 {
+		return 2
+	}
+	return 1
+}
+
+func PublishTargetPath(runID string, seq int) string {
+	return strings.TrimSuffix(VerdictPath(runID, seq), "verdict.json") + "publish-target.json"
+}
+
+var repoPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9_.-]{1,100}$`)
+
 var placeholderRe = regexp.MustCompile(`\{\{(.*?)\}\}`)
 
 func mentions(text, name string) bool {
@@ -262,8 +344,18 @@ func allowedVars(step string) []string {
 	return vars
 }
 
-func placeholderVars(step string) map[string]string {
+func placeholderVars(step string, version int) map[string]string {
 	out := map[string]string{}
+	if version == 2 {
+		switch step {
+		case store.ChainStepImplement:
+			out["publish_target.path"] = "x"
+			out["publish_target.nonce"] = "x"
+		case store.ChainStepReview:
+			out["publish.repo"] = "x"
+			out["publish.pr"] = "x"
+		}
+	}
 	for _, v := range allowedVars(step) {
 		out[v] = "x"
 	}
@@ -299,6 +391,7 @@ type StepInput struct {
 	PrevJobID      int64      // 0 for the first step
 	VerdictNonce   string
 	ReviewedCommit string
+	PublishPR      int
 }
 
 // BuildStepParams expands the step template into job parameters. RequestID and ParentID
@@ -316,6 +409,16 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 	}
 	if in.PrevJobID > 0 {
 		vars["prev.job_id"] = strconv.FormatInt(in.PrevJobID, 10)
+	}
+	if d.Version == 2 {
+		switch in.Step {
+		case store.ChainStepImplement:
+			vars["publish_target.path"] = PublishTargetPath(in.Run.ID, in.Seq)
+			vars["publish_target.nonce"] = in.VerdictNonce
+		case store.ChainStepReview:
+			vars["publish.repo"] = d.PublishRepo
+			vars["publish.pr"] = strconv.Itoa(in.PublishPR)
+		}
 	}
 	switch in.Step {
 	case store.ChainStepReview:

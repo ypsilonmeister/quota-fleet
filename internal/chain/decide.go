@@ -34,7 +34,7 @@ func Decide(s store.ChainSnapshot, now time.Time, stallAfter time.Duration) stor
 		return stop(store.ChainStopInternalInconsistency, fmt.Sprintf("chain_steps(seq=%d) does not exist", run.CurrentSeq))
 	}
 	st := s.Step
-	if st.JobID == nil && st.HeldID == "" {
+	if st.Kind != store.ChainKindPublish && st.JobID == nil && st.HeldID == "" {
 		return stop(store.ChainStopInternalInconsistency, fmt.Sprintf("step %d has neither job_id nor held_id", st.Seq))
 	}
 	if s.JobMissing {
@@ -44,6 +44,9 @@ func Decide(s store.ChainSnapshot, now time.Time, stallAfter time.Duration) stor
 		return stop(store.ChainStopInternalInconsistency, problem) // R10/R12: ownership
 	}
 
+	if st.Kind == store.ChainKindPublish {
+		return wait()
+	}
 	if st.JobID != nil {
 		job := s.Job
 		if job == nil {
@@ -95,6 +98,9 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 	}
 	switch st.Step {
 	case store.ChainStepImplement:
+		if run.DefinitionVersion == 2 && (s.Target == nil || s.Target.Seq != st.Seq || s.Target.JobID != s.Job.ID || s.Target.Status != store.ChainArtifactCaptured) {
+			return stop("publish_target_unavailable", "implement did not capture a valid PR number")
+		}
 		return advance(store.ChainStepReview, 1, store.ChainBranchDone) // R2
 	case store.ChainStepFix:
 		return advance(store.ChainStepReview, run.Round, store.ChainBranchDone) // R2
@@ -110,6 +116,12 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 		}
 		if a.RunID != run.ID || a.Seq != st.Seq {
 			return stop(store.ChainStopVerdictUnavailable, "captured verdict belongs to another step") // R4
+		}
+		if run.DefinitionVersion == 2 {
+			d, err := DecodeStored(run.DefinitionJSON)
+			if err != nil || s.Target == nil || s.Target.Status != store.ChainArtifactCaptured || a.Repo != d.PublishRepo || a.PR != s.Target.PR {
+				return stop(store.ChainStopVerdictUnavailable, "verdict does not match frozen publish target")
+			}
 		}
 		switch a.Verdict {
 		case store.ChainBranchOKToMerge:
