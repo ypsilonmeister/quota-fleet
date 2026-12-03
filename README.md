@@ -166,6 +166,9 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
 
 ## Quickstart
 
+For a first-time, single-PC Docker Compose setup, follow the
+[installation guide for agents](INSTALL_FOR_AGENTS.md).
+
 The steps below run the server, so follow them on Linux (including Windows
 WSL2). See [Supported OS boundaries](#supported-os-boundaries-v1) for what each
 OS can do.
