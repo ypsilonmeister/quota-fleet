@@ -57,6 +57,9 @@ services:
       - ${FLEET_WORKSPACE_DIR:-./docker/workspace}:/workspace
       # Public key authorizing SSH connections from the serve container.
       - ${FLEET_WORKER_AUTHORIZED_KEYS:-./docker/ssh/id_ed25519.pub}:/run/quota-fleet-ssh/authorized_keys:ro
+      # Persistent SSH host keys so recreating/rebuilding the worker keeps the same
+      # host identity and does not break serve's known_hosts (strict_host_key_checking=accept-new).
+      - worker_ssh_host_keys:/etc/ssh/host_keys
       # Agent configuration and login credentials mounted from the host.
       # Login credentials are NOT included in the worker image; they reside on
       # these host volumes so they stay outside image layers and persist across rebuilds.
@@ -73,3 +76,6 @@ services:
 networks:
   fleet:
     driver: bridge
+
+volumes:
+  worker_ssh_host_keys:

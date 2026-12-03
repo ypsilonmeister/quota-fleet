@@ -50,12 +50,16 @@ RUN if [ "${INSTALL_CLAUDE_CODE}" = "true" ]; then \
 # keeping password authentication disabled in sshd_config.
 RUN groupmod -n fleet node \
     && usermod -l fleet -d /home/fleet -m -s /bin/bash -p '*' node \
-    && mkdir -p /run/sshd /workspace /home/fleet/.ssh /home/fleet/.claude /home/fleet/.codex /home/fleet/.config/gh \
-    && chmod 700 /home/fleet/.ssh \
+    && mkdir -p /run/sshd /etc/ssh/host_keys /workspace /home/fleet/.ssh /home/fleet/.claude /home/fleet/.codex /home/fleet/.config/gh \
+    && chmod 700 /etc/ssh/host_keys /home/fleet/.ssh \
     && chown -R fleet:fleet /workspace /home/fleet
 
-# Harden sshd: pubkey-only auth, no root login, restricted to the "fleet" user.
+# Harden sshd: pubkey-only auth, no root login, restricted to the "fleet" user,
+# and load host keys from /etc/ssh/host_keys so they persist across container recreations.
 RUN printf '%s\n' \
+    'HostKey /etc/ssh/host_keys/ssh_host_rsa_key' \
+    'HostKey /etc/ssh/host_keys/ssh_host_ecdsa_key' \
+    'HostKey /etc/ssh/host_keys/ssh_host_ed25519_key' \
     'PermitRootLogin no' \
     'PasswordAuthentication no' \
     'KbdInteractiveAuthentication no' \
@@ -70,8 +74,8 @@ RUN chmod 755 /usr/local/bin/worker-entrypoint.sh
 
 EXPOSE 22
 
-# Mount workspace and host agent config/credentials at runtime.
-VOLUME ["/workspace", "/home/fleet/.claude", "/home/fleet/.codex", "/home/fleet/.config/gh"]
+# Mount workspace, persistent SSH host keys, and host agent config/credentials at runtime.
+VOLUME ["/workspace", "/etc/ssh/host_keys", "/home/fleet/.claude", "/home/fleet/.codex", "/home/fleet/.config/gh"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD pgrep -x sshd >/dev/null || exit 1
