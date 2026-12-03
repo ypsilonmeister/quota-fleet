@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,22 @@ import (
 
 func TestCLIInitCreatesMinimalSecureConfigAndGuardsOverwrite(t *testing.T) {
 	dir := t.TempDir()
+	workdir := t.TempDir()
+	t.Chdir(workdir)
+	workdir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	t.Setenv("PATH", binDir)
+	codex := "codex"
+	if runtime.GOOS == "windows" {
+		codex += ".exe"
+		t.Setenv("PATHEXT", ".EXE")
+	}
+	if err := os.WriteFile(filepath.Join(binDir, codex), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cfgPath := filepath.Join(dir, "fleet.yaml")
 
 	var out, errBuf bytes.Buffer
@@ -92,15 +109,17 @@ func TestCLIInitCreatesMinimalSecureConfigAndGuardsOverwrite(t *testing.T) {
 	if localHost.Transport != "local" || localHost.OS != "linux" {
 		t.Errorf("hosts.local = %+v, want transport=local os=linux", localHost)
 	}
-	for _, agentName := range []string{"claude", "codex", "agy"} {
-		a, ok := cfg.Agents[agentName]
-		if !ok {
-			t.Errorf("expected agents.%s to be defined", agentName)
-			continue
-		}
-		if strings.TrimSpace(a.Launch) == "" {
-			t.Errorf("agents.%s.launch must not be empty", agentName)
-		}
+	if len(cfg.Agents) != 1 {
+		t.Errorf("expected only the Codex CLI, got %v", cfg.AllAgents())
+	}
+	if errBuf.Len() != 0 {
+		t.Errorf("unexpected init stderr with Codex on PATH: %q", errBuf.String())
+	}
+	if cfg.StateDir != filepath.Join(workdir, ".quota-fleet") || localHost.WorkdirRoot != workdir {
+		t.Errorf("generated state_dir=%q workdir_root=%q, want paths based on %q", cfg.StateDir, localHost.WorkdirRoot, workdir)
+	}
+	if cfg.Evaluator.Mode != config.EvaluatorModeTypedOnly {
+		t.Errorf("generated evaluator.mode = %q, want %q", cfg.Evaluator.Mode, config.EvaluatorModeTypedOnly)
 	}
 
 	if !strings.Contains(out.String(), "not printed") {
@@ -130,6 +149,7 @@ func TestCLIInitCreatesMinimalSecureConfigAndGuardsOverwrite(t *testing.T) {
 	}
 
 	// Uniqueness: another init in a different file generates different instance_id and token.
+	t.Setenv("PATH", t.TempDir())
 	cfgPath2 := filepath.Join(dir, "fleet2.yaml")
 	out.Reset()
 	errBuf.Reset()
@@ -139,6 +159,9 @@ func TestCLIInitCreatesMinimalSecureConfigAndGuardsOverwrite(t *testing.T) {
 	cfg2, err := config.Load(cfgPath2)
 	if err != nil {
 		t.Fatalf("config.Load(fleet2.yaml): %v", err)
+	}
+	if len(cfg2.Agents) != 0 || !strings.Contains(errBuf.String(), "no supported agent CLI found on PATH") {
+		t.Errorf("expected empty agents and a PATH warning, got agents=%v stderr=%q", cfg2.AllAgents(), errBuf.String())
 	}
 	if cfg2.InstanceID == cfg.InstanceID {
 		t.Errorf("expected distinct random instance_id across init calls")

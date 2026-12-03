@@ -105,6 +105,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 
 	// One Decision 1 client serves both acceptance evaluation and the review gate (docs/18).
 	decisionClient := evaluator.NewTypedDecision(evaluator.TypedDecisionOptions{
+		TypedOnly:         cfg.Evaluator.EffectiveMode() == config.EvaluatorModeTypedOnly,
 		APIKeyEnv:         cfg.Evaluator.EffectiveAPIKeyEnv(),
 		APIKey:            cfg.Evaluator.APIKey,
 		DecisionThreshold: cfg.Evaluator.EffectiveDecisionThreshold(),
@@ -113,7 +114,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 
 	var jobEvaluator evaluator.Evaluator
 	switch cfg.Evaluator.EffectiveMode() {
-	case config.EvaluatorModeTypedDecision:
+	case config.EvaluatorModeTypedOnly, config.EvaluatorModeTypedDecision:
 		jobEvaluator = decisionClient
 	case config.EvaluatorModeAlwaysPass:
 		jobEvaluator = evaluator.NewAlwaysPass()
