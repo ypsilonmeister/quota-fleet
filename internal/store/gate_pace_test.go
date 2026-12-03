@@ -36,6 +36,7 @@ func TestSummarizeGatePace(t *testing.T) {
 		{start, "historical", "enforce", legacy},
 		{start, "", "dry-run", multi.Describe("a", "b")},
 		{start, "", "enforce", "rate_limit_requeue_failover: " + multi.Describe("a", "b")},
+		{start, "", "enforce", gateAgentReassignPrefix + " " + multi.Describe("a", "b")},
 		{end.Add(-time.Nanosecond), "", "enforce", single.Describe("a", "a")},
 		{end, "", "enforce", multi.Describe("a", "b")},
 	} {
@@ -76,7 +77,7 @@ func TestSummarizeGatePace(t *testing.T) {
 		historical.WeeklyFloored != 0 || historical.ShortFloored != 0 {
 		t.Errorf("unclassified release = %+v", historical)
 	}
-	if other := report.Entries["other"]; other.Decisions != 1 || other.ShadowSamples != 1 {
+	if other := report.Entries["other"]; other.Decisions != 2 || other.ShadowSamples != 2 {
 		t.Errorf("other = %+v", other)
 	}
 }

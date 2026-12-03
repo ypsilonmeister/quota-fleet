@@ -11,6 +11,7 @@ import (
 const (
 	GatePeriodicReleasePrefix = "gate_periodic_release:"
 	GateManualReleasePrefix   = "gate_manual_release:"
+	gateAgentReassignPrefix   = "gate_agent_reassign:"
 )
 
 type GatePaceSummary struct {
@@ -98,7 +99,8 @@ func gatePaceSource(hasJob bool, heldID, mode, reason string) string {
 		default:
 			return "unclassified_release"
 		}
-	case strings.HasPrefix(reason, "rate_limit_requeue_failover:"),
+	case strings.HasPrefix(reason, gateAgentReassignPrefix),
+		strings.HasPrefix(reason, "rate_limit_requeue_failover:"),
 		mode == "dry-run" && heldID == "" && strings.HasPrefix(reason, "cooldown: until "):
 		return "other"
 	default:
@@ -106,7 +108,7 @@ func gatePaceSource(hasJob bool, heldID, mode, reason string) string {
 	}
 }
 
-var gatePaceReason = regexp.MustCompile(`(?:^|; |^gate_(?:periodic|manual)_release: |^rate_limit_requeue_failover: )pace_(?:shadow|diff) current=(.+?) shadow=(.+?) mode=(?:equal|urgent) candidates=\[(.+)\]$`)
+var gatePaceReason = regexp.MustCompile(`(?:^|; |^gate_(?:periodic|manual)_release: |^gate_agent_reassign: |^rate_limit_requeue_failover: )pace_(?:shadow|diff) current=(.+?) shadow=(.+?) mode=(?:equal|urgent) candidates=\[(.+)\]$`)
 var gatePaceCandidate = regexp.MustCompile(`^(.+)\(pace=\S+ floored=(true|false)(?: weekly_floored=(true|false) short_floored=(true|false))? in_band=(?:true|false) load=\d+\)$`)
 
 func (e *GatePaceEntry) observe(mode, selected, reason string) {

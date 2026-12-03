@@ -272,7 +272,8 @@ func (s *Server) validateAgentChangeHosts(ctx context.Context, params store.Crea
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return http.StatusServiceUnavailable, fmt.Errorf("cannot read model catalog for %s on %s: %w", params.Agent, host, err)
 			}
-			if catalog != nil && catalog.Status == store.AgentModelStatusOK {
+			// Failed probes retain the last successful catalog used by /meta.
+			if catalog != nil {
 				probed = catalog.Models
 			}
 		}
@@ -317,7 +318,7 @@ func (s *Server) evaluateAgentChange(ctx context.Context, change *store.AgentCha
 
 func (s *Server) writeHeldAgentChangeError(w http.ResponseWriter, r *http.Request, id string, existingJobID int64, err error) {
 	switch {
-	case errors.Is(err, store.ErrConflict):
+	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrParentTerminal), errors.Is(err, store.ErrParentNotFound):
 		resp := HeldConflictResponse{Error: err.Error(), ExistingJobID: existingJobID}
 		if held, err := s.store.GetHeldJob(r.Context(), id); err == nil {
 			resp.Held, resp.CurrentStatus = toHeldJobDTO(held, s.nowFn()), string(held.Status)

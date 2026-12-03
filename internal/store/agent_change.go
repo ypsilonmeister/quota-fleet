@@ -154,6 +154,7 @@ func (s *Store) ReassignHeldJob(ctx context.Context, expected *HeldJob, change A
 			if gate != nil {
 				d := *gate
 				d.Held, d.HeldID = true, held.ID
+				d.Reason = strings.TrimSpace(gateAgentReassignPrefix + " " + d.Reason)
 				if err := insertGateDecisionTx(ctx, conn, d); err != nil {
 					return err
 				}
@@ -251,6 +252,7 @@ func (s *Store) ReassignQueuedJob(ctx context.Context, expected *Job, change Age
 		if change.Gate != nil {
 			d := *change.Gate
 			d.JobID = current.ID
+			d.Reason = strings.TrimSpace(gateAgentReassignPrefix + " " + d.Reason)
 			d.ID, err = insertGateDecisionRow(ctx, conn, d)
 			if err != nil {
 				return err
