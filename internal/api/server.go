@@ -326,6 +326,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /jobs/{id}/claim", s.requireScope(config.ScopeWorker, s.handleClaimJob))
 	mux.HandleFunc("POST /jobs/{id}/complete", s.requireScope(config.ScopeWorker, s.handleCompleteJob))
 	mux.HandleFunc("POST /jobs/{id}/fail", s.requireScope(config.ScopeWorker, s.handleFailJob))
+	mux.HandleFunc("PATCH /jobs/{id}/agent", s.requireScope(config.ScopeOperate, s.handleReassignQueuedJob))
 	mux.HandleFunc("POST /jobs/{id}/cancel", s.requireScope(config.ScopeOperate, s.handleCancelJob))
 	mux.HandleFunc("POST /jobs/{id}/cancel-claimed", s.requireScope(config.ScopeWorker, s.handleCancelClaimedJob))
 	mux.HandleFunc("POST /jobs/{id}/requeue", s.requireScope(config.ScopeOperate, s.handleRequeueJob))
@@ -347,6 +348,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /jobs/{id}/resolve-stopped-claim", s.requireScope(config.ScopeOperate, s.handleResolveStoppedClaim))
 	mux.HandleFunc("DELETE /gate/cooldowns/{pool}", s.requireScope(config.ScopeOperate, s.handleClearCooldown))
 	mux.HandleFunc("GET /gate/held", s.requireScope(config.ScopeRead, s.handleListHeldJobs))
+	mux.HandleFunc("PATCH /gate/held/{id}/agent", s.requireScope(config.ScopeOperate, s.handleReassignHeldJob))
 	mux.HandleFunc("POST /gate/held/{id}/release", s.requireScope(config.ScopeOperate, s.handleReleaseHeldJob))
 	mux.HandleFunc("DELETE /gate/held/{id}", s.requireScope(config.ScopeOperate, s.handleCancelHeldJob))
 	mux.HandleFunc("GET /gate/decisions/pace", s.requireScope(config.ScopeRead, s.handleGatePaceSummary))
@@ -1537,6 +1539,17 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) usesConfiguredCatalog(agent string) bool {
+	return s.cfg != nil && strings.EqualFold(strings.TrimSpace(agent), "claude")
+}
+
+func (s *Server) resolveModelCatalog(agent string, probed []store.AgentModelItem) []store.AgentModelItem {
+	if len(probed) > 0 && !s.usesConfiguredCatalog(agent) {
+		return probed
+	}
+	return agentmodels.CatalogFromConfig(s.cfg, agent)
+}
+
 func (s *Server) buildMetaModels(ctx context.Context) map[string]map[string][]ModelDTO {
 	out := make(map[string]map[string][]ModelDTO)
 
@@ -1566,10 +1579,10 @@ func (s *Server) buildMetaModels(ctx context.Context) map[string]map[string][]Mo
 				}
 				// claude's catalog is governed strictly by the current config (docs/11 §3);
 				// ignore any stale DB snapshot when config is available so deletions take effect immediately.
-				if s.cfg != nil && strings.EqualFold(strings.TrimSpace(row.Agent), "claude") {
+				if s.usesConfiguredCatalog(row.Agent) {
 					continue
 				}
-				setModels(row.Host, row.Agent, row.Models)
+				setModels(row.Host, row.Agent, s.resolveModelCatalog(row.Agent, row.Models))
 			}
 		} else {
 			s.logger.Printf("WARNING: failed to load agent_models for /meta: %v", err)
@@ -1596,7 +1609,7 @@ func (s *Server) buildMetaModels(ctx context.Context) map[string]map[string][]Mo
 				if out[h] != nil && len(out[h][a]) > 0 {
 					continue
 				}
-				if cfgItems := agentmodels.CatalogFromConfig(s.cfg, a); len(cfgItems) > 0 {
+				if cfgItems := s.resolveModelCatalog(a, nil); len(cfgItems) > 0 {
 					setModels(h, a, cfgItems)
 				}
 			}

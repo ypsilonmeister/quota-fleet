@@ -17,7 +17,7 @@ const (
 		id, request_id, status, pool, alt_pools, payload_json, reason, snapshot_summary,
 		released_job_id, released_pool, released_at, cancelled_at,
 		last_error, error_count, created_at, updated_at, cancel_reason,
-		chain_run_id, chain_seq,
+		chain_run_id, chain_seq, version,
 		(
 			SELECT jobs.status FROM jobs
 			WHERE jobs.id = CASE WHEN json_valid(held_jobs.payload_json)
@@ -313,7 +313,7 @@ func (s *Store) MarkHeldReleased(ctx context.Context, heldID string, jobID int64
 // rather than appending a history log, so repeated periodic failures cannot bloat the DB.
 // If errMsg matches the existing last_error verbatim, only updated_at is refreshed and
 // isNew=false is returned so callers can suppress redundant log lines as well.
-func (s *Store) RecordHeldReleaseError(ctx context.Context, heldID, errMsg string) (*HeldJob, bool, error) {
+func (s *Store) RecordHeldReleaseError(ctx context.Context, heldID string, expectedVersion int64, errMsg string) (*HeldJob, bool, error) {
 	heldID = strings.TrimSpace(heldID)
 	if heldID == "" {
 		return nil, false, fmt.Errorf("%w: held_id must not be empty", ErrInvalidInput)
@@ -331,8 +331,9 @@ func (s *Store) RecordHeldReleaseError(ctx context.Context, heldID, errMsg strin
 		var (
 			statusStr string
 			prevErr   string
+			version   int64
 		)
-		err := conn.QueryRowContext(ctx, `SELECT status, last_error FROM held_jobs WHERE id = ?`, heldID).Scan(&statusStr, &prevErr)
+		err := conn.QueryRowContext(ctx, `SELECT status, last_error, version FROM held_jobs WHERE id = ?`, heldID).Scan(&statusStr, &prevErr, &version)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: held job %s", ErrNotFound, heldID)
 		}
@@ -341,6 +342,10 @@ func (s *Store) RecordHeldReleaseError(ctx context.Context, heldID, errMsg strin
 		}
 		if HeldStatus(statusStr) != HeldStatusHeld {
 			return fmt.Errorf("%w: held job %s is in status %s, expected held", ErrConflict, heldID, statusStr)
+		}
+
+		if version != expectedVersion {
+			return fmt.Errorf("%w: held job %s changed during release", ErrConflict, heldID)
 		}
 
 		nowStr := formatTime(time.Now().UTC())
@@ -417,7 +422,7 @@ func scanHeldJob(s rowScanner) (*HeldJob, error) {
 		&h.ID, &h.RequestID, &statusStr, &h.Pool, &altPoolsStr, &payloadStr, &h.Reason, &h.SnapshotSummary,
 		&releasedJobID, &h.ReleasedPool, &releasedAt, &cancelledAt,
 		&h.LastError, &h.ErrorCount, &createdAt, &updatedAt, &h.CancelReason,
-		&chainRunID, &chainSeq, &parentStatus,
+		&chainRunID, &chainSeq, &h.Version, &parentStatus,
 	)
 	if err != nil {
 		return nil, err
@@ -496,6 +501,7 @@ func ensureHeldJobsColumns(ctx context.Context, db *sql.DB) error {
 		{"released_at", `ALTER TABLE held_jobs ADD COLUMN released_at TEXT NULL`},
 		{"cancelled_at", `ALTER TABLE held_jobs ADD COLUMN cancelled_at TEXT NULL`},
 		{"last_error", `ALTER TABLE held_jobs ADD COLUMN last_error TEXT NOT NULL DEFAULT ''`},
+		{"version", `ALTER TABLE held_jobs ADD COLUMN version INTEGER NOT NULL DEFAULT 1`},
 		{"error_count", `ALTER TABLE held_jobs ADD COLUMN error_count INTEGER NOT NULL DEFAULT 0`},
 		{"cancel_reason", `ALTER TABLE held_jobs ADD COLUMN cancel_reason TEXT NOT NULL DEFAULT ''`},
 		{"chain_run_id", `ALTER TABLE held_jobs ADD COLUMN chain_run_id TEXT NULL`},

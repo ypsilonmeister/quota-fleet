@@ -398,6 +398,8 @@ type HeldJobActionResponse struct {
 
 // HeldConflictResponse is returned on 409 Conflict for held_jobs transitions.
 type HeldConflictResponse struct {
+	ReleasedJobID *int64      `json:"released_job_id,omitempty"`
+	ExistingJobID int64       `json:"existing_job_id,omitempty"`
 	Error         string      `json:"error"`
 	CurrentStatus string      `json:"current_status,omitempty"`
 	Held          *HeldJobDTO `json:"held,omitempty"`

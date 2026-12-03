@@ -93,7 +93,7 @@ func TestChainReleaseHeldVersusCancel(t *testing.T) {
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				_, _ = e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{HeldID: held.ID, SelectedPool: "codex"})
+				_, _ = e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{ExpectedVersion: held.Version, HeldID: held.ID, SelectedPool: "codex"})
 			}()
 			go func() { defer wg.Done(); _, _ = e.st.CancelChainRun(e.ctx, run.ID, "") }()
 			wg.Wait()

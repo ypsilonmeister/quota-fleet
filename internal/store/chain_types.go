@@ -451,9 +451,10 @@ type CancelChainRunResult struct {
 
 // ReleaseHeldParams releases a hold in one transaction (docs/22 §5.1).
 type ReleaseHeldParams struct {
-	HeldID       string
-	SelectedPool string
-	Gate         *GateDecision
+	ExpectedVersion int64
+	HeldID          string
+	SelectedPool    string
+	Gate            *GateDecision
 }
 
 // ReleaseHeldOutcome reports ReleaseHeld.

@@ -624,10 +624,15 @@ func (s *Store) insertChainStepTx(
 
 // insertGateDecisionTx inserts a gate_decisions row inside an open transaction.
 func insertGateDecisionTx(ctx context.Context, conn *sql.Conn, d GateDecision) error {
+	_, err := insertGateDecisionRow(ctx, conn, d)
+	return err
+}
+
+func insertGateDecisionRow(ctx context.Context, conn *sql.Conn, d GateDecision) (int64, error) {
 	switch d.Decision {
 	case "would_pass", "would_hold", "unknown":
 	default:
-		return fmt.Errorf("%w: invalid gate decision %q", ErrInvalidInput, d.Decision)
+		return 0, fmt.Errorf("%w: invalid gate decision %q", ErrInvalidInput, d.Decision)
 	}
 	mode := strings.TrimSpace(d.Mode)
 	if mode == "" {
@@ -639,7 +644,7 @@ func insertGateDecisionTx(ctx context.Context, conn *sql.Conn, d GateDecision) e
 	}
 	altJSON, err := encodeAltPools(d.AltPools)
 	if err != nil {
-		return fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, err)
+		return 0, fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, err)
 	}
 	var measured any
 	if d.MeasuredAt != nil && !d.MeasuredAt.IsZero() {
@@ -649,7 +654,7 @@ func insertGateDecisionTx(ctx context.Context, conn *sql.Conn, d GateDecision) e
 	if d.JobID > 0 {
 		jobArg = d.JobID
 	}
-	_, err = conn.ExecContext(ctx, `
+	res, err := conn.ExecContext(ctx, `
 		INSERT INTO gate_decisions (
 			job_id, held_id, held, mode, requested_pool, alt_pools, decision,
 			blocked_by, selected_pool, bypassed, reason, measured_at, decided_at
@@ -657,7 +662,10 @@ func insertGateDecisionTx(ctx context.Context, conn *sql.Conn, d GateDecision) e
 	`, jobArg, strings.TrimSpace(d.HeldID), boolInt(d.Held), mode, strings.TrimSpace(d.RequestedPool), altJSON, d.Decision,
 		strings.TrimSpace(d.BlockedBy), strings.TrimSpace(d.SelectedPool), boolInt(d.Bypassed),
 		strings.TrimSpace(d.Reason), measured, formatTime(decidedAt))
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }
 
 func boolInt(b bool) int {

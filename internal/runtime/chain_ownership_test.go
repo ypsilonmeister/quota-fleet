@@ -95,7 +95,7 @@ func TestChainOwnershipOfReleasedJobs(t *testing.T) {
 	r10 := func(t *testing.T, e *chainEnv, reqID string) (*store.ChainRun, *store.HeldJob, int64) {
 		t.Helper()
 		run, held := heldRun(t, e, reqID)
-		out, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{HeldID: held.ID, SelectedPool: "codex"})
+		out, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{ExpectedVersion: held.Version, HeldID: held.ID, SelectedPool: "codex"})
 		if err != nil || !out.Released {
 			t.Fatalf("release: %+v %v", out, err)
 		}
@@ -169,7 +169,7 @@ func TestChainOwnershipOfReleasedJobs(t *testing.T) {
 	t.Run("linked step whose hold points at another job stops", func(t *testing.T) {
 		e := newChainEnv(t, config.GateModeEnforce)
 		run, held := heldRun(t, e, "own-mismatch")
-		if _, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{HeldID: held.ID, SelectedPool: "codex"}); err != nil {
+		if _, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{ExpectedVersion: held.Version, HeldID: held.ID, SelectedPool: "codex"}); err != nil {
 			t.Fatal(err)
 		}
 		foreign := otherDoneJob(e)
@@ -221,7 +221,7 @@ func TestChainOwnershipOfReleasedJobs(t *testing.T) {
 func TestChainCancelR10ClaimedThenReset(t *testing.T) {
 	e := newChainEnv(t, config.GateModeEnforce)
 	run, held := heldRun(t, e, "r10-claim-cancel")
-	out, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{HeldID: held.ID, SelectedPool: "codex"})
+	out, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{ExpectedVersion: held.Version, HeldID: held.ID, SelectedPool: "codex"})
 	if err != nil || !out.Released {
 		t.Fatalf("release: %+v %v", out, err)
 	}
@@ -299,7 +299,7 @@ func TestChainHeldOwnership(t *testing.T) {
 		e := newChainEnv(t, config.GateModeEnforce)
 		run, _ := heldRun(t, e, "held-r10-a")
 		_, foreign := heldRun(t, e, "held-r10-b")
-		out, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{HeldID: foreign.ID, SelectedPool: "codex"})
+		out, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{ExpectedVersion: foreign.Version, HeldID: foreign.ID, SelectedPool: "codex"})
 		if err != nil || !out.Released {
 			t.Fatalf("release: %+v %v", out, err)
 		}
@@ -322,7 +322,7 @@ func TestChainHeldOwnership(t *testing.T) {
 		e := newChainEnv(t, config.GateModeEnforce)
 		run, _ := heldRun(t, e, "held-r10c-a")
 		_, foreign := heldRun(t, e, "held-r10c-b")
-		out, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{HeldID: foreign.ID, SelectedPool: "codex"})
+		out, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{ExpectedVersion: foreign.Version, HeldID: foreign.ID, SelectedPool: "codex"})
 		if err != nil || !out.Released {
 			t.Fatalf("release: %+v %v", out, err)
 		}

@@ -22,7 +22,11 @@ import (
 
 func newTestServer(t *testing.T, opts Options) (*Server, *store.Store, *httptest.Server) {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "fleet.db")
+	return newTestServerAt(t, opts, filepath.Join(t.TempDir(), "fleet.db"))
+}
+
+func newTestServerAt(t *testing.T, opts Options, dbPath string) (*Server, *store.Store, *httptest.Server) {
+	t.Helper()
 	st, err := store.Open(context.Background(), dbPath, store.Options{
 		InstanceID: opts.InstanceID,
 		Config:     opts.Config,

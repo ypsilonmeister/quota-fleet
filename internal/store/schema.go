@@ -85,6 +85,10 @@ CREATE INDEX IF NOT EXISTS idx_signal_outbox_pending
     ON signal_outbox(dispatched_at, id)
     WHERE dispatched_at IS NULL;
 
+CREATE INDEX IF NOT EXISTS idx_signal_outbox_requeued_job
+    ON signal_outbox(job_id)
+    WHERE src IN ('requeue', 'rate_limit_requeue', 'reset');
+
 CREATE TABLE IF NOT EXISTS leases (
     job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
     claim_token TEXT NOT NULL,
@@ -93,6 +97,32 @@ CREATE TABLE IF NOT EXISTS leases (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS job_agent_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
+    target_type TEXT NOT NULL CHECK(target_type IN ('held','job')),
+    held_id TEXT NOT NULL DEFAULT '',
+    job_id INTEGER NULL REFERENCES jobs(id),
+    request_id TEXT NOT NULL,
+    chain_run_id TEXT NULL,
+    chain_seq INTEGER NULL,
+    from_agent TEXT NOT NULL DEFAULT '',
+    from_model TEXT NOT NULL DEFAULT '',
+    from_pool TEXT NOT NULL DEFAULT '',
+    from_alt_pools TEXT NOT NULL DEFAULT '[]',
+    from_effort TEXT NOT NULL DEFAULT '',
+    to_agent TEXT NOT NULL DEFAULT '',
+    to_model TEXT NOT NULL DEFAULT '',
+    to_pool TEXT NOT NULL DEFAULT '',
+    to_alt_pools TEXT NOT NULL DEFAULT '[]',
+    to_effort TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_job_agent_changes_request_id ON job_agent_changes(request_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_job_agent_changes_held_id ON job_agent_changes(held_id, id DESC) WHERE held_id != '';
+CREATE INDEX IF NOT EXISTS idx_job_agent_changes_job_id ON job_agent_changes(job_id, id DESC) WHERE job_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS held_jobs (
     id TEXT PRIMARY KEY,
@@ -109,6 +139,7 @@ CREATE TABLE IF NOT EXISTS held_jobs (
     cancelled_at TEXT NULL,
     last_error TEXT NOT NULL DEFAULT '',
     error_count INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     cancel_reason TEXT NOT NULL DEFAULT ''

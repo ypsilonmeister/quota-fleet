@@ -210,6 +210,52 @@ func (a *Admission) findUndefinedPools(primary string, altPools []string) []stri
 	return missing
 }
 
+func reviewCandidate(parent *store.Job) (*selector.Candidate, error) {
+	var reviewOf *selector.Candidate
+	var parentLaunchErr error
+	if parent != nil {
+		parentModel := parent.Model
+		if parent.Status == store.StatusDone || parent.Status == store.StatusClaimed {
+			parentModel = strings.TrimSpace(parent.LaunchedModel)
+			if parentModel == "" {
+				parentLaunchErr = fmt.Errorf("%w: review lineage unknown: preceding job: %s/%s has no recorded launch-time model binding", store.ErrInvalidInput, parent.Agent, parent.Model)
+			}
+		}
+		reviewOf = &selector.Candidate{Agent: parent.Agent, Model: parentModel}
+	}
+	return reviewOf, parentLaunchErr
+}
+
+// ValidateReview checks the lineage and launch binding without selecting a target.
+func (a *Admission) ValidateReview(params *store.CreateJobParams, parent *store.Job) error {
+	reviewOf, err := reviewCandidate(parent)
+	if err != nil {
+		return err
+	}
+	return a.checkReview(params, parent, reviewOf)
+}
+
+func (a *Admission) checkReview(params *store.CreateJobParams, parent *store.Job, reviewOf *selector.Candidate) error {
+	if reviewOf == nil {
+		return nil
+	}
+	if a.checkModelLaunch != nil {
+		if parent.Status != store.StatusDone && parent.Status != store.StatusClaimed {
+			if err := a.checkModelLaunch(parent); err != nil {
+				return fmt.Errorf("%w: review lineage unknown: preceding job: %v", store.ErrInvalidInput, err)
+			}
+		}
+		reviewJob := &store.Job{Agent: params.Agent, Model: params.Model, Host: params.Host, SessionID: params.SessionID}
+		if err := a.checkModelLaunch(reviewJob); err != nil {
+			return fmt.Errorf("%w: review lineage unknown: review: %v", store.ErrInvalidInput, err)
+		}
+	}
+	if err := selector.CheckReviewLineage(*reviewOf, selector.Candidate{Agent: params.Agent, Model: params.Model}); err != nil {
+		return fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	return nil
+}
+
 // Select runs the Selector in front of the Gate (docs/19). Explicit agent/model/pool
 // values are never overwritten; only empty fields are filled, and only in apply mode with
 // the selection (record mode fills them with the documented defaults instead).
@@ -223,41 +269,8 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 			return err
 		}
 	}
-	var reviewOf *selector.Candidate
-	var parentLaunchErr error
-	if parent != nil {
-		parentModel := parent.Model
-		if parent.Status == store.StatusDone || parent.Status == store.StatusClaimed {
-			parentModel = strings.TrimSpace(parent.LaunchedModel)
-			if parentModel == "" {
-				parentLaunchErr = fmt.Errorf("%w: review lineage unknown: preceding job: %s/%s has no recorded launch-time model binding", store.ErrInvalidInput, parent.Agent, parent.Model)
-			}
-		}
-		reviewOf = &selector.Candidate{Agent: parent.Agent, Model: parentModel}
-	}
-	checkReview := func() error {
-		if reviewOf == nil {
-			return nil
-		}
-		if parentLaunchErr != nil {
-			return parentLaunchErr
-		}
-		if a.checkModelLaunch != nil {
-			if parent.Status != store.StatusDone && parent.Status != store.StatusClaimed {
-				if err := a.checkModelLaunch(parent); err != nil {
-					return fmt.Errorf("%w: review lineage unknown: preceding job: %v", store.ErrInvalidInput, err)
-				}
-			}
-			reviewJob := &store.Job{Agent: params.Agent, Model: params.Model, Host: params.Host, SessionID: params.SessionID}
-			if err := a.checkModelLaunch(reviewJob); err != nil {
-				return fmt.Errorf("%w: review lineage unknown: review: %v", store.ErrInvalidInput, err)
-			}
-		}
-		if err := selector.CheckReviewLineage(*reviewOf, selector.Candidate{Agent: params.Agent, Model: params.Model}); err != nil {
-			return fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
-		}
-		return nil
-	}
+	reviewOf, parentLaunchErr := reviewCandidate(parent)
+	checkReview := func() error { return a.checkReview(params, parent, reviewOf) }
 	if parentLaunchErr != nil {
 		return parentLaunchErr
 	}
@@ -419,12 +432,23 @@ func executedField(name, executed, requested string) string {
 // EvaluateGate evaluates the Gate for the pool the job will run on. A snapshot read error
 // turns a measured evaluation into unknown and is returned alongside.
 func (a *Admission) EvaluateGate(primaryPool string, altPools []string, usage *Usage) (quota.GateEvaluation, error) {
+	return a.evaluateGate(primaryPool, altPools, usage, false, false)
+}
+
+// EvaluateAgentChange re-evaluates the new target and excludes the queued job from pace load.
+func (a *Admission) EvaluateAgentChange(ctx context.Context, primary string, alts []string, held bool, jobID int64) (quota.GateEvaluation, error) {
+	usage := &Usage{load: a.LoadSnapshot, ctx: ctx, paceExcludedJobID: jobID}
+	return a.evaluateGate(primary, alts, usage, held, true)
+}
+
+func (a *Admission) evaluateGate(primaryPool string, altPools []string, usage *Usage, held, reassign bool) (quota.GateEvaluation, error) {
 	opts := quota.EvalOptions{
 		Now:             a.now(),
 		StaleAfter:      a.staleAfter,
 		Pools:           a.pools,
 		Format:          a.usageFormat,
 		CheckPoolConfig: a.usageFormat == config.UsageFormatV1,
+		HeldRelease:     held && a.usageFormat == config.UsageFormatV1,
 	}
 	primaryPool = strings.TrimSpace(primaryPool)
 	stateUnavailable := quota.GateEvaluation{Format: a.usageFormat, RequestedPool: primaryPool, AltPools: altPools,
@@ -441,10 +465,16 @@ func (a *Admission) EvaluateGate(primaryPool string, altPools []string, usage *U
 		return a.store.RecoverCooldowns(usage.ctx, snap, &opts)
 	}
 
-	if a.usageFormat == config.UsageFormatV1 && len(a.findUndefinedPools(primaryPool, altPools)) > 0 {
+	if !held && a.usageFormat == config.UsageFormatV1 && len(a.findUndefinedPools(primaryPool, altPools)) > 0 {
 		return quota.EvaluateGate(primaryPool, altPools, nil, opts), nil
 	}
-	if cfg := a.pools[primaryPool]; primaryPool != "" && cfg.Unmeasured && quota.EvaluatePool(primaryPool, nil, opts).Status == quota.PoolUnmeasured {
+	if primaryPool == "" && len(altPools) == 0 {
+		return quota.EvaluateGate(primaryPool, altPools, nil, opts), nil
+	}
+	// During reassignment a blocked unmeasured primary can fall back to a measured pool.
+	if cfg := a.pools[primaryPool]; primaryPool != "" && cfg.Unmeasured &&
+		(!reassign || opts.Cooldowns[primaryPool].Pool == "") &&
+		quota.EvaluatePool(primaryPool, nil, opts).Status == quota.PoolUnmeasured {
 		return quota.EvaluateGate(primaryPool, altPools, nil, opts), nil
 	}
 	if quota.AllCandidatesUnmeasured(primaryPool, altPools, a.pools) {
@@ -529,7 +559,8 @@ type Decision struct {
 	SnapshotErr error
 }
 
-func gateRecord(mode string, eval quota.GateEvaluation) *store.GateDecision {
+// GateRecord converts an evaluation to its audit record.
+func GateRecord(mode string, eval quota.GateEvaluation) *store.GateDecision {
 	return &store.GateDecision{
 		Mode:          mode,
 		RequestedPool: eval.RequestedPool,
@@ -590,7 +621,7 @@ func (a *Admission) Gate(params store.CreateJobParams, altPools []string, usage 
 	case config.GateModeDryRun:
 		eval, err := a.EvaluateGate(reqPool, altPools, usage)
 		d.SnapshotErr = err
-		d.Gate = gateRecord(config.GateModeDryRun, eval)
+		d.Gate = GateRecord(config.GateModeDryRun, eval)
 		a.logEvaluationWarning("dry-run", eval, err)
 	case config.GateModeEnforce:
 		eval, err := a.EvaluateGate(reqPool, altPools, usage)
@@ -609,7 +640,7 @@ func (a *Admission) Gate(params store.CreateJobParams, altPools []string, usage 
 			d.HoldAltPools = eval.AltPools
 			d.HoldReason = quota.FormatHoldReason(eval)
 			d.HoldSummary = quota.SummarizeEvaluation(eval)
-			g := gateRecord(config.GateModeEnforce, eval)
+			g := GateRecord(config.GateModeEnforce, eval)
 			g.Held = true
 			d.Gate = g
 			return d
@@ -620,7 +651,7 @@ func (a *Admission) Gate(params store.CreateJobParams, altPools []string, usage 
 		if eval.Decision == quota.DecisionWouldPass && eval.SelectedPool != "" {
 			d.Params.Pool = eval.SelectedPool
 		}
-		d.Gate = gateRecord(config.GateModeEnforce, eval)
+		d.Gate = GateRecord(config.GateModeEnforce, eval)
 	}
 	return d
 }

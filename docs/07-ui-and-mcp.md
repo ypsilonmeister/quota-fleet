@@ -46,12 +46,25 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 - `GET /gate/decisions` に `job_id`、`held_id`、`limit` のフィルタを追加する。
 - `GET /meta` を追加する: 登録フォームの候補（hosts 名、agents 名、pools 名、gate_mode、evaluator_mode、プール残量サマリ）を返す。秘密情報（SSH 鍵パス、トークン、API キー）は含めない。
 
+### held / queued ジョブの実行先変更（Issue #90）
+
+`operate` 権限で、保持中のエントリは `PATCH /gate/held/{id}/agent`、未実行かつ再キュー履歴のない queued ジョブは `PATCH /jobs/{id}/agent` で更新できる。本文は JSON オブジェクトで送る。
+
+```json
+{"agent":"agy","model":"gemini-4-neon-high","reason":"元のプールの週次枠が枯渇したため"}
+```
+
+- `agent` は必須。別 agent に切り替えるときは `model` も必須。実行先の設定が変わるときは空白以外の `reason` が必要。モデルは対象ホストのカタログで検証する。
+- `pool` を省略すると agent と model から再導出する。`alt_pools` を省略すると同一 agent では維持し、別 agent に切り替えるとクリアする。`effort` を省略すると現在値を引き継ぐ。空文字でクリアできる。
+- 成功は `200`。held は `held`、`released`、`release_reason` を返し、enforce の再評価で解放できた場合は `job` も返す。解放できなければ保持を続ける。queued は `job` を返し、判定を保存した場合は `gate_decision` も返す。実変更には監査記録の `change_id` が付く。
+- `409` は、対象外の状態（claim 済み、終端、再キュー済み、解放済み・取消済みの held など）、並行操作との競合、実行中のチェーンの現在工程から外れた場合、held の解放時に親ジョブが失敗済み・取消済み・存在しない場合、または enforce で queued の実行可能なプールが選べない場合に返る。入力やモデル、effort、レビュー系統などの検証エラーは `400`、対象 ID が存在しなければ `404`。
+
 ### Pace shadow の集計（Issue #57）
 
 `GET /gate/decisions/pace?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z`
 は `read` 権限で閲覧できる。RFC3339 の `from`、`to` は必須で、期間は `from <= decided_at < to`。
 
-- `entries` に登録（`registration`）、定期解放（`periodic_release`）、手動解放（`manual_release`）を表示する。入口の記録がない過去の解放は `unclassified_release`、レート制限後の再キュー時の切替と、発動記録と登録時の判定を識別できない dry-run の cooldown 行は `other` に入る。解放については、判定履歴に記録された成功分が対象。
+- `entries` に登録（`registration`）、定期解放（`periodic_release`）、手動解放（`manual_release`）を表示する。入口の記録がない過去の解放は `unclassified_release`、レート制限後の再キュー時の切替、queued の再割当、再割当後も保持が続いた判定、発動記録と登録時の判定を識別できない dry-run の cooldown 行は `other` に入る。解放については、判定履歴に記録された成功分が対象。
 - `decisions` は保存された判定の総数。 `shadow_samples` は pace の比較と候補内訳が記録された判定数。 `multiple_healthy` はその中で pace の対象となる健全なプールが複数あった判定数。 `multiple_healthy_percent` の分母は `shadow_samples` で、観測がなければ `null`。
 - `different_from_actual` は pace の提案と実選択が異なった件数。 `compared_to_actual` が比較対象数で、Gate が選択を適用した enforce の shadow 記録を数える。
 - `multi_compared_to_actual` は上記の比較対象のうち健全な pace 候補が複数あった判定数。 `multi_different_from_actual` はその中で pace の提案と実選択が異なった件数。
