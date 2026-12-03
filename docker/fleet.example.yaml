@@ -23,6 +23,9 @@ api:
 runtime:
   adapter: "ssh"
 
+evaluator:
+  mode: typed-only
+
 limits:
   max_claimed: 3
   attempts_cap: 3
@@ -53,12 +56,18 @@ agents:
     launch: "codex exec --skip-git-repo-check --model {model}"
     session_log_glob: "~/.codex/sessions/*/*.jsonl"
 
-# Optional: Quota Gate (see docs/23-usage-snapshot.md).
-# Write usage.json atomically into ./docker/usage/usage.json on the host.
-# pools:
-#   claude:
-#     agent: claude
-# quota:
-#   usage_file: "/var/lib/quota-fleet/usage/usage.json"
-#   usage_format: "v1"
-#   gate_mode: "dry-run"
+# Reactive Cooldown works without a usage snapshot or external collector.
+# Keep only the pool(s) for the selected CLI(s).
+pools:
+  claude:
+    unmeasured: true
+    applies_to:
+      - agent: claude
+  codex:
+    unmeasured: true
+    applies_to:
+      - agent: codex
+quota:
+  gate_mode: enforce
+  cooldown:
+    enabled: true
