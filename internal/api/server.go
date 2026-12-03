@@ -1446,12 +1446,15 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	summaries := make([]PoolSummaryDTO, 0, len(poolNames))
 	for _, name := range poolNames {
 		ev := quota.EvaluatePool(name, snap, evalOpts)
+		pool := s.pools[name]
 		summary := PoolSummaryDTO{
-			Pool:       name,
-			Status:     string(ev.Status),
-			Unmeasured: ev.Unmeasured,
-			BlockedBy:  ev.BlockedBy,
-			Reason:     ev.Reason,
+			Provider:            strings.TrimSpace(pool.Provider),
+			ShortWindowDisabled: !pool.EffectiveShortWindow(),
+			Pool:                name,
+			Status:              string(ev.Status),
+			Unmeasured:          ev.Unmeasured,
+			BlockedBy:           ev.BlockedBy,
+			Reason:              ev.Reason,
 		}
 		if c := ev.Cooldown; c != nil {
 			summary.Cooldown = &CooldownDTO{CooldownSummaryDTO: cooldownSummary(*c, evalOpts.Now),
@@ -1475,6 +1478,19 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 				summary.MeasuredAt = &mt
 			}
 			summary.ServiceStale = ev.Snapshot.ServiceStale
+		}
+		if !summary.ShortWindowDisabled && (summary.ShortApplicable == nil || *summary.ShortApplicable) {
+			switch {
+			case ev.Snapshot != nil && ev.Snapshot.ShortWeeklyRatioPercent != nil:
+				summary.ShortWeeklyRatioPercent = ev.Snapshot.ShortWeeklyRatioPercent
+				summary.ShortWeeklyRatioSource = ev.Snapshot.ShortWeeklyRatioSource
+				if summary.ShortWeeklyRatioSource == "" {
+					summary.ShortWeeklyRatioSource = "snapshot"
+				}
+			case pool.ShortWeeklyRatioPercent != nil:
+				summary.ShortWeeklyRatioPercent = pool.ShortWeeklyRatioPercent
+				summary.ShortWeeklyRatioSource = "config"
+			}
 		}
 		summaries = append(summaries, summary)
 	}

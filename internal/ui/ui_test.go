@@ -135,7 +135,8 @@ func TestUIShellAndAssetsFollowSecurityRules(t *testing.T) {
 				t.Errorf("%s must not use %q (XSS prevention requires textContent)", asset.name, forbidden)
 			}
 		}
-		if strings.Contains(asset.src, "http://") || strings.Contains(asset.src, "https://") {
+		src := strings.ReplaceAll(asset.src, `document.createElementNS("http://www.w3.org/2000/svg", tag)`, "")
+		if strings.Contains(src, "http://") || strings.Contains(src, "https://") {
 			t.Errorf("%s must not reference external URLs", asset.name)
 		}
 	}
@@ -1246,5 +1247,80 @@ console.log("ALL_UI_POOL_RESET_FALLBACK_TESTS_PASSED");
 		if err != nil || !strings.Contains(string(outFallback), "ALL_UI_POOL_RESET_FALLBACK_TESTS_PASSED") {
 			t.Fatalf("node pool reset fallback test (TZ=%s) failed: %v\n%s", tz, err, string(outFallback))
 		}
+	}
+}
+
+func TestUIPoolBarSpecWithNode(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available in PATH")
+	}
+	script := `
+const assert = require("node:assert/strict");
+const { buildPoolBarSpec, renderPoolBars } = require("./assets/app.js");
+const codex = { pool: "codex", weekly_remaining_percent: 62, short_remaining_percent: 0 };
+assert.deepEqual(buildPoolBarSpec({ ...codex, short_weekly_ratio_percent: 15.5 }), {
+  brand: "codex", weekly: 62, short: { percent: 0, window: "5h", segments: 5, ratio: 15.5 }
+});
+assert.equal(buildPoolBarSpec(codex).short.ratio, null);
+assert.equal(buildPoolBarSpec({ ...codex, short_weekly_ratio_percent: 101 }).short.ratio, null);
+assert.equal(buildPoolBarSpec({ ...codex, short_window: "3h" }).short.segments, 3);
+assert.equal(buildPoolBarSpec({ ...codex, short_window: "30m" }).short.segments, 1);
+for (const single of [
+  { short_window_disabled: true }, { short_applicable: false }, { short_remaining_percent: null }
+]) {
+  assert.deepEqual(buildPoolBarSpec({ ...codex, ...single }), { brand: "codex", weekly: 62 });
+}
+assert.equal(buildPoolBarSpec({ ...codex, unmeasured: true }), null);
+assert.equal(buildPoolBarSpec({ ...codex, weekly_remaining_percent: null }), null);
+for (const [pool, provider, brand] of [
+  ["claude-pro", "", "claude"], ["agy-3p", "", "antigravity"], ["muse", "", "muse"],
+  ["unknown", "", "default"], ["claude", " OpenAI ", "codex"]
+]) {
+  assert.equal(buildPoolBarSpec({ ...codex, pool, provider }).brand, brand);
+}
+
+class Element {
+  constructor(tag, namespace) {
+    this.tag = tag;
+    this.namespace = namespace;
+    this.attributes = {};
+    this.children = [];
+  }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  append(...children) { this.children.push(...children); }
+  appendChild(child) { this.append(child); }
+}
+global.document = {
+  createElement: (tag) => new Element(tag),
+  createElementNS: (namespace, tag) => new Element(tag, namespace)
+};
+const pool = { ...codex, pool: "agy-gemini", short_weekly_ratio_percent: 15.5 };
+const bars = renderPoolBars(pool, 0);
+const svgs = bars.children.map((part) => part.children[0]);
+assert.ok(svgs.every((svg) => svg.tag === "svg" && svg.namespace === "http://www.w3.org/2000/svg"));
+const [weekly, connector, short] = svgs;
+assert.equal(weekly.children.filter((child) => child.tag === "line").length, 6);
+assert.equal(short.children.filter((child) => child.tag === "line").length, 4);
+assert.deepEqual(connector.children.map(({ attributes: a }) => [a.x1, a.y1, a.x2, a.y2]), [
+  ["0", "0", "0", "24"], ["15.5", "0", "100", "24"]
+]);
+assert.ok(svgs.flatMap((svg) => svg.children).filter((child) => child.tag === "line")
+  .every(({ attributes }) => !Object.hasOwn(attributes, "stroke-dasharray")));
+
+const second = renderPoolBars({ ...pool, pool: "agy-3p" }, 1);
+const ids = [weekly, short, second.children[0].children[0], second.children[2].children[0]]
+  .map((svg) => {
+    const gradient = svg.children.find((child) => child.tag === "defs").children[0];
+    const fill = svg.children.find((child) => child.tag === "rect");
+    assert.equal(gradient.tag, "linearGradient");
+    assert.ok(gradient.attributes.id);
+    assert.equal(fill.attributes.fill, "url(#" + gradient.attributes.id + ")");
+    return gradient.attributes.id;
+  });
+assert.equal(new Set(ids).size, ids.length);
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("pool bar spec: %v\n%s", err, out)
 	}
 }

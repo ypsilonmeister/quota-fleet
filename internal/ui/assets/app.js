@@ -883,6 +883,40 @@
     };
   }
 
+  function resolvePoolBrand(pool, provider) {
+    const brands = {
+      claude: ["anthropic", "claude"],
+      codex: ["openai", "codex"],
+      antigravity: ["antigravity", "gemini", "google", "agy"],
+      muse: ["meta", "muse"]
+    };
+    const normalizedProvider = (provider || "").trim().toLowerCase();
+    const poolName = (pool || "").toLowerCase();
+    const entries = Object.entries(brands);
+    const match = entries.find(([, names]) => names.includes(normalizedProvider)) ||
+      entries.find(([, names]) => names.some(name => poolName.includes(name)));
+    return match ? match[0] : "default";
+  }
+
+  function buildPoolBarSpec(pool) {
+    if (pool.unmeasured || !Number.isFinite(pool.weekly_remaining_percent)) return null;
+
+    const spec = { weekly: pool.weekly_remaining_percent, brand: resolvePoolBrand(pool.pool, pool.provider) };
+    if (pool.short_window_disabled || pool.short_applicable === false ||
+        !Number.isFinite(pool.short_remaining_percent)) return spec;
+
+    const window = pool.short_window || "5h";
+    const hours = /^([2-9]|1[0-2])h$/.exec(window);
+    const ratio = pool.short_weekly_ratio_percent;
+    spec.short = {
+      percent: pool.short_remaining_percent,
+      window: window,
+      segments: hours ? Number(hours[1]) : 1,
+      ratio: Number.isFinite(ratio) && ratio > 0 && ratio <= 100 ? ratio : null
+    };
+    return spec;
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       detectPreferredDirection: detectPreferredDirection,
@@ -908,7 +942,9 @@
       getDisplayTimeZone: getDisplayTimeZone,
       formatWeeklyResetTime: formatWeeklyResetTime,
       formatShortResetTime: formatShortResetTime,
-      formatPoolResetLabels: formatPoolResetLabels
+      formatPoolResetLabels: formatPoolResetLabels,
+      buildPoolBarSpec: buildPoolBarSpec,
+      renderPoolBars: renderPoolBars
     };
   }
 
@@ -1457,6 +1493,94 @@ function formatTime(iso) {
 
   // ==================== 1. Dashboard (/ui/) ====================
   // view is set only for a background refresh (see refreshListView).
+  function svgElement(tag, attrs) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+    return node;
+  }
+
+  function poolBarSVG(className, height) {
+    return svgElement("svg", {
+      class: className, viewBox: "0 0 100 " + height,
+      preserveAspectRatio: "none", "aria-hidden": "true"
+    });
+  }
+
+  function poolBarLine(className, x1, x2, height) {
+    return svgElement("line", {
+      class: className, x1: x1, y1: 0, x2: x2, y2: height,
+      "vector-effect": "non-scaling-stroke"
+    });
+  }
+
+  function renderPoolBar(percent, label, labelKey, segments, brand, id) {
+    const width = Math.min(100, Math.max(0, percent));
+    const svg = poolBarSVG("pool-bar-svg", 10);
+    const fill = svgElement("rect", { class: "pool-bar-fill", width: width, height: 10 });
+    if (brand === "antigravity") {
+      const defs = svgElement("defs", {});
+      const gradient = svgElement("linearGradient", {
+        id: id, gradientUnits: "userSpaceOnUse", x1: 0, x2: 100, y1: 0, y2: 0
+      });
+      ["#4285f4", "#9b72cb", "#d96570"].forEach((color, index) => {
+        gradient.append(svgElement("stop", { offset: index / 2, "stop-color": color }));
+      });
+      defs.append(gradient);
+      svg.append(defs);
+      fill.setAttribute("fill", "url(#" + id + ")");
+    }
+    svg.append(fill);
+    for (let segment = 1; segment < segments; segment++) {
+      const x = 100 * segment / segments;
+      svg.append(poolBarLine("pool-bar-tick", x, x, 10));
+    }
+
+    return el("div", {
+      className: "pool-bar",
+      role: "meter",
+      "aria-label": L(labelKey),
+      "aria-valuemin": 0,
+      "aria-valuemax": 100,
+      "aria-valuenow": width,
+      "aria-valuetext": percent + "%"
+    }, [
+      svg,
+      el("div", { className: "pool-bar-overlay" }, [
+        el("span", { text: label }),
+        el("span", { text: percent + "%" })
+      ])
+    ]);
+  }
+
+  function renderPoolBars(pool, index) {
+    const spec = buildPoolBarSpec(pool);
+    if (!spec) return null;
+
+    const id = "qf-pool-gradient-" + index;
+    const bars = el("div", { className: "pool-bars pool-brand-" + spec.brand }, [
+      renderPoolBar(spec.weekly, L("dashboard.barWeekly"), "dashboard.weeklyRemaining", 7, spec.brand, id + "-weekly")
+    ]);
+    if (!spec.short) return bars;
+
+    const { percent, window, segments, ratio } = spec.short;
+    const connector = poolBarSVG("pool-bar-connector", 24);
+    connector.append(poolBarLine("pool-connector-line", 0, 0, 24));
+    let caption;
+    if (ratio !== null) {
+      connector.append(poolBarLine("pool-connector-line", ratio, 100, 24));
+      caption = el("span", {
+        className: "pool-ratio-caption",
+        title: pool.short_weekly_ratio_source,
+        text: L("dashboard.shortRatioHint", { window: window, ratio: ratio })
+      });
+    }
+    bars.append(
+      el("div", { className: "pool-bar-connector-wrap" }, [connector, caption]),
+      renderPoolBar(percent, window, "dashboard.shortRemaining", segments, spec.brand, id + "-short")
+    );
+    return bars;
+  }
+
   async function renderDashboard(view) {
     if (!view) {
       setLoading(L("dashboard.title"));
@@ -1510,7 +1634,7 @@ function formatTime(iso) {
     ];
 
     if (state.meta && Array.isArray(state.meta.pool_summaries) && state.meta.pool_summaries.length > 0) {
-      const poolCards = state.meta.pool_summaries.map(function (ps) {
+      const poolCards = state.meta.pool_summaries.map(function (ps, index) {
         const lines = [];
         if (ps.unmeasured) {
           if (ps.status !== "cooldown") {
@@ -1521,12 +1645,8 @@ function formatTime(iso) {
             ]));
           }
         } else {
-          if (ps.weekly_remaining_percent !== undefined && ps.weekly_remaining_percent !== null) {
-            lines.push(el("div", { className: "small", text: L("dashboard.weeklyRemaining", { percent: ps.weekly_remaining_percent }) }));
-          }
-          if (ps.short_remaining_percent !== undefined && ps.short_remaining_percent !== null) {
-            lines.push(el("div", { className: "small", text: L("dashboard.shortRemaining", { percent: ps.short_remaining_percent }) }));
-          }
+          const bars = renderPoolBars(ps, index);
+          if (bars) lines.push(bars);
           const resets = formatPoolResetLabels(ps);
           lines.push(el("div", { className: "pool-resets small" }, [
             el("span", {

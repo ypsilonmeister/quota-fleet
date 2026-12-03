@@ -632,7 +632,7 @@ html[data-direction="ledger"] .stat-value {
 
 .pool-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
   gap: 10px;
 }
 
@@ -661,6 +661,85 @@ html[data-direction="ledger"] .pool-card {
   color: var(--text-strong);
   font-family: var(--mono);
   font-size: 13px;
+}
+
+.pool-bars {
+  --pool-track: #232730;
+  --pool-connector-stroke: rgba(255, 255, 255, 0.42);
+  --pool-fill: var(--primary);
+  margin-bottom: 8px;
+}
+
+html[data-direction="ledger"] .pool-bars {
+  --pool-track: #524d44;
+  --pool-connector-stroke: rgba(38, 35, 29, 0.50);
+}
+
+.pool-brand-claude { --pool-fill: #d97757; }
+.pool-brand-codex { --pool-fill: #10a37f; }
+.pool-brand-muse { --pool-fill: #0081fb; }
+
+.pool-bar {
+  position: relative;
+  display: grid;
+  background: var(--pool-track);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.pool-bar-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.pool-bar-fill:not([fill]) {
+  fill: var(--pool-fill);
+}
+
+.pool-bar-tick {
+  stroke: rgba(255, 255, 255, 0.28);
+}
+
+.pool-bar-overlay {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 6px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.3);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pool-bar-connector-wrap {
+  position: relative;
+}
+
+.pool-bar-connector {
+  display: block;
+  width: 100%;
+  height: 24px;
+  overflow: visible;
+}
+
+.pool-connector-line {
+  stroke: var(--pool-connector-stroke);
+  stroke-width: 1.5;
+}
+
+.pool-ratio-caption {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  padding-inline: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .pool-resets {

@@ -472,22 +472,26 @@ type ListGateDecisionsResponse struct {
 
 // PoolSummaryDTO describes the current quota summary for a configured pool.
 type PoolSummaryDTO struct {
-	Cooldown               *CooldownDTO `json:"cooldown,omitempty"`
-	Pool                   string       `json:"pool"`
-	Status                 string       `json:"status"`
-	Unmeasured             bool         `json:"unmeasured,omitempty"`
-	BlockedBy              string       `json:"blocked_by,omitempty"`
-	Reason                 string       `json:"reason,omitempty"`
-	WeeklyRemainingPercent *int         `json:"weekly_remaining_percent,omitempty"`
-	WeeklyResetAt          *time.Time   `json:"weekly_reset_at,omitempty"`
-	WeeklyResetAtApprox    bool         `json:"weekly_reset_at_approx,omitempty"`
-	ShortApplicable        *bool        `json:"short_applicable,omitempty"`
-	ShortRemainingPercent  *int         `json:"short_remaining_percent,omitempty"`
-	ShortResetAt           *time.Time   `json:"short_reset_at,omitempty"`
-	ShortResetAtApprox     bool         `json:"short_reset_at_approx,omitempty"`
-	ShortWindow            string       `json:"short_window,omitempty"`
-	MeasuredAt             *time.Time   `json:"measured_at,omitempty"`
-	ServiceStale           bool         `json:"service_stale,omitempty"`
+	Cooldown                *CooldownDTO `json:"cooldown,omitempty"`
+	Pool                    string       `json:"pool"`
+	Status                  string       `json:"status"`
+	Unmeasured              bool         `json:"unmeasured,omitempty"`
+	BlockedBy               string       `json:"blocked_by,omitempty"`
+	Reason                  string       `json:"reason,omitempty"`
+	WeeklyRemainingPercent  *int         `json:"weekly_remaining_percent,omitempty"`
+	WeeklyResetAt           *time.Time   `json:"weekly_reset_at,omitempty"`
+	WeeklyResetAtApprox     bool         `json:"weekly_reset_at_approx,omitempty"`
+	ShortApplicable         *bool        `json:"short_applicable,omitempty"`
+	ShortRemainingPercent   *int         `json:"short_remaining_percent,omitempty"`
+	ShortResetAt            *time.Time   `json:"short_reset_at,omitempty"`
+	ShortResetAtApprox      bool         `json:"short_reset_at_approx,omitempty"`
+	ShortWindow             string       `json:"short_window,omitempty"`
+	Provider                string       `json:"provider,omitempty"`
+	ShortWindowDisabled     bool         `json:"short_window_disabled,omitempty"`
+	ShortWeeklyRatioPercent *float64     `json:"short_weekly_ratio_percent,omitempty"`
+	ShortWeeklyRatioSource  string       `json:"short_weekly_ratio_source,omitempty"`
+	MeasuredAt              *time.Time   `json:"measured_at,omitempty"`
+	ServiceStale            bool         `json:"service_stale,omitempty"`
 }
 
 // ModelDTO describes a selectable model exposed by GET /meta.
