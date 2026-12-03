@@ -1257,7 +1257,7 @@ func TestUIPoolBarSpecWithNode(t *testing.T) {
 	}
 	script := `
 const assert = require("node:assert/strict");
-const { buildPoolBarSpec } = require("./assets/app.js");
+const { buildPoolBarSpec, renderPoolBars } = require("./assets/app.js");
 const codex = { pool: "codex", weekly_remaining_percent: 62, short_remaining_percent: 0 };
 assert.deepEqual(buildPoolBarSpec({ ...codex, short_weekly_ratio_percent: 15.5 }), {
   brand: "codex", weekly: 62, short: { percent: 0, window: "5h", segments: 5, ratio: 15.5 }
@@ -1279,6 +1279,46 @@ for (const [pool, provider, brand] of [
 ]) {
   assert.equal(buildPoolBarSpec({ ...codex, pool, provider }).brand, brand);
 }
+
+class Element {
+  constructor(tag, namespace) {
+    this.tag = tag;
+    this.namespace = namespace;
+    this.attributes = {};
+    this.children = [];
+  }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  append(...children) { this.children.push(...children); }
+  appendChild(child) { this.append(child); }
+}
+global.document = {
+  createElement: (tag) => new Element(tag),
+  createElementNS: (namespace, tag) => new Element(tag, namespace)
+};
+const pool = { ...codex, pool: "agy-gemini", short_weekly_ratio_percent: 15.5 };
+const bars = renderPoolBars(pool, 0);
+const svgs = bars.children.map((part) => part.children[0]);
+assert.ok(svgs.every((svg) => svg.tag === "svg" && svg.namespace === "http://www.w3.org/2000/svg"));
+const [weekly, connector, short] = svgs;
+assert.equal(weekly.children.filter((child) => child.tag === "line").length, 6);
+assert.equal(short.children.filter((child) => child.tag === "line").length, 4);
+assert.deepEqual(connector.children.map(({ attributes: a }) => [a.x1, a.y1, a.x2, a.y2]), [
+  ["0", "0", "0", "24"], ["15.5", "0", "100", "24"]
+]);
+assert.ok(svgs.flatMap((svg) => svg.children).filter((child) => child.tag === "line")
+  .every(({ attributes }) => !Object.hasOwn(attributes, "stroke-dasharray")));
+
+const second = renderPoolBars({ ...pool, pool: "agy-3p" }, 1);
+const ids = [weekly, short, second.children[0].children[0], second.children[2].children[0]]
+  .map((svg) => {
+    const gradient = svg.children.find((child) => child.tag === "defs").children[0];
+    const fill = svg.children.find((child) => child.tag === "rect");
+    assert.equal(gradient.tag, "linearGradient");
+    assert.ok(gradient.attributes.id);
+    assert.equal(fill.attributes.fill, "url(#" + gradient.attributes.id + ")");
+    return gradient.attributes.id;
+  });
+assert.equal(new Set(ids).size, ids.length);
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
 		t.Fatalf("pool bar spec: %v\n%s", err, out)

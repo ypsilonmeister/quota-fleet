@@ -943,7 +943,8 @@
       formatWeeklyResetTime: formatWeeklyResetTime,
       formatShortResetTime: formatShortResetTime,
       formatPoolResetLabels: formatPoolResetLabels,
-      buildPoolBarSpec: buildPoolBarSpec
+      buildPoolBarSpec: buildPoolBarSpec,
+      renderPoolBars: renderPoolBars
     };
   }
 

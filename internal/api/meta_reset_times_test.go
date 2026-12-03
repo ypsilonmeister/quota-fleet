@@ -127,7 +127,7 @@ func TestMetaPoolSummariesResetTimesSchemaV1(t *testing.T) {
 				"error": "probe_auth_expired",
 				"measured_at": "2026-11-26T19:59:44Z",
 				"weekly": { "remaining_percent": 62, "reset_at": "2026-12-01T05:54:42Z" },
-				"short": { "remaining_percent": 63, "reset_at": "2026-11-26T22:54:25Z", "window": "5h" }
+				"short": { "remaining_percent": 63, "reset_at": "2026-11-26T22:54:25Z", "window": "5h", "weekly_ratio_percent": 15.75 }
 			},
 			"agy-gemini": {
 				"status": "ok",
@@ -145,6 +145,12 @@ func TestMetaPoolSummariesResetTimesSchemaV1(t *testing.T) {
 				"status": "ok",
 				"measured_at": "2026-11-26T20:30:11Z",
 				"weekly": { "remaining_percent": 80, "reset_at": "2026-12-03T00:00:00Z", "reset_at_approx": true },
+				"short": { "applicable": false }
+			},
+			"short-inapplicable": {
+				"status": "ok",
+				"measured_at": "2026-11-26T20:30:11Z",
+				"weekly": { "remaining_percent": 80 },
 				"short": { "applicable": false }
 			},
 			"initial-err": {
@@ -169,14 +175,15 @@ func TestMetaPoolSummariesResetTimesSchemaV1(t *testing.T) {
 		QuotaUsageFormat: config.UsageFormatV1,
 		QuotaStaleAfter:  45 * time.Minute,
 		Pools: map[string]config.PoolConfig{
-			"claude":           {Provider: " anthropic ", ShortWeeklyRatioPercent: &configuredRatio},
-			"codex":            {},
-			"agy-gemini":       {ShortWeeklyRatioPercent: &configuredRatio},
-			"agy-3p":           {},
-			"weekly-only-plan": {ShortWindow: &falseVal, ShortWeeklyRatioPercent: &configuredRatio},
-			"initial-err":      {},
-			"missing-pool":     {},
-			"agy-argon":        {Unmeasured: true},
+			"claude":             {Provider: " anthropic ", ShortWeeklyRatioPercent: &configuredRatio},
+			"codex":              {},
+			"agy-gemini":         {ShortWeeklyRatioPercent: &configuredRatio},
+			"agy-3p":             {},
+			"weekly-only-plan":   {ShortWindow: &falseVal, ShortWeeklyRatioPercent: &configuredRatio},
+			"short-inapplicable": {ShortWeeklyRatioPercent: &configuredRatio},
+			"initial-err":        {},
+			"missing-pool":       {},
+			"agy-argon":          {Unmeasured: true},
 		},
 		Now: func() time.Time { return now },
 	})
@@ -197,6 +204,7 @@ func TestMetaPoolSummariesResetTimesSchemaV1(t *testing.T) {
 		source string
 	}{
 		"claude":     {15.5, "measured"},
+		"codex":      {15.75, "snapshot"},
 		"agy-gemini": {16, "config"},
 	} {
 		ps := byPool[pool]
@@ -204,11 +212,14 @@ func TestMetaPoolSummariesResetTimesSchemaV1(t *testing.T) {
 			t.Errorf("%s ratio metadata = %v / %q, want %v / %q", pool, ps.ShortWeeklyRatioPercent, ps.ShortWeeklyRatioSource, want.ratio, want.source)
 		}
 	}
-	for _, pool := range []string{"agy-3p", "weekly-only-plan"} {
+	for _, pool := range []string{"agy-3p", "weekly-only-plan", "short-inapplicable"} {
 		ps := byPool[pool]
 		if ps.ShortWeeklyRatioPercent != nil || ps.ShortWeeklyRatioSource != "" {
 			t.Errorf("%s unexpectedly reports ratio metadata: %+v", pool, ps)
 		}
+	}
+	if ps := byPool["short-inapplicable"]; ps.ShortWindowDisabled || ps.ShortApplicable == nil || *ps.ShortApplicable {
+		t.Errorf("expected short applicability false with short window enabled: %+v", ps)
 	}
 	if byPool["claude"].Provider != "anthropic" || !byPool["weekly-only-plan"].ShortWindowDisabled {
 		t.Error("expected normalized provider and disabled short window")
