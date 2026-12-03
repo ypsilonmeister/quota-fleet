@@ -26,7 +26,7 @@ func (s *Shepherd) captureVerdict(ctx context.Context, job *store.Job) (*store.C
 	if err != nil {
 		return nil, fmt.Errorf("read chain step: %w", err)
 	}
-	if step.Step != store.ChainStepReview && step.Step != store.ChainStepImplement {
+	if step.Step != store.ChainStepDesignReview && step.Step != store.ChainStepReview && step.Step != store.ChainStepImplement {
 		return nil, nil
 	}
 	run, err := s.store.GetChainRun(ctx, job.ChainRunID)
@@ -83,7 +83,9 @@ func (s *Shepherd) captureVerdict(ctx context.Context, job *store.Job) (*store.C
 	}
 	data := rd.Data
 	var a store.ChainArtifact
-	if v2 {
+	if step.Step == store.ChainStepDesignReview {
+		a = chain.ParseDesignVerdict(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce)
+	} else if v2 {
 		d, err := chain.DecodeStored(run.DefinitionJSON)
 		if err != nil {
 			return nil, err

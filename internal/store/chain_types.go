@@ -33,16 +33,19 @@ func (s ChainRunStatus) Valid() bool {
 
 // Chain step names (C1 fixed shape).
 const (
-	ChainKindJob       = "job"
-	ChainKindPublish   = "gh_pr_ready"
-	ChainStepImplement = "implement"
-	ChainStepReview    = "review"
-	ChainStepFix       = "fix"
-	ChainStepPublish   = "publish"
+	ChainKindJob          = "job"
+	ChainKindPublish      = "gh_pr_ready"
+	ChainStepDesign       = "design"
+	ChainStepDesignReview = "design_review"
+	ChainStepImplement    = "implement"
+	ChainStepReview       = "review"
+	ChainStepFix          = "fix"
+	ChainStepPublish      = "publish"
 )
 
 // Branch names recorded in chain_steps.decided_branch.
 const (
+	ChainBranchApproved      = "approved"
 	ChainBranchStart         = "start"
 	ChainBranchDone          = "done"
 	ChainBranchOKToMerge     = "ok_to_merge"
@@ -51,6 +54,7 @@ const (
 
 // Stop reasons (docs/22 §8).
 const (
+	ChainStopDesignChangesNeeded   = "design_changes_needed"
 	ChainStopVerdictUnavailable    = "verdict_unavailable"
 	ChainStopStepFailed            = "step_failed"
 	ChainStopStepCancelled         = "step_cancelled"
@@ -182,7 +186,8 @@ type ChainSnapshot struct {
 	// HeldMissing is true when held_id is set but no held_jobs row exists.
 	HeldMissing bool
 	// Artifact is the captured verdict of the step's job (review steps only).
-	Artifact *ChainArtifact
+	Artifact   *ChainArtifact
+	PrevReview *ChainArtifact
 	// ReleasedJob is the job a released hold points to while chain_steps.job_id is still
 	// NULL (R10). ReleasedJobMissing is true when released_job_id names no jobs row.
 	ReleasedJob        *Job
@@ -311,6 +316,9 @@ func (s ChainSnapshot) Fingerprint() string {
 	}
 	if s.ReleasedJobMissing {
 		b.WriteString("releasedjobmissing;")
+	}
+	if p := s.PrevReview; p != nil {
+		fmt.Fprintf(&b, "prev_review=%q:%q:%q:%d:%q;", p.RawSHA256, p.Verdict, p.Repo, p.PR, p.ReviewedCommit)
 	}
 	if s.Artifact != nil {
 		fmt.Fprintf(&b, "artifact=%s:%s:%s:%d;", s.Artifact.Status, s.Artifact.RawSHA256, s.Artifact.RunID, s.Artifact.Seq)

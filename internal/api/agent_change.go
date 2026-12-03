@@ -168,7 +168,7 @@ func (s *Server) prepareAgentChange(ctx context.Context, req agentChangeRequest,
 			(jobID != 0 && (snap.Step.JobID == nil || *snap.Step.JobID != jobID)) {
 			return change, 0, fmt.Errorf("%w: target is not the current step of running chain %s", store.ErrConflict, runID)
 		}
-		if snap.Step.Step == store.ChainStepReview {
+		if snap.Step.Step == store.ChainStepReview || snap.Step.Step == store.ChainStepDesignReview {
 			if params.ParentID == nil {
 				return change, http.StatusBadRequest, errors.New("review lineage unknown: preceding job is missing")
 			}

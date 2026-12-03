@@ -40,8 +40,8 @@ func capturePublishTarget(e *chainEnv, r *store.ChainRun, pr int) string {
 		e.t.Fatal(err)
 	}
 	st := e.snapshot(r.ID).Step
-	raw := fmt.Sprintf(`{"schema":"qf.publish-target/1","run_id":%q,"seq":1,"nonce":%q,"pr":%d}`, r.ID, st.VerdictNonce, pr)
-	path := filepath.Join(e.workdir, chain.PublishTargetPath(r.ID, 1))
+	raw := fmt.Sprintf(`{"schema":"qf.publish-target/1","run_id":%q,"seq":%d,"nonce":%q,"pr":%d}`, r.ID, st.Seq, st.VerdictNonce, pr)
+	path := filepath.Join(e.workdir, chain.PublishTargetPath(r.ID, st.Seq))
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		e.t.Fatal(err)
 	}
@@ -54,13 +54,18 @@ func capturePublishTarget(e *chainEnv, r *store.ChainRun, pr int) string {
 
 func capturePublishReview(e *chainEnv, r *store.ChainRun, pr int, verdict string) {
 	e.t.Helper()
+	capturePublishReviewAt(e, r, pr, verdict, testCommit)
+}
+
+func capturePublishReviewAt(e *chainEnv, r *store.ChainRun, pr int, verdict, commit string) {
+	e.t.Helper()
 	job := e.claimCurrent(r.ID)
 	st := e.snapshot(r.ID).Step
 	if err := e.st.RecordLaunchedModel(e.ctx, job, job.Model); err != nil {
 		e.t.Fatal(err)
 	}
 	raw := fmt.Sprintf(`{"schema":"qf.review-verdict/2","run_id":%q,"seq":%d,"nonce":%q,"repo":%q,"pr":%d,"verdict":%q,"reviewed_commit":%q}`,
-		r.ID, st.Seq, st.VerdictNonce, publishRepo, pr, verdict, testCommit)
+		r.ID, st.Seq, st.VerdictNonce, publishRepo, pr, verdict, commit)
 	writeVerdict(e.t, e.workdir, r.ID, st.Seq, raw)
 	e.finishWithShepherd(e.shepherd(&localFAAdapter{MockAdapter: adapter.NewMock(adapter.MockOptions{})}), job)
 }

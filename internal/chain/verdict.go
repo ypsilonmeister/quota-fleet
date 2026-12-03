@@ -26,14 +26,18 @@ var verdictKeys = []string{"schema", "run_id", "seq", "nonce", "verdict", "revie
 // ParseVerdict validates a verdict file against the step it must belong to and returns
 // the artifact row (status captured or invalid). raw_sha256 is always the hash of raw.
 func ParseVerdict(raw []byte, runID string, seq int, nonce string) store.ChainArtifact {
-	return parseArtifact(raw, runID, seq, nonce, "", 0, false)
+	return parseArtifact(raw, runID, seq, nonce, "", 0, false, false)
 }
 
 func ParsePublishArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int, target bool) store.ChainArtifact {
-	return parseArtifact(raw, runID, seq, nonce, repo, pr, target)
+	return parseArtifact(raw, runID, seq, nonce, repo, pr, target, false)
 }
 
-func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int, target bool) store.ChainArtifact {
+func ParseDesignVerdict(raw []byte, runID string, seq int, nonce string) store.ChainArtifact {
+	return parseArtifact(raw, runID, seq, nonce, "", 0, false, true)
+}
+
+func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int, target, design bool) store.ChainArtifact {
 	sum := sha256.Sum256(raw)
 	a := store.ChainArtifact{RunID: runID, Seq: seq, RawSHA256: hex.EncodeToString(sum[:])}
 	invalid := func(format string, args ...any) store.ChainArtifact {
@@ -48,6 +52,9 @@ func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int
 	if target {
 		keys = []string{"schema", "run_id", "seq", "nonce", "pr"}
 		expectedSchema = "qf.publish-target/1"
+	} else if design {
+		keys = []string{"schema", "run_id", "seq", "nonce", "verdict"}
+		expectedSchema = "qf.design-verdict/1"
 	} else if repo != "" {
 		keys = append(append([]string(nil), verdictKeys...), "repo", "pr")
 		expectedSchema = "qf.review-verdict/2"
@@ -92,11 +99,13 @@ func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int
 	case nonce == "" || gotNonce != nonce:
 		return invalid("nonce does not match this review step")
 	}
-	if target || repo != "" {
+	if target || repo != "" || design {
 		var exactSeq int
 		if json.Unmarshal(fields["seq"], &exactSeq) != nil || exactSeq != seq {
 			return invalid("invalid sequence")
 		}
+	}
+	if target || repo != "" {
 		if err := json.Unmarshal(fields["pr"], &a.PR); err != nil || a.PR < 1 || a.PR > 2147483647 {
 			return invalid("invalid PR number")
 		}
@@ -109,7 +118,17 @@ func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int
 		a.PublishTarget = true
 		return a
 	}
-	if json.Unmarshal(fields["verdict"], &verdict) != nil || json.Unmarshal(fields["reviewed_commit"], &commit) != nil {
+	if json.Unmarshal(fields["verdict"], &verdict) != nil {
+		return invalid("invalid verdict")
+	}
+	if design {
+		if verdict != store.ChainBranchApproved && verdict != store.ChainBranchChangesNeeded {
+			return invalid("invalid design verdict %q", verdict)
+		}
+		a.Status, a.Verdict = store.ChainArtifactCaptured, verdict
+		return a
+	}
+	if json.Unmarshal(fields["reviewed_commit"], &commit) != nil {
 		return invalid("invalid verdict or reviewed_commit")
 	}
 	switch {

@@ -221,17 +221,19 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 			break
 		}
 		in := chain.StepInput{
-			Run:       snap.Run,
-			Step:      planned.NextStep,
-			Seq:       snap.Run.CurrentSeq + 1,
-			Round:     planned.NextRound,
-			PrevJobID: snap.Job.ID,
+			Run:        snap.Run,
+			Step:       planned.NextStep,
+			Seq:        snap.Run.CurrentSeq + 1,
+			Round:      planned.NextRound,
+			PrevJobID:  snap.Job.ID,
+			PrevRound:  snap.Step.Round,
+			PrevReview: snap.PrevReview,
 		}
-		if planned.NextStep == store.ChainStepReview {
+		if planned.NextStep == store.ChainStepReview || planned.NextStep == store.ChainStepDesignReview {
 			in.ReviewOf = snap.Job
-			if snap.Target != nil {
-				in.PublishPR = snap.Target.PR
-			}
+		}
+		if snap.Target != nil {
+			in.PublishPR = snap.Target.PR
 		}
 		if snap.Artifact != nil && (planned.NextStep == store.ChainStepFix || planned.NextStep == store.ChainStepPublish) {
 			in.ReviewedCommit = snap.Artifact.ReviewedCommit
