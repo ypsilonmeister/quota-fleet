@@ -137,7 +137,7 @@ func (c *githubPublishClient) installationToken(ctx context.Context, repo string
 	request := struct {
 		Repositories []string          `json:"repositories"`
 		Permissions  map[string]string `json:"permissions"`
-	}{[]string{name}, map[string]string{"pull_requests": "write"}}
+	}{[]string{name}, map[string]string{"pull_requests": "write", "contents": "write"}}
 	if c.post(ctx, path, jwt+"."+encode(sig), request, &response) != githubOK {
 		return ""
 	}
