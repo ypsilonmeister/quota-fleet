@@ -641,12 +641,12 @@ func TestAPIErrorHandlingAndNoTokenLeak(t *testing.T) {
 	const otherSecret = "other-leaked-bearer-999"
 
 	cases := []struct {
-		name           string
-		status         int
-		contentType    string
-		body           string
-		wantSubstr     []string
-		forbidSubstr   []string
+		name         string
+		status       int
+		contentType  string
+		body         string
+		wantSubstr   []string
+		forbidSubstr []string
 	}{
 		{
 			name:         "401 json echoing exact token",
@@ -1033,14 +1033,14 @@ func TestDecodeJSONRejectsTrailingData(t *testing.T) {
 	const tightMCPBudget int64 = 2000
 
 	cases := []struct {
-		name           string
-		isList         bool
-		body           string
-		maxBytes       int64
-		maxMCPBytes    int64
-		wantErr        bool
-		wantTruncated  bool
-		errSubstr      string
+		name          string
+		isList        bool
+		body          string
+		maxBytes      int64
+		maxMCPBytes   int64
+		wantErr       bool
+		wantTruncated bool
+		errSubstr     string
 	}{
 		{
 			name:    "single object with trailing whitespace succeeds",
@@ -2279,7 +2279,7 @@ func TestFullTextRecoveryContractOverDefaultIOTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HoldJob(active): %v", err)
 	}
-	if _, _, err := st.RecordHeldReleaseError(ctx, heldActive.ID, "initial release error"); err != nil {
+	if _, _, err := st.RecordHeldReleaseError(ctx, heldActive.ID, heldActive.Version, "initial release error"); err != nil {
 		t.Fatalf("RecordHeldReleaseError(active): %v", err)
 	}
 	// Populate held_jobs.last_error with >4 KiB directly in SQLite so >4 KiB truncation of
@@ -2319,7 +2319,7 @@ func TestFullTextRecoveryContractOverDefaultIOTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HoldJob(released): %v", err)
 	}
-	if _, _, err := st.RecordHeldReleaseError(ctx, heldReleased.ID, "transient error cleared on release"); err != nil {
+	if _, _, err := st.RecordHeldReleaseError(ctx, heldReleased.ID, heldReleased.Version, "transient error cleared on release"); err != nil {
 		t.Fatalf("RecordHeldReleaseError(released): %v", err)
 	}
 	relParams := heldReleased.Payload

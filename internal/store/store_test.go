@@ -1310,15 +1310,15 @@ func TestHeldJobsLifecycleIdempotencyAndErrorDedup(t *testing.T) {
 
 	// 3. RecordHeldReleaseError records new error (isNew=true, error_count=1),
 	// and deduplicates identical error (isNew=false, error_count stays 1).
-	hErr1, isNew1, err := st.RecordHeldReleaseError(ctx, h1.ID, "parent job not found")
+	hErr1, isNew1, err := st.RecordHeldReleaseError(ctx, h1.ID, h1.Version, "parent job not found")
 	if err != nil || !isNew1 || hErr1.ErrorCount != 1 || hErr1.LastError != "parent job not found" {
 		t.Fatalf("RecordHeldReleaseError #1 = (%+v, %v, %v)", hErr1, isNew1, err)
 	}
-	hErr2, isNew2, err := st.RecordHeldReleaseError(ctx, h1.ID, "parent job not found")
+	hErr2, isNew2, err := st.RecordHeldReleaseError(ctx, h1.ID, h1.Version, "parent job not found")
 	if err != nil || isNew2 || hErr2.ErrorCount != 1 || hErr2.LastError != "parent job not found" {
 		t.Fatalf("RecordHeldReleaseError #2 (dup) = (%+v, %v, %v)", hErr2, isNew2, err)
 	}
-	hErr3, isNew3, err := st.RecordHeldReleaseError(ctx, h1.ID, "different error")
+	hErr3, isNew3, err := st.RecordHeldReleaseError(ctx, h1.ID, h1.Version, "different error")
 	if err != nil || !isNew3 || hErr3.ErrorCount != 2 || hErr3.LastError != "different error" {
 		t.Fatalf("RecordHeldReleaseError #3 (new) = (%+v, %v, %v)", hErr3, isNew3, err)
 	}

@@ -108,6 +108,9 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 		if held.Status != HeldStatusHeld {
 			return fmt.Errorf("%w: held job %s is %s (expected held)", ErrConflict, held.ID, held.Status)
 		}
+		if p.ExpectedVersion != held.Version {
+			return fmt.Errorf("%w: held job %s changed during gate evaluation", ErrConflict, held.ID)
+		}
 		blocked, err := s.blockedCooldownPools(ctx, conn, time.Now().UTC(), true)
 		if err != nil {
 			return err
@@ -139,104 +142,7 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 			}
 		}
 
-		params := held.Payload
-		params.RequestID = held.RequestID
-		if sel := strings.TrimSpace(p.SelectedPool); sel != "" {
-			params.Pool = sel
-		}
-
-		job, err := queryJobByRequestID(ctx, conn, held.RequestID)
-		createdJob := false
-		switch {
-		case err == nil:
-			// A job from an interrupted pre-§5.1 release already exists: adopt it.
-		case errors.Is(err, ErrNotFound):
-			altJSON, aerr := encodeAltPools(params.AltPools)
-			if aerr != nil {
-				err = fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, aerr)
-				break
-			}
-			wtJSON, werr := encodeWorktreeSpec(params.WorktreeSpec)
-			if werr != nil {
-				err = fmt.Errorf("%w: encode worktree_spec: %v", ErrInvalidInput, werr)
-				break
-			}
-			effort := strings.TrimSpace(params.Effort)
-			if verr := ValidateEffort(params.Agent, effort); verr != nil {
-				err = verr
-				break
-			}
-			job, err = s.insertJobTx(ctx, conn, changes, params, altJSON, wtJSON, effort, held.ChainRunID, held.ChainSeq)
-			createdJob = err == nil
-		}
-		if err != nil {
-			if !isPermanentReleaseError(err) {
-				return err
-			}
-			// Permanent: record on the hold (and stop the run) and commit.
-			msg := truncateBytes(strings.TrimSpace(err.Error()), maxHeldErrorBytes)
-			// Same dedupe as RecordHeldReleaseError: an identical error only refreshes updated_at.
-			if _, uerr := conn.ExecContext(ctx, `
-				UPDATE held_jobs
-				SET error_count = CASE WHEN last_error = ? THEN error_count ELSE error_count + 1 END,
-					last_error = ?, updated_at = ?
-				WHERE id = ? AND status = 'held'
-			`, msg, msg, nowStr, held.ID); uerr != nil {
-				return uerr
-			}
-			if snap != nil {
-				if _, serr := stopChainRunTx(ctx, conn, snap, ChainStopReleaseFailed, msg, nowStr); serr != nil {
-					return serr
-				}
-			}
-			out.PermanentErr = err
-			out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
-			return err
-		}
-
-		if _, err := conn.ExecContext(ctx, `
-			UPDATE held_jobs SET status = 'released', released_job_id = ?, released_pool = ?, released_at = ?,
-				last_error = '', updated_at = ?
-			WHERE id = ? AND status = 'held'
-		`, job.ID, strings.TrimSpace(p.SelectedPool), nowStr, nowStr, held.ID); err != nil {
-			return err
-		}
-		if snap != nil {
-			if _, err := conn.ExecContext(ctx, `
-				UPDATE chain_steps SET job_id = ? WHERE run_id = ? AND seq = ?
-			`, job.ID, snap.Run.ID, held.ChainSeq); err != nil {
-				return err
-			}
-			res, err := conn.ExecContext(ctx, `
-				UPDATE chain_runs SET revision = revision + 1, updated_at = ?
-				WHERE id = ? AND status = 'running' AND revision = ?
-			`, nowStr, snap.Run.ID, snap.Run.Revision)
-			if err != nil {
-				return err
-			}
-			if n, _ := res.RowsAffected(); n == 0 {
-				return fmt.Errorf("%w: chain run %s moved on during release", ErrConflict, snap.Run.ID)
-			}
-		}
-		if p.Gate != nil {
-			d := *p.Gate
-			d.JobID = job.ID
-			d.HeldID = held.ID
-			d.Held = false
-			if err := insertGateDecisionTx(ctx, conn, d); err != nil {
-				return err
-			}
-		}
-		if snap != nil {
-			if err := s.fault(ChainFaultReleaseAfterLink); err != nil {
-				return err
-			}
-		}
-		out.Job = job
-		out.Created = createdJob
-		out.Released = true
-		out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
-		return err
+		return s.releaseHeldTx(ctx, conn, changes, held, snap, p, out, nowStr, false)
 	})
 	if err != nil {
 		if errors.Is(err, ErrConflict) && out.Held != nil {
@@ -245,4 +151,104 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 		return nil, err
 	}
 	return out, nil
+}
+
+func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]statusChange,
+	held *HeldJob, snap *ChainSnapshot, p ReleaseHeldParams, out *ReleaseHeldOutcome, nowStr string, reassigned bool,
+) error {
+	params := held.Payload
+	params.RequestID = held.RequestID
+	if sel := strings.TrimSpace(p.SelectedPool); sel != "" {
+		params.Pool = sel
+	}
+
+	job, err := queryJobByRequestID(ctx, conn, held.RequestID)
+	createdJob := false
+	switch {
+	case err == nil:
+		if reassigned {
+			return ErrConflict
+		}
+		// A job from an interrupted pre-§5.1 release already exists: adopt it.
+	case errors.Is(err, ErrNotFound):
+		altJSON, aerr := encodeAltPools(params.AltPools)
+		if aerr != nil {
+			err = fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, aerr)
+			break
+		}
+		wtJSON, werr := encodeWorktreeSpec(params.WorktreeSpec)
+		if werr != nil {
+			err = fmt.Errorf("%w: encode worktree_spec: %v", ErrInvalidInput, werr)
+			break
+		}
+		effort := strings.TrimSpace(params.Effort)
+		if verr := ValidateEffort(params.Agent, effort); verr != nil {
+			err = verr
+			break
+		}
+		job, err = s.insertJobTx(ctx, conn, changes, params, altJSON, wtJSON, effort, held.ChainRunID, held.ChainSeq)
+		createdJob = err == nil
+	}
+	if err != nil {
+		if reassigned || !isPermanentReleaseError(err) {
+			return err
+		}
+		// Permanent: record on the hold (and stop the run) and commit.
+		msg := truncateBytes(strings.TrimSpace(err.Error()), maxHeldErrorBytes)
+		// Same dedupe as RecordHeldReleaseError: an identical error only refreshes updated_at.
+		if _, uerr := conn.ExecContext(ctx, `
+			UPDATE held_jobs
+			SET error_count = CASE WHEN last_error = ? THEN error_count ELSE error_count + 1 END,
+				last_error = ?, updated_at = ?
+			WHERE id = ? AND status = 'held'
+		`, msg, msg, nowStr, held.ID); uerr != nil {
+			return uerr
+		}
+		if snap != nil {
+			if _, serr := stopChainRunTx(ctx, conn, snap, ChainStopReleaseFailed, msg, nowStr); serr != nil {
+				return serr
+			}
+		}
+		out.PermanentErr = err
+		out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
+		return err
+	}
+
+	res, err := conn.ExecContext(ctx, `
+		UPDATE held_jobs SET status = 'released', released_job_id = ?, released_pool = ?, released_at = ?,
+			last_error = '', updated_at = ?
+		WHERE id = ? AND status = 'held' AND version = ?
+	`, job.ID, strings.TrimSpace(p.SelectedPool), nowStr, nowStr, held.ID, held.Version)
+	if err := requireAgentChangeRow(res, err); err != nil {
+		return err
+	}
+	if snap != nil {
+		if _, err := conn.ExecContext(ctx, `
+			UPDATE chain_steps SET job_id = ? WHERE run_id = ? AND seq = ?
+		`, job.ID, snap.Run.ID, held.ChainSeq); err != nil {
+			return err
+		}
+		if err := bumpRunningChainRevision(ctx, conn, snap, nowStr); err != nil {
+			return err
+		}
+	}
+	if p.Gate != nil {
+		d := *p.Gate
+		d.JobID = job.ID
+		d.HeldID = held.ID
+		d.Held = false
+		if err := insertGateDecisionTx(ctx, conn, d); err != nil {
+			return err
+		}
+	}
+	if snap != nil {
+		if err := s.fault(ChainFaultReleaseAfterLink); err != nil {
+			return err
+		}
+	}
+	out.Job = job
+	out.Created = createdJob
+	out.Released = true
+	out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
+	return err
 }

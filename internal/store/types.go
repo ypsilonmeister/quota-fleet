@@ -326,6 +326,7 @@ func (s HeldStatus) Valid() bool {
 
 // HeldJob represents a row in held_jobs persisted by Quota Gate in enforce mode.
 type HeldJob struct {
+	Version         int64
 	ID              string
 	RequestID       string
 	Status          HeldStatus

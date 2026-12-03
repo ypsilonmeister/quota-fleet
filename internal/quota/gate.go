@@ -1164,3 +1164,8 @@ func buildCandidates(primary string, alts []string) []string {
 	out = append(out, alts...)
 	return out
 }
+
+// CanRelease reports whether Gate selected an execution pool.
+func (eval GateEvaluation) CanRelease() bool {
+	return eval.Decision == DecisionWouldPass && eval.SelectedPool != ""
+}

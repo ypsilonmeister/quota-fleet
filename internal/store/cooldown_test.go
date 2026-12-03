@@ -150,7 +150,7 @@ func TestCooldownHalfOpenHeldRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waiting, err := st.ReleaseHeld(ctx, ReleaseHeldParams{HeldID: child.ID, SelectedPool: "p"})
+	waiting, err := st.ReleaseHeld(ctx, ReleaseHeldParams{ExpectedVersion: child.Version, HeldID: child.ID, SelectedPool: "p"})
 	if err != nil || waiting.Job == nil || waiting.Job.Status != StatusWaiting {
 		t.Fatalf("release before cooldown=%+v error=%v", waiting, err)
 	}
@@ -174,13 +174,13 @@ func TestCooldownHalfOpenHeldRelease(t *testing.T) {
 	}
 
 	first, second := hold("first"), hold("second")
-	out, err := st.ReleaseHeld(ctx, ReleaseHeldParams{HeldID: first, SelectedPool: "p"})
+	out, err := st.ReleaseHeld(ctx, ReleaseHeldParams{ExpectedVersion: 1, HeldID: first, SelectedPool: "p"})
 	if err != nil || out.Job == nil {
 		t.Fatalf("release=%+v error=%v", out, err)
 	}
 	mustBlock := func() {
 		t.Helper()
-		if _, err := st.ReleaseHeld(ctx, ReleaseHeldParams{HeldID: second, SelectedPool: "p"}); !errors.Is(err, ErrCooldownBlocked) {
+		if _, err := st.ReleaseHeld(ctx, ReleaseHeldParams{ExpectedVersion: 1, HeldID: second, SelectedPool: "p"}); !errors.Is(err, ErrCooldownBlocked) {
 			t.Fatalf("second release error=%v", err)
 		}
 	}
@@ -193,7 +193,7 @@ func TestCooldownHalfOpenHeldRelease(t *testing.T) {
 	if _, err := st.Complete(ctx, probe.ID, probe.ClaimedBy, "ok"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := st.ReleaseHeld(ctx, ReleaseHeldParams{HeldID: second, SelectedPool: "p"}); err != nil || out.Job == nil {
+	if out, err := st.ReleaseHeld(ctx, ReleaseHeldParams{ExpectedVersion: 1, HeldID: second, SelectedPool: "p"}); err != nil || out.Job == nil {
 		t.Fatalf("release after probe=%+v error=%v", out, err)
 	}
 }

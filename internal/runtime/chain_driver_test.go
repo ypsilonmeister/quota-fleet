@@ -426,7 +426,7 @@ func TestChainSweepRepairTable(t *testing.T) {
 			e.snap.set(true)
 			e.sweep()
 			s := e.snapshot(run.ID)
-			if _, _, err := e.st.RecordHeldReleaseError(e.ctx, s.Held.ID, "parent job not found"); err != nil {
+			if _, _, err := e.st.RecordHeldReleaseError(e.ctx, s.Held.ID, s.Held.Version, "parent job not found"); err != nil {
 				t.Fatal(err)
 			}
 		}, store.ChainRunStopped, store.ChainStopReleaseFailed, nil},
@@ -435,7 +435,7 @@ func TestChainSweepRepairTable(t *testing.T) {
 			e.snap.set(true)
 			e.sweep()
 			s := e.snapshot(run.ID)
-			if _, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{HeldID: s.Held.ID, SelectedPool: "codex"}); err != nil {
+			if _, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{ExpectedVersion: s.Held.Version, HeldID: s.Held.ID, SelectedPool: "codex"}); err != nil {
 				t.Fatal(err)
 			}
 			e.exec(`UPDATE chain_steps SET job_id = NULL WHERE run_id = ? AND seq = 2`, run.ID) // pre-§5.1 state

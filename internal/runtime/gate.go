@@ -355,7 +355,7 @@ func (g *GateChecker) tryReleaseHeld(
 		}
 	}
 
-	if eval.Decision != quota.DecisionWouldPass || eval.SelectedPool == "" {
+	if !eval.CanRelease() {
 		reason := formatNotReleasableReason(eval, g.staleAfter)
 		if eval.Decision == quota.DecisionUnknown {
 			g.logHeldWarnOnce(held.ID, periodic, reason,
@@ -394,8 +394,9 @@ func (g *GateChecker) tryReleaseHeld(
 		entry = store.GatePeriodicReleasePrefix
 	}
 	out, err := g.store.ReleaseHeld(ctx, store.ReleaseHeldParams{
-		HeldID:       held.ID,
-		SelectedPool: eval.SelectedPool,
+		HeldID:          held.ID,
+		ExpectedVersion: held.Version,
+		SelectedPool:    eval.SelectedPool,
 		Gate: &store.GateDecision{
 			Mode:          config.GateModeEnforce,
 			RequestedPool: eval.RequestedPool,
@@ -427,7 +428,7 @@ func (g *GateChecker) tryReleaseHeld(
 			return res, err
 		}
 		if held.ChainRunID == "" {
-			updatedHeld, isNew, recErr := g.store.RecordHeldReleaseError(ctx, held.ID, err.Error())
+			updatedHeld, isNew, recErr := g.store.RecordHeldReleaseError(ctx, held.ID, held.Version, err.Error())
 			if recErr != nil {
 				g.logger.Printf("WARNING: failed to record release error on held %s: %v", held.ID, recErr)
 			} else {
