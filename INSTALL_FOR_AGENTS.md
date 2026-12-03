@@ -77,18 +77,30 @@ block once per checkout to preserve the keypair and tokens.
 )
 ```
 
-Both images use UID/GID 1000 for `fleet`. With standard rootful Docker, if your
-host UID or GID differs, run this block before starting. It gives `fleet`
-ownership of the runtime directories and uses dedicated CLI directories to keep
-existing host CLI settings intact. Use `sudo` for later edits to the config, and
-keep these mount overrides in the environment for subsequent Compose commands.
+Both images use UID/GID 1000 for `fleet`. Check the host IDs and Docker mode.
+
+```bash
+id -u
+id -g
+docker info --format '{{.SecurityOptions}}'
+```
+
+Run the ownership block below if either ID differs from 1000 and the Docker
+security options do not contain `rootless`. First check `sudo -n true`.
+If it fails, ask the operator to run the block from the checkout in their
+terminal with `sudo chown` in place of `sudo -n chown`, then wait for
+confirmation. The block gives `fleet` ownership of the runtime directories and
+uses dedicated CLI directories to keep existing host CLI settings intact.
+Use `sudo` for later edits to the config, and
+export the same mount overrides in the shell used for subsequent Compose
+commands, including after the operator runs the block in a separate shell.
 
 ```bash
 export FLEET_CLAUDE_DIR="$HOME/.local/share/quota-fleet-docker/claude"
 export FLEET_CODEX_DIR="$HOME/.local/share/quota-fleet-docker/codex"
 export FLEET_GH_CONFIG_DIR="$HOME/.local/share/quota-fleet-docker/gh"
 mkdir -p -m 700 "$FLEET_CLAUDE_DIR" "$FLEET_CODEX_DIR" "$FLEET_GH_CONFIG_DIR"
-sudo chown -R 1000:1000 docker/config docker/state docker/usage docker/ssh docker/workspace \
+sudo -n chown -R 1000:1000 docker/config docker/state docker/usage docker/ssh docker/workspace \
   "$FLEET_CLAUDE_DIR" "$FLEET_CODEX_DIR" "$FLEET_GH_CONFIG_DIR"
 ```
 
@@ -100,11 +112,16 @@ docker compose up -d --build
 docker compose ps
 ```
 
+Proceed when `worker` is `healthy` and `serve` shows `Up`. If startup stays
+incomplete or either service shows `Restarting` or `Exited`, inspect the
+service logs before continuing.
+
 ## 2. Sign in to the worker CLI
 
-The operator completes the vendor sign-in in their own terminal as the
-container's `fleet` user. An installation agent should pause here until the
-operator confirms that sign-in succeeded.
+In their own terminal, the operator changes into the cloned `quota-fleet`
+directory, exports the same mount overrides if used in Step 1, and runs the
+sign-in commands as the container's `fleet` user. An installation agent should
+pause here until the operator confirms that sign-in succeeded.
 
 For Codex, run the device sign-in command, follow its on-screen instructions,
 and check the login status. Enable device-code sign-in in your account if
@@ -151,13 +168,20 @@ docker compose exec -T serve sh -eu -c '
 ' sh "$agent"
 ```
 
-Enter the job ID printed by the previous command. Repeat the second command
-until the status is `done`. This confirms that the worker ran the agent and
-the typed check passed in the job's working directory. If the job fails or
-stays queued, inspect its details and the service logs before submitting again.
+If creation fails or reports `job held by Quota Gate` or
+`job already held by Quota Gate`, stop and inspect the error or hold reason
+and the service logs before submitting again.
+
+Replace `123` below with the numeric ID after `job #` in the create output.
+Run `job get` about every 10 seconds for up to 5 minutes after submission.
+A status of `done` confirms that the worker ran the agent and the typed check
+passed. Stop immediately if the status is `failed` or `cancelled`, or if
+`job get` errors. If the job is still `queued`, `claimed`, or otherwise
+unfinished after 5 minutes, stop polling. Inspect the job details and service
+logs before submitting again.
 
 ```bash
-read -r -p 'Job ID: ' job_id
+job_id=123
 docker compose exec -T serve quota-fleet job get "$job_id"
 ```
 
@@ -187,6 +211,6 @@ docker compose exec -T serve quota-fleet job get "$job_id"
 
 ## Advanced deployments
 
-- [Running serve under systemd](docs/06-implementation-design.md#2-実装言語ランタイム)
-- [HTTPS termination with Tailscale Serve](docs/07-ui-and-mcp.md)
-- [SSH worker configuration for multiple hosts](docs/06-implementation-design.md#5-hostagent-adapter-の抽象化)
+- [Runtime and systemd deployment design (Japanese)](docs/06-implementation-design.md#2-実装言語ランタイム)
+- [HTTPS termination with Tailscale Serve (Japanese)](docs/07-ui-and-mcp.md)
+- [SSH worker configuration for multiple hosts (Japanese)](docs/06-implementation-design.md#5-hostagent-adapter-の抽象化)
