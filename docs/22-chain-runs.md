@@ -198,7 +198,7 @@ steps:
 
 ### serve の設定
 
-既定は無効。許可 repo にのみインストールした専用 GitHub App に Pull requests の書き込み権限を付与する。serve はアクションごとに対象 repo と権限を絞った installation token を取得する。［[GitHub App の installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)］
+既定は無効。許可 repo にのみインストールした専用 GitHub App に Pull requests の書き込み権限と Contents の読み書き権限を付与する。serve はアクションごとに対象 repo と権限を絞った installation token を取得する。［[GitHub App の installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)］
 
 ```yaml
 chains:

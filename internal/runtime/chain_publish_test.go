@@ -109,7 +109,9 @@ func installGitHubStub(e *chainEnv, f *githubPublishStub, cfg *config.Config) {
 		body := ""
 		switch r.URL.Path {
 		case "/app/installations/1/access_tokens":
-			if !strings.Contains(string(b), `"repositories":["repo"]`) || !strings.Contains(string(b), `"pull_requests":"write"`) {
+			if !strings.Contains(string(b), `"repositories":["repo"]`) ||
+				!strings.Contains(string(b), `"pull_requests":"write"`) ||
+				!strings.Contains(string(b), `"contents":"write"`) {
 				e.t.Fatalf("token scope: %s", b)
 			}
 			body = `{"token":"fake-private-token"}`
