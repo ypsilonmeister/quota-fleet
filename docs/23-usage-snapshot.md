@@ -372,7 +372,7 @@ Omit `--pool` for requests with an empty primary.
 
 ### 8.3 Cut over
 
-1. Pause the ratio sync timer so it cannot rewrite the config or restart `serve` during the change (`systemctl [--user] stop <ratio-config-sync timer>`), and let a running sync finish.
+1. Record whether the ratio sync timer is running and enabled (`systemctl [--user] is-active <ratio-config-sync timer>` and `is-enabled`). Then pause it so it cannot rewrite the config or restart `serve` during the change (`systemctl [--user] stop <ratio-config-sync timer>`), and let a running sync finish.
 2. Back up the current `fleet.yaml`. Keep the Legacy feed running.
 3. Confirm the v1 file is arriving and fresh, and choose a `quota.stale_after` checked in 8.2 (§7).
 4. Change `quota.usage_file` and `quota.usage_format: v1` together. Keep the current production `quota.gate_mode` (an `enforce` deployment stays `enforce`).
@@ -381,7 +381,14 @@ Omit `--pool` for requests with an empty primary.
 
 ### 8.4 Roll back
 
-Restore the saved `usage_file`, `usage_format`, `gate_mode` and any changed freshness setting **together**, check that the Legacy file is fresh, and restart `serve`. If 8.5 was already done, also restore the saved ratio values and re-enable the sync timer. Then check Legacy delivery, the gate and `/meta` again. Do not overwrite one format's file with the other.
+These steps apply both before and after 8.5, including after a failed cutover.
+
+1. Restore the saved `usage_file`, `usage_format`, `gate_mode` and any changed freshness setting **together**. If any ratio values were removed from `fleet.yaml` (8.5), restore the saved values too.
+2. Check that the Legacy file is fresh, run `quota-fleet config check`, and restart `serve`.
+3. Return the ratio sync timer to the state recorded in 8.3 step 1: `systemctl [--user] enable` or `disable` to match its enablement, then `start` or `stop` to match whether it was running. Without this the estimator's values stop reaching `fleet.yaml`.
+4. Check Legacy delivery, the gate, `/meta` and the timer state again.
+
+Do not overwrite one format's file with the other.
 
 ### 8.5 Retire the ratio bridge
 

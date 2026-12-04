@@ -335,12 +335,6 @@ def check_v1_config(cfg):
                 seen.add(pool)
             if not isinstance(applicable, bool):
                 problems.append(f"{where}: short applicability must be boolean")
-    ratio = v1.get("ratio")
-    if ratio is not None:
-        age = ratio.get("max_age_seconds") if isinstance(ratio, dict) else None
-        if not isinstance(ratio, dict) or not isinstance(ratio.get("file"), str) \
-                or type(age) not in (int, float) or not age > 0:
-            problems.append("v1.ratio needs file and max_age_seconds > 0")
     return problems
 
 
@@ -425,10 +419,17 @@ def cached_observation(old, applicable):
 
 
 def load_ratios(cfg, now):
-    """Usable ratios by pool from the estimator's file. Anything missing,
-    stale, invalid or of unknown origin is omitted; collection goes on."""
+    """Usable ratios by pool from the estimator's file. Bad settings and
+    anything missing, stale, invalid or of unknown origin only omit ratios;
+    collection goes on."""
     spec = cfg["v1"].get("ratio")
-    if not spec:
+    if spec is None:
+        return {}
+    age = spec.get("max_age_seconds") if isinstance(spec, dict) else None
+    if not isinstance(spec, dict) or not isinstance(spec.get("file"), str) \
+            or type(age) not in (int, float) or not age > 0:
+        print("[warn] v1.ratio needs file and max_age_seconds > 0; "
+              "ratios omitted", file=sys.stderr)
         return {}
     try:
         with open(spec["file"]) as fp:

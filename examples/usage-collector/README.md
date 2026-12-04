@@ -81,6 +81,9 @@ Remove the `v1` block to write Legacy only.
   names. Write the file atomically. An entry that is missing, invalid or
   older than `max_age_seconds` is left out of the snapshot. Pools whose
   short window is missing or not applicable carry no ratio.
+- Invalid `v1.ratio` settings (no `file`, or `max_age_seconds` not a
+  number above 0) only warn and omit all ratios. v1 is still written and
+  published, and the settings alone do not change the exit code.
 
 Switching `serve` to v1: [docs/23 §8](../../docs/23-usage-snapshot.md#8-moving-the-sample-collector-to-schema-v1).
 

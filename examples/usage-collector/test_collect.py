@@ -261,6 +261,29 @@ class CollectorTest(unittest.TestCase):
         self.collect(exit_code=1)
         self.assertIn("services", self.read("usage.json"))
 
+    def test_bad_ratio_config_omits_only_ratios(self):
+        sent = self.path("sent.json")
+        self.cfg["v1"]["publish"] = {"command": [
+            sys.executable, "-c",
+            "import sys; open(sys.argv[1], 'wb').write(sys.stdin.buffer.read())", sent]}
+        self.write("ratio.json", {"pools": {"claude": {
+            "weekly_ratio_percent": 10, "weekly_ratio_source": "initial", "updated_at": ts()}}})
+        good = {"file": "ratio.json", "max_age_seconds": 3600}
+        for minute, bad in enumerate((
+                {**good, "max_age_seconds": 0}, {**good, "max_age_seconds": "3600"},
+                {**good, "max_age_seconds": True}, {**good, "max_age_seconds": float("nan")},
+                {"file": "ratio.json"}, {**good, "file": 1}, {"max_age_seconds": 3600},
+                {}, [], False, "ratio.json"), start=1):
+            self.cfg["v1"]["ratio"] = bad
+            self.now = T0 + timedelta(minutes=minute)
+            self.collect()
+            doc = self.read("v1.json")
+            self.assertEqual(doc["generated_at"], self.now.isoformat(), bad)
+            self.assertEqual(doc["pools"]["claude"]["status"], "ok", bad)
+            self.assertNotIn("weekly_ratio_percent", doc["pools"]["claude"]["short"], bad)
+            self.assertEqual(self.read("sent.json"), doc, bad)
+            self.assertIn("[warn] v1.ratio", self.log.getvalue(), bad)
+
     def test_main_prefix_ignores_bucket_order(self):
         self.probes["antigravity"] = panel(order=("3p", "gemini"))
         self.collect()
