@@ -342,6 +342,95 @@ func TestReassignQueuedGateModes(t *testing.T) {
 	}
 }
 
+func TestReassignRateLimitRequeuedJobAPI(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		weekly         int
+		targetCooldown bool
+		status         int
+	}{
+		{"target has quota", 80, false, http.StatusOK},
+		{"target exhausted", 0, false, http.StatusConflict},
+		{"target in cooldown", 80, true, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			cfg := agentChangeConfig()
+			yes, retries := true, 3
+			cfg.Quota = config.QuotaConfig{
+				GateMode: config.GateModeEnforce,
+				Cooldown: config.CooldownConfig{Enabled: &yes},
+				Requeue:  config.RequeueConfig{Enabled: &yes, MaxRetries: &retries},
+			}
+			now := time.Now().UTC()
+			short := 80
+			path := filepath.Join(t.TempDir(), "fleet.db")
+			_, st, ts := newTestServerAt(t, Options{
+				Config: cfg, Pools: cfg.Pools, GateMode: config.GateModeEnforce,
+				Now: func() time.Time { return now },
+				SnapshotLoader: func() (*quota.Snapshot, error) {
+					return &quota.Snapshot{MeasuredAt: now, Pools: map[string]quota.PoolSnapshot{
+						"agy-gemini": {MeasuredAt: now, WeeklyRemainingPercent: tc.weekly, ShortRemainingPercent: &short},
+					}}, nil
+				},
+			}, path)
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			job, _, err := st.CreateJob(ctx, store.CreateJobParams{
+				RequestID: "limited", Title: "limited", Agent: "claude", Model: "claude-opus", Pool: "claude", Host: "worker",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			claimed, ok, err := st.ClaimByID(ctx, job.ID, 1)
+			if err != nil || !ok {
+				t.Fatalf("claim: %t, %v", ok, err)
+			}
+			requeued, err := st.RequeueOnRateLimit(ctx, job.ID, claimed.ClaimedBy, "usage limit", "overall: FAIL", "claude:quota_limit")
+			if err != nil || !requeued.Requeued || requeued.Job.RetryAfter == nil {
+				t.Fatalf("requeue: %+v, %v", requeued, err)
+			}
+			if tc.targetCooldown {
+				if _, err := db.Exec(`INSERT INTO pool_cooldowns (pool, active_until, triggered_at, updated_at, consecutive_hits)
+					SELECT 'agy-gemini', active_until, triggered_at, updated_at, 1 FROM pool_cooldowns WHERE pool = 'claude'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := st.GetJob(ctx, job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := doJSON(t, http.MethodPatch, fmt.Sprintf("%s/jobs/%d/agent", ts.URL, job.ID), "", map[string]string{
+				"agent": "agy", "model": "gemini-4-neon-high", "reason": "source pool exhausted",
+			})
+			if resp.StatusCode != tc.status {
+				t.Fatalf("PATCH status %d: %+v", resp.StatusCode, decodeResp[ErrorResponse](t, resp))
+			}
+			if tc.status == http.StatusConflict {
+				if after, err := st.GetJob(ctx, job.ID); err != nil || !reflect.DeepEqual(after, before) {
+					t.Fatalf("rejected PATCH changed job: %+v, %v", after, err)
+				}
+				assertAgentChangeCount(t, db, 0)
+				return
+			}
+			out := decodeResp[queuedAgentChangeResponse](t, resp)
+			after, err := st.GetJob(ctx, job.ID)
+			if err != nil || out.ChangeID == 0 || after.Pool != "agy-gemini" || after.Agent != "agy" ||
+				after.RetryAfter != nil || after.RateLimitRetries != 1 {
+				t.Fatalf("PATCH result: %+v, %+v, %v", out, after, err)
+			}
+			var reason string
+			if err := db.QueryRow("SELECT reason FROM job_agent_changes WHERE id = ? AND job_id = ?", out.ChangeID, job.ID).Scan(&reason); err != nil ||
+				reason != "source pool exhausted" {
+				t.Fatalf("audit reason %q: %v", reason, err)
+			}
+		})
+	}
+}
+
 func TestReassignRejectsUnavailableHostModel(t *testing.T) {
 	ctx := context.Background()
 	cfg := agentChangeConfig()

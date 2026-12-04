@@ -48,7 +48,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 
 ### held / queued ジョブの実行先変更（Issue #90）
 
-`operate` 権限で、保持中のエントリは `PATCH /gate/held/{id}/agent`、未実行かつ再キュー履歴のない queued ジョブは `PATCH /jobs/{id}/agent` で更新できる。本文は JSON オブジェクトで送る。
+`operate` 権限で、保持中のエントリは `PATCH /gate/held/{id}/agent`、未実行の queued ジョブ（レート制限による自動再キュー後を含む）は `PATCH /jobs/{id}/agent` で更新できる。本文は JSON オブジェクトで送る。
 
 ```json
 {"agent":"agy","model":"gemini-4-neon-high","reason":"元のプールの週次枠が枯渇したため"}
@@ -56,8 +56,12 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 
 - `agent` は必須。別 agent に切り替えるときは `model` も必須。実行先の設定が変わるときは空白以外の `reason` が必要。モデルは対象ホストのカタログで検証する。
 - `pool` を省略すると agent と model から再導出する。`alt_pools` を省略すると同一 agent では維持し、別 agent に切り替えるとクリアする。`effort` を省略すると現在値を引き継ぐ。空文字でクリアできる。
+- queued の対象条件は `attempts=0`、`claimed_at` なし、`launched_model` なし。レート制限による自動再キューは消費した attempt を戻すので対象になる。手動の requeue / reset の履歴があるジョブは、カウンタが消えていても対象外。
+- 実変更では `retry_after` を消し、自動再キュー済みのジョブは `last_error` も消す。元プールのクールダウンは他のジョブにも効くため残る。解決後の実行先が現在と同じ場合は何も変えないので、待機期限も残る。
+- `rate_limit_retries` はジョブ単位の累計として引き継ぐ。再キュー上限は切り替え先プールの `max_retries` を使うため、累計がそれ以上なら次のレート制限で失敗する。
+- 累計が 1 以上のジョブは、切り替え後も claim 時の再キュー用 Gate を通る。`gate_mode: enforce` で Gate が設定されていなければ claim されない（デーモンは通常設定する）。
 - 成功は `200`。held は `held`、`released`、`release_reason` を返し、enforce の再評価で解放できた場合は `job` も返す。解放できなければ保持を続ける。queued は `job` を返し、判定を保存した場合は `gate_decision` も返す。実変更には監査記録の `change_id` が付く。
-- `409` は、対象外の状態（claim 済み、終端、再キュー済み、解放済み・取消済みの held など）、並行操作との競合、実行中のチェーンの現在工程から外れた場合、held の解放時に親ジョブが失敗済み・取消済み・存在しない場合、または enforce で queued の実行可能なプールが選べない場合に返る。入力やモデル、effort、レビュー系統などの検証エラーは `400`、対象 ID が存在しなければ `404`。
+- `409` は、対象外の状態（claim 済み、終端、手動 requeue / reset 済み、解放済み・取消済みの held など）、並行操作との競合、実行中のチェーンの現在工程から外れた場合、held の解放時に親ジョブが失敗済み・取消済み・存在しない場合、または enforce で queued の実行可能なプールが選べない場合に返る。入力やモデル、effort、レビュー系統などの検証エラーは `400`、対象 ID が存在しなければ `404`。
 
 ### Pace shadow の集計（Issue #57）
 

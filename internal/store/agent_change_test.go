@@ -151,8 +151,8 @@ func TestReassignQueuedRejectsStalePatchAndRecordsAudit(t *testing.T) {
 	}
 }
 
-func TestReassignRejectsRateLimitRequeueWithoutChangingRetry(t *testing.T) {
-	e := newRequeueEnv(t, true, 3)
+func requeuedJob(t *testing.T, e *requeueEnv) *Job {
+	t.Helper()
 	e.add(CreateJobParams{RequestID: "limited", Agent: "codex", Pool: "p"})
 	job := e.claim()
 	if job == nil {
@@ -162,15 +162,253 @@ func TestReassignRejectsRateLimitRequeueWithoutChangingRetry(t *testing.T) {
 		t.Fatalf("fixture did not requeue: %+v", out)
 	}
 	before := e.job(job.ID)
-	if before.RateLimitRetries == 0 || before.RetryAfter == nil {
+	if before.RateLimitRetries != 1 || before.RetryAfter == nil || !before.RetryAfter.After(time.Now()) ||
+		before.LastError == "" || !before.CanReassignAgent() {
 		t.Fatalf("missing retry state: %+v", before)
 	}
-	change := AgentChange{Target: AgentTarget{Agent: "agy", Model: "gemini", Pool: "other"}, Reason: "switch"}
-	if _, err := e.st.ReassignQueuedJob(e.ctx, before, change); !errors.Is(err, ErrConflict) {
-		t.Fatalf("requeue PATCH: %v", err)
+	var outbox int
+	if err := e.st.readDB.QueryRow(`SELECT count(*) FROM signal_outbox WHERE job_id = ? AND src = 'rate_limit_requeue'`,
+		job.ID).Scan(&outbox); err != nil || outbox != 1 {
+		t.Fatalf("rate limit outbox rows = %d: %v", outbox, err)
 	}
-	if after := e.job(job.ID); !reflect.DeepEqual(after, before) || agentChangeAuditCount(t, e.st) != 0 {
-		t.Fatalf("requeue PATCH changed retry or audit: %+v", after)
+	return before
+}
+
+var otherPoolChange = AgentChange{
+	Actor: "operator", Target: AgentTarget{Agent: "agy", Model: "gemini", Pool: "q"}, Reason: "switch",
+}
+
+func TestReassignRateLimitRequeuedJob(t *testing.T) {
+	e := newRequeueEnv(t, true, 3)
+	before := requeuedJob(t, e)
+	cooldowns, err := e.st.ListCooldowns(e.ctx)
+	if err != nil || len(cooldowns) != 1 {
+		t.Fatalf("cooldowns = %+v: %v", cooldowns, err)
+	}
+	out, err := e.st.ReassignQueuedJob(e.ctx, before, otherPoolChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.ChangeID == 0 || out.Job.ID != before.ID || out.Job.Pool != "q" || out.Job.Agent != "agy" ||
+		out.Job.RateLimitRetries != 1 || out.Job.RetryAfter != nil || out.Job.LastError != "" ||
+		!out.Job.UpdatedAt.After(before.UpdatedAt) {
+		t.Fatalf("reassigned job: %+v", out.Job)
+	}
+	var actor, fromPool, toPool, reason string
+	if err := e.st.readDB.QueryRow(`SELECT actor, from_pool, to_pool, reason FROM job_agent_changes WHERE id = ? AND job_id = ?`,
+		out.ChangeID, before.ID).Scan(&actor, &fromPool, &toPool, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if actor != "operator" || fromPool != "p" || toPool != "q" || reason != "switch" || agentChangeAuditCount(t, e.st) != 1 {
+		t.Fatalf("audit: actor=%q from=%q to=%q reason=%q", actor, fromPool, toPool, reason)
+	}
+	if after, err := e.st.ListCooldowns(e.ctx); err != nil || !reflect.DeepEqual(after, cooldowns) {
+		t.Fatalf("source cooldown changed: %+v: %v", after, err)
+	}
+	if got := e.claim(); got == nil || got.ID != before.ID || got.Pool != "q" {
+		t.Fatalf("claim before the old deadline: %+v", got)
+	}
+}
+
+func TestReassignKeepsLastErrorOfNeverRequeuedJob(t *testing.T) {
+	e := newRequeueEnv(t, true, 3)
+	job := e.add(CreateJobParams{RequestID: "fresh", Agent: "codex", Pool: "p"})
+	if _, err := e.st.writeDB.ExecContext(e.ctx, `UPDATE jobs SET last_error = 'unrelated' WHERE id = ?`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.st.ReassignQueuedJob(e.ctx, e.job(job.ID), otherPoolChange)
+	if err != nil || out.Job.LastError != "unrelated" {
+		t.Fatalf("reassignment: %+v, %v", out, err)
+	}
+}
+
+func TestReassignRequeuedJobNoopAndRejections(t *testing.T) {
+	// reject asserts that a PATCH with the given snapshot conflicts and leaves no trace.
+	reject := func(t *testing.T, e *requeueEnv, snapshot *Job, audits int) {
+		t.Helper()
+		before := e.job(snapshot.ID)
+		if _, err := e.st.ReassignQueuedJob(e.ctx, snapshot, otherPoolChange); !errors.Is(err, ErrConflict) {
+			t.Fatalf("PATCH: %v", err)
+		}
+		if after := e.job(snapshot.ID); !reflect.DeepEqual(after, before) || agentChangeAuditCount(t, e.st) != audits {
+			t.Fatalf("rejected PATCH changed job or audit: %+v", after)
+		}
+	}
+
+	t.Run("same target", func(t *testing.T) {
+		e := newRequeueEnv(t, true, 3)
+		before := requeuedJob(t, e)
+		for _, change := range []AgentChange{
+			{Target: before.AgentTarget()},
+			// The Gate selects the current pool for a request naming another one.
+			{
+				Target: AgentTarget{Agent: before.Agent, Model: before.Model, Pool: "q", Effort: before.Effort, AltPools: before.AltPools},
+				Reason: "switch",
+				Gate:   &GateDecision{Mode: config.GateModeEnforce, Decision: string(quota.DecisionWouldPass), SelectedPool: "q"},
+			},
+		} {
+			if change.Gate != nil {
+				// Make the selected pool equal to the current one without an active cooldown.
+				if _, err := e.st.ClearCooldown(e.ctx, "p"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := e.st.writeDB.ExecContext(e.ctx, `UPDATE jobs SET retry_after = ? WHERE id = ?`,
+					formatTime(time.Now().Add(time.Hour)), before.ID); err != nil {
+					t.Fatal(err)
+				}
+				before = e.job(before.ID)
+				change.Gate.SelectedPool = before.Pool
+			}
+			out, err := e.st.ReassignQueuedJob(e.ctx, before, change)
+			if err != nil || out.ChangeID != 0 || !reflect.DeepEqual(out.Job, before) ||
+				!reflect.DeepEqual(e.job(before.ID), before) || agentChangeAuditCount(t, e.st) != 0 {
+				t.Fatalf("no-op: %+v, %v", out, err)
+			}
+		}
+	})
+	for name, set := range map[string]string{
+		"attempts remain":        "attempts = 1",
+		"claim time remains":     "claimed_at = updated_at",
+		"launched model remains": "launched_model = 'gpt'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRequeueEnv(t, true, 3)
+			job := requeuedJob(t, e)
+			if _, err := e.st.writeDB.ExecContext(e.ctx, "UPDATE jobs SET "+set+" WHERE id = ?", job.ID); err != nil {
+				t.Fatal(err)
+			}
+			current := e.job(job.ID)
+			if current.CanReassignAgent() {
+				t.Fatalf("eligible: %+v", current)
+			}
+			reject(t, e, current, 0)
+		})
+	}
+	for _, op := range []string{"requeue", "reset"} {
+		t.Run("manual "+op, func(t *testing.T) {
+			e := newRequeueEnv(t, true, 3)
+			job := requeuedJob(t, e)
+			e.expire()
+			claimed := e.claim()
+			if claimed == nil {
+				t.Fatal("claim requeued job")
+			}
+			var err error
+			if op == "requeue" {
+				if _, err = e.st.Fail(e.ctx, claimed.ID, claimed.ClaimedBy, "failed"); err == nil {
+					_, err = e.st.Requeue(e.ctx, job.ID)
+				}
+			} else {
+				_, err = e.st.Reset(e.ctx, job.ID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := e.job(job.ID)
+			if current.Status != StatusQueued {
+				t.Fatalf("fixture: %+v", current)
+			}
+			// Even with every counter cleared, the outbox history rejects the job.
+			if _, err := e.st.writeDB.ExecContext(e.ctx,
+				`UPDATE jobs SET attempts = 0, claimed_at = NULL, launched_model = '' WHERE id = ?`, job.ID); err != nil {
+				t.Fatal(err)
+			}
+			reject(t, e, e.job(job.ID), 0)
+		})
+	}
+	t.Run("claimed after read", func(t *testing.T) {
+		e := newRequeueEnv(t, true, 3)
+		job := requeuedJob(t, e)
+		e.expire()
+		snapshot := e.job(job.ID)
+		if e.claim() == nil {
+			t.Fatal("claim requeued job")
+		}
+		reject(t, e, snapshot, 0)
+	})
+	t.Run("patched after read", func(t *testing.T) {
+		e := newRequeueEnv(t, true, 3)
+		snapshot := requeuedJob(t, e)
+		first := otherPoolChange
+		first.Target.Model = "first"
+		if _, err := e.st.ReassignQueuedJob(e.ctx, snapshot, first); err != nil {
+			t.Fatal(err)
+		}
+		reject(t, e, snapshot, 1)
+	})
+}
+
+func TestReassignRequeuedJobClaimUsesNewTarget(t *testing.T) {
+	// The PATCH lands between the claim-time Gate evaluation and the claim transaction.
+	t.Run("stale verdict", func(t *testing.T) {
+		e := newRequeueEnv(t, true, 3)
+		job := requeuedJob(t, e)
+		e.expire()
+		snapshot := e.job(job.ID)
+		var patched bool
+		e.st.SetRequeueGate(func(ctx context.Context, j *Job, pool string, failover bool) RequeueGateVerdict {
+			if patched {
+				return RequeueGateVerdict{}
+			}
+			patched = true
+			change := otherPoolChange
+			// Same pool, so only updated_at can tell the verdict is stale.
+			change.Target.Pool = "p"
+			if _, err := e.st.ReassignQueuedJob(ctx, snapshot, change); err != nil {
+				t.Errorf("reassign: %v", err)
+			}
+			return RequeueGateVerdict{Allow: true}
+		})
+		if got := e.claim(); got != nil || !patched {
+			t.Fatalf("claimed with the verdict for the old target: %+v", got)
+		}
+		e.st.SetRequeueGate(allowAllGate)
+		if got := e.claim(); got == nil || got.Agent != "agy" {
+			t.Fatalf("fresh evaluation: %+v", got)
+		}
+	})
+	t.Run("new target held by Gate", func(t *testing.T) {
+		e := newRequeueEnv(t, true, 3)
+		job := requeuedJob(t, e)
+		if _, err := e.st.ReassignQueuedJob(e.ctx, job, otherPoolChange); err != nil {
+			t.Fatal(err)
+		}
+		var seen string
+		e.st.SetRequeueGate(func(_ context.Context, _ *Job, pool string, _ bool) RequeueGateVerdict {
+			seen = pool
+			return RequeueGateVerdict{}
+		})
+		if got := e.claim(); got != nil || seen != "q" {
+			t.Fatalf("claim = %+v, evaluated pool %q", got, seen)
+		}
+	})
+	t.Run("new target in cooldown", func(t *testing.T) {
+		e := newRequeueEnv(t, true, 3)
+		job := requeuedJob(t, e)
+		if _, err := e.st.ReassignQueuedJob(e.ctx, job, otherPoolChange); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.writeDB.ExecContext(e.ctx, `UPDATE pool_cooldowns SET pool = 'q'`); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.claim(); got != nil {
+			t.Fatalf("claimed during cooldown: %+v", got)
+		}
+	})
+}
+
+func TestReassignQueuedRechecksCooldownOfSelectedPool(t *testing.T) {
+	e := newRequeueEnv(t, true, 3)
+	job := requeuedJob(t, e)
+	// The pool the Gate selected is in cooldown by the time the change is saved.
+	change := otherPoolChange
+	change.Gate = &GateDecision{Mode: config.GateModeEnforce, Decision: string(quota.DecisionWouldPass), SelectedPool: "p"}
+	change.Target.Pool = "q"
+	if _, err := e.st.ReassignQueuedJob(e.ctx, job, change); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "cooldown") {
+		t.Fatalf("PATCH: %v", err)
+	}
+	if after := e.job(job.ID); !reflect.DeepEqual(after, job) || agentChangeAuditCount(t, e.st) != 0 {
+		t.Fatalf("rejected PATCH changed job or audit: %+v", after)
 	}
 }
 
