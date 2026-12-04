@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -128,4 +131,118 @@ evaluator:
 	if err := sc.Err(); err != nil {
 		t.Fatalf("stream did not end cleanly: %v", err)
 	}
+}
+
+const notifierTestRequestID = "serve-notifier-test"
+
+type notifierTestLog struct {
+	webhookFinished atomic.Bool
+}
+
+func (l *notifierTestLog) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("webhook delivery failed (job #")) {
+		l.webhookFinished.Store(true)
+	}
+	return len(p), nil
+}
+
+func checkServeNotifier(t *testing.T, dir, notifierYAML string) int64 {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	cfgPath := filepath.Join(dir, "fleet.yaml")
+	cfgYAML := fmt.Sprintf(`
+instance_id: serve-notifier-test
+state_dir: %q
+agents_check_interval: "0"
+api:
+  listen: %q
+  token: "serve-notifier-token"
+runtime:
+  adapter: mock
+  dispatch_interval: "15ms"
+  shepherd_interval: "15ms"
+evaluator:
+  mode: always-pass
+`, dir, addr) + notifierYAML
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	var logs notifierTestLog
+	done := make(chan int, 1)
+	go func() {
+		done <- runServeContext(ctx, []string{"--config", cfgPath}, io.Discard, &logs)
+	}()
+	defer func() {
+		cancel()
+		select {
+		case code := <-done:
+			if code != 0 {
+				t.Errorf("serve exit = %d", code)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("serve did not shut down")
+		}
+	}()
+
+	request := func(method, path string, body io.Reader) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, method, "http://"+addr+path, body)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer serve-notifier-token")
+		req.Header.Set("Content-Type", "application/json")
+		return http.DefaultClient.Do(req)
+	}
+
+	var id int64
+	for {
+		body := fmt.Sprintf(`{"request_id":%q,"title":"Notifier E2E","acceptance_criteria":"build ok"}`, notifierTestRequestID)
+		resp, err := request(http.MethodPost, "/jobs", strings.NewReader(body))
+		if err == nil {
+			var created struct {
+				Job struct{ ID int64 } `json:"job"`
+			}
+			err = json.NewDecoder(resp.Body).Decode(&created)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusCreated || err != nil || created.Job.ID <= 0 {
+				t.Fatalf("create job: status = %d, response = %+v, decode error = %v", resp.StatusCode, created, err)
+			}
+			id = created.Job.ID
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("serve did not accept job: %v", err)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	path := fmt.Sprintf("/jobs/%d", id)
+	for ctx.Err() == nil {
+		resp, err := request(http.MethodGet, path, nil)
+		if err != nil {
+			t.Fatalf("get job %d: %v", id, err)
+		}
+		var job struct {
+			DeliveredAt *time.Time `json:"delivered_at"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&job)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || err != nil {
+			t.Fatalf("get job %d: status = %d, decode error = %v", id, resp.StatusCode, err)
+		}
+		if job.DeliveredAt != nil && (notifierYAML == "" || logs.webhookFinished.Load()) {
+			return id
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("job %d delivery did not finish before timeout", id)
+	return 0
 }

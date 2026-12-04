@@ -155,18 +155,7 @@ func runAgentsCheck(args []string, stdout, stderr io.Writer) int {
 	deliveriesDir := cfg.Runtime.EffectiveDeliveriesDir(stateDir)
 	logger := log.New(stderr, "quota-fleet: ", log.LstdFlags)
 
-	fileNotifier := runtime.NewFileNotifier(deliveriesDir, st)
-	var notifier runtime.Notifier = fileNotifier
-	if webhookURL := cfg.Notifier.EffectiveWebhookURL(); webhookURL != "" {
-		webhookNotifier := runtime.NewWebhookNotifier(runtime.WebhookNotifierOptions{
-			URL:        webhookURL,
-			Timeout:    cfg.Notifier.EffectiveWebhookTimeout(),
-			Retries:    cfg.Notifier.EffectiveWebhookRetries(),
-			RetriesSet: cfg.Notifier.WebhookRetries != nil,
-			Logger:     logger,
-		})
-		notifier = runtime.NewMultiNotifier(fileNotifier, webhookNotifier)
-	}
+	notifier := newNotifier(cfg.Notifier, deliveriesDir, st, logger)
 
 	sshAdapter := adapter.NewSSHAdapter(cfg, adapter.SSHAdapterOptions{
 		Transport: adapter.NewRoutingTransport(
