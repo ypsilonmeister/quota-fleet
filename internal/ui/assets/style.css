@@ -1907,3 +1907,55 @@ tbody .chain-root-row:first-child td {
 [hidden] {
   display: none !important;
 }
+
+.job-log {
+  min-width: 0;
+}
+
+.log-header,
+.log-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.log-header .section-title {
+  margin: 0;
+}
+
+.log-controls {
+  margin-inline-start: auto;
+}
+
+.log-controls [aria-pressed="true"] {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.log-meta {
+  margin-top: 0.75rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.log-viewer {
+  max-height: 28rem;
+  overflow: auto;
+  overflow-anchor: none;
+  margin-top: 0.75rem;
+  background: var(--surface-subtle);
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.badge-live {
+  color: var(--success);
+  border-color: var(--success-border);
+  background: var(--success-bg);
+}
+
+.log-header [hidden] {
+  display: none;
+}

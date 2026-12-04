@@ -643,3 +643,17 @@ type AgentCheckResponse struct {
 	agentver.Matrix
 	Events []*AgentVersionEventDTO `json:"events"`
 }
+
+// JobLogResponse describes the bounded output available for a job stream.
+type JobLogResponse struct {
+	JobID     int64  `json:"job_id"`
+	JobStatus string `json:"job_status"`
+	Stream    string `json:"stream"`
+	Available bool   `json:"available"`
+	Source    string `json:"source"`
+	Content   string `json:"content"`
+	SizeBytes int64  `json:"size_bytes"`
+	Truncated bool   `json:"truncated"`
+	HasStderr bool   `json:"has_stderr"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}

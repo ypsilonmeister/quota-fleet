@@ -113,7 +113,9 @@ type Options struct {
 	// resume that needs the PR answers 503.
 	PRReader chain.PRReader
 	// WorkdirAccess gives file access to a chain workspace for POST /chains/{id}/resume.
-	WorkdirAccess adapter.WorkdirFileAccessProvider
+	WorkdirAccess     adapter.WorkdirFileAccessProvider
+	JobLogReader      adapter.JobLogReader
+	JobLogReadTimeout time.Duration
 }
 
 // ChainOptions configures the chain run endpoints and their GET /status section.
@@ -202,6 +204,7 @@ type Server struct {
 	chains           ChainOptions
 	prReader         chain.PRReader
 	workdirAccess    adapter.WorkdirFileAccessProvider
+	jobLogs          jobLogReads
 }
 
 // NewServer constructs an HTTP API server backed by st.
@@ -307,6 +310,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 		chains:           opts.Chains,
 		prReader:         opts.PRReader,
 		workdirAccess:    opts.WorkdirAccess,
+		jobLogs:          jobLogReads{reader: opts.JobLogReader, timeout: opts.JobLogReadTimeout},
 	}
 	s.adm = admission.New(admission.Options{
 		CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(opts.Config, job) },
@@ -332,6 +336,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /jobs", s.requireScope(config.ScopeRegister, s.handleCreateJob))
 	mux.HandleFunc("GET /jobs", s.requireScope(config.ScopeRead, s.handleListJobs))
+	mux.HandleFunc("GET /jobs/{id}/log", s.requireScope(config.ScopeRead, s.handleGetJobLog))
 	mux.HandleFunc("GET /jobs/{id}", s.requireScope(config.ScopeRead, s.handleGetJob))
 	mux.HandleFunc("POST /jobs/{id}/claim", s.requireScope(config.ScopeWorker, s.handleClaimJob))
 	mux.HandleFunc("POST /jobs/{id}/complete", s.requireScope(config.ScopeWorker, s.handleCompleteJob))
