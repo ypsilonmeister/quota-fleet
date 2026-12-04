@@ -441,17 +441,19 @@ type CreateChainRunParams struct {
 
 // ListChainRunsFilter filters GET /chains.
 type ListChainRunsFilter struct {
-	Status ChainRunStatus // empty = all
-	Scope  string
-	Cursor string
-	Limit  int
+	Status             ChainRunStatus // empty = all
+	Scope              string
+	Cursor             string
+	Limit              int
+	IncludeCurrentStep bool
 }
 
 // ListChainRunsPage is one page of chain runs ordered newest first.
 type ListChainRunsPage struct {
-	Runs       []*ChainRun
-	NextCursor string
-	HasMore    bool
+	Runs         []*ChainRun
+	CurrentSteps map[string]*ChainStepView
+	NextCursor   string
+	HasMore      bool
 }
 
 // CancelChainRunResult reports POST /chains/{id}/cancel.

@@ -129,15 +129,21 @@ type ChainPublish struct {
 	Detail        string `json:"detail,omitempty"`
 }
 
+const chainPublishColumns = `run_id,seq,repo,repo_id,pr,review_seq,verdict_hash,expected_sha,state,attempt_id,
+  started_at,deadline,finished_at,pr_node,observed_sha,observed_draft,reason,detail`
+
 func queryChainPublish(ctx context.Context, q queryRower, id string, seq int) (*ChainPublish, error) {
-	var p ChainPublish
-	err := q.QueryRowContext(ctx, `SELECT run_id,seq,repo,repo_id,pr,review_seq,verdict_hash,expected_sha,state,attempt_id,
-  started_at,deadline,finished_at,pr_node,observed_sha,observed_draft,reason,detail FROM chain_publish WHERE run_id=? AND seq=?`, id, seq).
-		Scan(&p.RunID, &p.Seq, &p.Repo, &p.RepoID, &p.PR, &p.ReviewSeq, &p.VerdictHash, &p.ExpectedSHA, &p.State, &p.AttemptID,
-			&p.StartedAt, &p.Deadline, &p.FinishedAt, &p.PRNode, &p.ObservedSHA, &p.ObservedDraft, &p.Reason, &p.Detail)
+	p, err := scanChainPublish(q.QueryRowContext(ctx, `SELECT `+chainPublishColumns+` FROM chain_publish WHERE run_id=? AND seq=?`, id, seq))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	return p, err
+}
+
+func scanChainPublish(row rowScanner) (*ChainPublish, error) {
+	var p ChainPublish
+	err := row.Scan(&p.RunID, &p.Seq, &p.Repo, &p.RepoID, &p.PR, &p.ReviewSeq, &p.VerdictHash, &p.ExpectedSHA, &p.State, &p.AttemptID,
+		&p.StartedAt, &p.Deadline, &p.FinishedAt, &p.PRNode, &p.ObservedSHA, &p.ObservedDraft, &p.Reason, &p.Detail)
 	return &p, err
 }
 

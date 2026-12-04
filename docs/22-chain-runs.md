@@ -148,8 +148,8 @@ design_fix を作るか停止する（§14）。design_fix の完了で同じ ro
 
 | エンドポイント | スコープ | 内容 |
 |---|---|---|
-| `POST /chains` | register | §2。201（作成）/ 200（同一の再登録）/ 400 / 409 |
-| `GET /chains` | read | `status`・`scope`・`limit`・`cursor`（`<created_at>|<id>`、新しい順） |
+| `POST /chains` | register | §2。201（作成）/ 200（同一の再登録）/ 400 / 409。`require_definition_version=2` を指定すると v2 のみ受理 |
+| `GET /chains` | read | `status`・`scope`・`limit`・`cursor`（`<created_at>|<id>`、新しい順）。`include_current_step=true` で現在工程を同じ読み取り時点の値として追加 |
 | `GET /chains/{id}` | read | run、全工程（job/held の状態、`decided_branch`、取り込んだ verdict）、通知の送信状態 |
 | `POST /chains/{id}/cancel` | operate または登録トークン | §5 |
 | `POST /chains/{id}/resume` | register + publish、かつ operate または登録トークン | §15 |
@@ -177,7 +177,14 @@ chains:
 - `chain_runs.check_failures` を追加（`next_check_at` の指数バックオフ用）。
 - `held_jobs.cancel_reason` は Issue #30 の列を使う前提だったが、main に未導入のため本変更で追加した（同名・同型。#30 側とは列追加が冪等なので衝突しない）。
 - 停滞の起点は工程の `created_at`。
-- **未実装**: 通知の Web Push 送出（ファイル / Webhook の Notifier のみ）、MCP のチェーン用ツール、UI のチェーン表示。
+- **未実装**: 通知の Web Push 送出（ファイル / Webhook の Notifier のみ）、UI のチェーン表示。
+
+### MCP からのチェーン操作
+
+- `create_chain(definition)` は v2 定義を受け取る。[§13](#13-v2-の-publish) の専用トークン（register＋publish とリポジトリ許可）を使い、再送時は同じ `definition.request_id` を渡す。最初の工程が held でも登録成功として返る。
+- `get_chain(id)` と `list_chains` には read が必要。一覧は status・scope・cursor・limit を指定できる。現在工程の job／held と保存済みの publish 照合結果を返す。ページごとに観測時点が異なる。一覧は保存された `(created_at, id)` の降順で、同じ秒の整数秒と小数秒を含む場合は SQLite の文字列比較に従う。長文のプレビューは `fields_truncated` に記録し、`has_more` が true の間は同じフィルタと `next_cursor` で続ける。詳細が MCP のサイズ上限を超える場合は `GET /chains/{id}` から取得する。
+- `cancel_chain(id, reason)` には operate または登録時と同じ名前のトークンが必要。claimed ジョブや送信予定が確定した publish が続行し得る場合は警告を返す。
+- 登録や取消で応答がタイムアウトした場合は、同じキーまたは ID で再送するか、read で状態を照会する。停止 run の再開は [§15 の JSON API](#15-停止した-run-からの再開post-chainsidresumeissue-104) を使う。publish は PR の Ready for review 化まで。
 
 ## 12. 未検証事項
 

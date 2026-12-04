@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -101,12 +102,16 @@ func TestToolsListSmoke(t *testing.T) {
 	}
 
 	wantTools := []string{
+		"cancel_chain",
 		"cancel_held",
 		"cancel_job",
+		"create_chain",
 		"create_job",
 		"fleet_status",
 		"gate_decisions",
+		"get_chain",
 		"get_job",
+		"list_chains",
 		"list_deliveries",
 		"list_held",
 		"list_jobs",
@@ -310,6 +315,25 @@ func TestAllToolsHTTPMapping(t *testing.T) {
 		record(r)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"instance_id":"fleet-test","counts":{"queued":2,"done":5},"total":7}`))
+	})
+
+	mux.HandleFunc("GET /chains/{id}", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		_, _ = w.Write([]byte(`{"run":{"id":"chain-1","status":"stopped"},"steps":[],"notifications":[]}`))
+	})
+	mux.HandleFunc("GET /chains", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		_, _ = w.Write([]byte(`{"runs":[{"id":"chain-1","current_step":{"seq":1,"held_id":"held-1"}}],"has_more":false}`))
+	})
+
+	mux.HandleFunc("POST /chains", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"run":{"id":"chain-1"},"created":true}`))
+	})
+	mux.HandleFunc("POST /chains/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		_, _ = w.Write([]byte(`{"run":{"id":"chain-1","status":"cancelled"},"already_cancelled":false,"cancelled_job_ids":[]}`))
 	})
 
 	ts := httptest.NewServer(mux)
@@ -622,12 +646,73 @@ func TestAllToolsHTTPMapping(t *testing.T) {
 		t.Errorf("fleet_status result = %+v", got)
 	}
 
-	// Verify every recorded HTTP request across all 12 tools sent the expected Bearer token.
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "get_chain", Arguments: map[string]any{"id": "chain-1"}})
+	if err != nil || res.IsError {
+		t.Fatalf("get_chain: %v, %v", res, err)
+	}
+	if lr := lastReq(); lr.Method != "GET" || lr.Path != "/chains/chain-1" {
+		t.Errorf("get_chain HTTP req = %+v", lr)
+	}
+	got = decodeToolResultJSON(t, res)
+	if got["run"].(map[string]any)["status"] != "stopped" {
+		t.Errorf("get_chain result = %+v", got)
+	}
+
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "list_chains", Arguments: map[string]any{
+		"status": "running", "scope": "o/r#103", "cursor": "2026-12-04T09:00:00Z|older", "limit": 10,
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("list_chains: %v, %v", res, err)
+	}
+	lr = lastReq()
+	chainQuery, err := url.ParseQuery(lr.Query)
+	if err != nil || lr.Method != "GET" || lr.Path != "/chains" || chainQuery.Get("include_current_step") != "true" ||
+		chainQuery.Get("status") != "running" || chainQuery.Get("scope") != "o/r#103" ||
+		chainQuery.Get("cursor") != "2026-12-04T09:00:00Z|older" || chainQuery.Get("limit") != "10" {
+		t.Errorf("list_chains HTTP req = %+v", lr)
+	}
+	got = decodeToolResultJSON(t, res)
+	step := got["runs"].([]any)[0].(map[string]any)["current_step"].(map[string]any)
+	if step["held_id"] != "held-1" {
+		t.Errorf("list_chains result = %+v", got)
+	}
+
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "create_chain", Arguments: map[string]any{
+		"definition": map[string]any{"definition_version": 2},
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("create_chain: %v, %v", res, err)
+	}
+	if lr := lastReq(); lr.Method != "POST" || lr.Path != "/chains" || lr.Query != "require_definition_version=2" ||
+		string(lr.Body) != `{"definition_version":2}` {
+		t.Errorf("create_chain HTTP req = %+v", lr)
+	}
+	if got = decodeToolResultJSON(t, res); got["created"] != true {
+		t.Errorf("create_chain result = %+v", got)
+	}
+
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "cancel_chain", Arguments: map[string]any{
+		"id": "chain-1", "reason": "cancel", "last_error": "legacy",
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("cancel_chain: %v, %v", res, err)
+	}
+	lr = lastReq()
+	var cancel map[string]string
+	if err := json.Unmarshal(lr.Body, &cancel); err != nil || lr.Method != "POST" || lr.Path != "/chains/chain-1/cancel" ||
+		cancel["reason"] != "cancel" || cancel["last_error"] != "legacy" {
+		t.Errorf("cancel_chain HTTP req = %+v", lr)
+	}
+	if got = decodeToolResultJSON(t, res); got["already_cancelled"] != false {
+		t.Errorf("cancel_chain result = %+v", got)
+	}
+
+	// Verify every recorded HTTP request across all 16 tools sent the expected Bearer token.
 	mu.Lock()
 	recorded := append([]recordedRequest(nil), reqs...)
 	mu.Unlock()
-	if len(recorded) < 12 {
-		t.Fatalf("expected at least 12 recorded HTTP requests, got %d", len(recorded))
+	if len(recorded) < 16 {
+		t.Fatalf("expected at least 16 recorded HTTP requests, got %d", len(recorded))
 	}
 	for i, req := range recorded {
 		if req.Auth != "Bearer "+testToken {

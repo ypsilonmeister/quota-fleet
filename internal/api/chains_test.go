@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -262,5 +264,100 @@ func TestPostChainsReviewLineage(t *testing.T) {
 				t.Fatalf("rejected run persisted or lookup failed: %v", err)
 			}
 		})
+	}
+}
+
+func TestRequireChainDefinitionVersionOrder(t *testing.T) {
+	st, base := newChainAPI(t)
+	endpoint := base + "/chains"
+	checked := endpoint + "?require_definition_version=2"
+	body := chainBody("used", nil)
+	resp := doJSON(t, http.MethodPost, endpoint, "tok-alice", body)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("unconstrained v1: HTTP %d", resp.StatusCode)
+	}
+	created := decodeResp[ChainDetailResponse](t, resp)
+	for _, tc := range []struct {
+		name, endpoint, token string
+		body                  any
+		status                int
+		message               string
+	}{
+		{"authentication first", checked, "", body, 401, ""},
+		{"register scope first", checked, "tok-ops", body, 403, "register"},
+		{"empty", endpoint + "?require_definition_version=", "tok-alice", body, 400, "specified once"},
+		{"unknown", endpoint + "?require_definition_version=1", "tok-alice", body, 400, "specified once"},
+		{"duplicate", checked + "&require_definition_version=2", "tok-alice", body, 400, "specified once"},
+		{"parser first", checked, "tok-alice", map[string]any{"definition_version": "2"}, 400, "cannot unmarshal"},
+		{"before matching key", checked, "tok-alice", body, 400, "requires a v2 chain definition"},
+		{"before owner conflict", checked, "tok-bob", body, 400, "requires a v2 chain definition"},
+		{"before new registration", checked, "tok-alice", chainBody("new", nil), 400, "requires a v2 chain definition"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := doJSON(t, http.MethodPost, tc.endpoint, tc.token, tc.body)
+			defer resp.Body.Close()
+			raw, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != tc.status || !strings.Contains(string(raw), tc.message) {
+				t.Fatalf("HTTP %d: %s, err %v", resp.StatusCode, raw, err)
+			}
+		})
+	}
+	ctx := context.Background()
+	page, runErr := st.ListChainRunsPage(ctx, store.ListChainRunsFilter{})
+	counts, jobErr := st.CountByStatus(ctx)
+	holds, holdErr := st.ListHeldJobs(ctx, "", 10)
+	if runErr != nil || jobErr != nil || holdErr != nil {
+		t.Fatalf("read state: runs %v, jobs %v, holds %v", runErr, jobErr, holdErr)
+	}
+	var jobCount int64
+	for _, count := range counts {
+		jobCount += count
+	}
+	if len(page.Runs) != 1 || page.Runs[0].ID != created.Run.ID || jobCount != 1 || len(holds) != 0 {
+		t.Fatalf("constrained requests changed state: %d runs, %d jobs, %d holds", len(page.Runs), jobCount, len(holds))
+	}
+}
+
+func TestListChainsCurrentStep(t *testing.T) {
+	_, base := newChainAPI(t)
+	endpoint := base + "/chains"
+	for _, key := range []string{"one", "two"} {
+		resp := doJSON(t, http.MethodPost, endpoint, "tok-alice", chainBody(key, nil))
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create %s: HTTP %d", key, resp.StatusCode)
+		}
+		decodeResp[ChainDetailResponse](t, resp)
+	}
+	legacy := decodeResp[ListChainsResponse](t, doJSON(t, "GET", endpoint, "tok-alice", nil))
+	if len(legacy.Runs) != 2 || legacy.Runs[0].CurrentStep != nil || legacy.Runs[1].CurrentStep != nil {
+		t.Fatalf("default list shape changed: %+v", legacy)
+	}
+	query := "?include_current_step=true&status=running&scope=o%2Fr%2326&limit=1"
+	seen := map[string]bool{}
+	for range 2 {
+		page := decodeResp[ListChainsResponse](t, doJSON(t, "GET", endpoint+query, "tok-alice", nil))
+		if len(page.Runs) != 1 {
+			t.Fatalf("page: %+v", page)
+		}
+		run := page.Runs[0]
+		detail := decodeResp[ChainDetailResponse](t, doJSON(t, "GET", endpoint+"/"+run.ID, "tok-alice", nil))
+		if seen[run.ID] || run.CurrentStep == nil || run.CurrentStep.Seq != run.CurrentSeq ||
+			!reflect.DeepEqual(*run.CurrentStep, detail.Steps[0]) {
+			t.Fatalf("unexpected current step %+v, detail %+v", run.CurrentStep, detail.Steps)
+		}
+		seen[run.ID] = true
+		if page.HasMore != (len(seen) == 1) {
+			t.Fatalf("unexpected page metadata: %+v", page)
+		}
+		query += "&cursor=" + url.QueryEscape(page.NextCursor)
+	}
+	empty := decodeResp[ListChainsResponse](t, doJSON(t, "GET", endpoint+"?include_current_step=true&scope=other", "tok-alice", nil))
+	if empty.Runs == nil || len(empty.Runs) != 0 || empty.HasMore {
+		t.Fatalf("empty page: %+v", empty)
+	}
+	resp := doJSON(t, "GET", endpoint+"?include_current_step=true&cursor=invalid", "tok-alice", nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid cursor: HTTP %d", resp.StatusCode)
 	}
 }

@@ -54,9 +54,10 @@ api:
 ## 3. 移行手順（本番）
 
 1. 実装とテストをマージし、デプロイする（この時点では `api.tokens` 未設定で従来動作）。
-2. 本番 fleet.yaml に名前付きトークンを追加する: coordinator（従来の5スコープ、コーディネーター用）、watch（read、見守り cron 用）、mcp-register（read＋register、他の AI の MCP 用）。値はサーバー上で生成し、設定ファイル以外に残さない。
-3. 見守り cron とコーディネーターの利用を名前付きトークンへ切り替え、動作を確認する。
-4. 従来の単一トークン（legacy）は移行完了まで残し、切り替え確認後にメンテナの判断で廃止する。
+2. 本番 fleet.yaml に名前付きトークンを追加する: coordinator（従来の5スコープ、コーディネーター用）、watch（read、見守り cron 用）、mcp-register（read＋register、MCP の通常ジョブ用）。値はサーバー上で生成し、設定ファイル以外に残さない。
+3. v2 チェーンを MCP で登録する接続には、専用の名前付きトークン（例 `chain-publisher`）に register＋publish を付け、[docs/22 §13](22-chain-runs.md#13-v2-の-publish) のリポジトリ許可設定を配備する。チェーン参照も行う接続には read を付ける。
+4. 見守り cron とコーディネーターの利用を名前付きトークンへ切り替え、動作を確認する。
+5. 従来の単一トークン（legacy）は移行完了まで残し、切り替え確認後にメンテナの判断で廃止する。
 
 ## 4. テスト要件
 
@@ -68,9 +69,10 @@ api:
 
 ## 5. MCP との関係
 
-MCP サーバー側の変更は不要。接続先ごとに `QUOTA_FLEET_TOKEN` へ渡すトークンを変えるだけでよい。推奨の渡し方:
+stdio では `QUOTA_FLEET_TOKEN`、Streamable HTTP では `Authorization: Bearer ${QUOTA_FLEET_TOKEN}` に接続ごとの資格情報を渡す。`quota-fleet mcp config` は環境変数を参照するスニペットを出力する。
 
-- 状態を見るだけの AI: read
-- ジョブ登録まで任せる AI: read＋register
-- 運用操作（キャンセル・解放・納品）まで任せる相手: operate を追加
-- worker スコープは外部の AI には渡さない
+- 状態の参照は read。
+- 通常のジョブ登録は `mcp-register`（read＋register）。
+- v2 チェーン登録は専用トークン（register＋publish）とリポジトリ許可を使う。登録が 403 の場合はトークン名、両スコープ、`chains.publish.enabled`、対象リポジトリの node ID とトークン名の許可設定を確認する。
+- 運用操作（キャンセル・解放・納品）は operate。チェーンは登録時と同じ名前のトークンでも取り消せる。
+- worker スコープは実行系に配備する。

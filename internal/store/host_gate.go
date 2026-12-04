@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
@@ -236,10 +237,53 @@ func (s *Store) hostGateClaimed(ctx context.Context, conn *sql.Conn, hosts map[s
 // DescribeHostGate annotates jobs with current host state, including the projected
 // decision in report-only mode. Waiting children have no host hold.
 func (s *Store) DescribeHostGate(ctx context.Context, jobs []*Job) (map[int64]*HostGateJob, error) {
+	return s.describeHostGate(ctx, s.readDB, jobs)
+}
+
+func (s *Store) describeHostGate(ctx context.Context, db hostGateReader, jobs []*Job) (map[int64]*HostGateJob, error) {
 	out := make(map[int64]*HostGateJob)
-	hosts, err := s.HostGateStates(ctx)
+	if len(jobs) == 0 {
+		return out, nil
+	}
+	hosts, err := s.hostGateStates(ctx, db)
 	if err != nil || len(hosts) == 0 {
 		return out, err
+	}
+	var keys []any
+	for _, job := range jobs {
+		if _, ok := hosts[job.Host]; ok && (job.Status == StatusQueued || job.Status == StatusClaimed) {
+			keys = append(keys, job.ID, job.ClaimedBy)
+		}
+	}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	type observation struct {
+		failures        int
+		repair, unknown bool
+		epoch           int64
+	}
+	observed := make(map[int64]observation, len(keys)/2)
+	rows, err := db.QueryContext(ctx, `
+		WITH selected(job_id, token) AS (VALUES `+strings.Repeat("(?,?),", len(keys)/2-1)+`(?,?))
+		SELECT j.job_id, coalesce(p.failures,0), coalesce(p.repair,0),
+			coalesce(a.unknown,0), coalesce(a.reconciled_epoch,0)
+		FROM selected j LEFT JOIN host_gate_preparations p ON p.job_id=j.job_id
+		LEFT JOIN host_gate_attempts a ON a.job_id=j.job_id AND a.token=j.token`, keys...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var state observation
+		if err := rows.Scan(&id, &state.failures, &state.repair, &state.unknown, &state.epoch); err != nil {
+			return nil, err
+		}
+		observed[id] = state
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	now := time.Now()
 	for _, job := range jobs {
@@ -253,14 +297,9 @@ func (s *Store) DescribeHostGate(ctx context.Context, jobs []*Job) (map[int64]*H
 		}
 		switch job.Status {
 		case StatusQueued:
-			var failures int
-			var repair bool
-			err := s.readDB.QueryRowContext(ctx, `SELECT failures, repair FROM host_gate_preparations WHERE job_id=?`, job.ID).Scan(&failures, &repair)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return nil, err
-			}
-			info.Reason, info.HeldSince = s.hostGateReason(h, failures, repair, now, true)
-			applied, _ := s.hostGateReason(h, failures, repair, now, false)
+			state := observed[job.ID]
+			info.Reason, info.HeldSince = s.hostGateReason(h, state.failures, state.repair, now, true)
+			applied, _ := s.hostGateReason(h, state.failures, state.repair, now, false)
 			info.Applied = applied != ""
 			if info.Reason != "" {
 				if info.Reason == "prepare_backoff" {
@@ -272,10 +311,8 @@ func (s *Store) DescribeHostGate(ctx context.Context, jobs []*Job) (map[int64]*H
 				info.HeldSince = max(info.HeldSince, job.UpdatedAt.Unix())
 			}
 		case StatusClaimed:
-			info.Unreconciled, err = hostClaimUnreconciled(ctx, s.readDB, h, job.ID, job.ClaimedBy)
-			if err != nil {
-				return nil, err
-			}
+			state := observed[job.ID]
+			info.Unreconciled = h.unreconciled(state.unknown, state.epoch)
 			if info.Unreconciled {
 				info.Reason, info.HeldSince = "execution_unknown", h.IncidentAt
 				info.Applied = info.Isolated && s.HostGateMode() == "enforce"
@@ -284,16 +321,6 @@ func (s *Store) DescribeHostGate(ctx context.Context, jobs []*Job) (map[int64]*H
 		out[job.ID] = info
 	}
 	return out, nil
-}
-
-func hostClaimUnreconciled(ctx context.Context, db hostGateRowReader, h HostGateState, id int64, token string) (bool, error) {
-	var unknown bool
-	var epoch int64
-	err := db.QueryRowContext(ctx, `SELECT unknown, reconciled_epoch FROM host_gate_attempts WHERE job_id=? AND token=?`, id, token).Scan(&unknown, &epoch)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
-	}
-	return h.unreconciled(unknown, epoch), err
 }
 
 func (s *Store) HostIncidentJobs(ctx context.Context, h HostGateState, now time.Time) (held, unresolved []int64, err error) {

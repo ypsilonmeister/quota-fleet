@@ -78,7 +78,7 @@ func TestMCPHTTPInitializeAndListTools(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 	want := []string{"create_job", "list_jobs", "get_job", "cancel_job", "requeue_job", "mark_delivered",
-		"list_held", "release_held", "cancel_held", "gate_decisions", "list_deliveries", "fleet_status"}
+		"list_held", "release_held", "cancel_held", "gate_decisions", "list_deliveries", "fleet_status", "get_chain", "list_chains", "create_chain", "cancel_chain"}
 	if len(res.Tools) != len(want) {
 		t.Fatalf("got %d tools, want %d", len(res.Tools), len(want))
 	}

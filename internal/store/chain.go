@@ -245,18 +245,22 @@ func queryChainStep(ctx context.Context, q queryRower, runID string, seq int) (*
 	return st, err
 }
 
+const chainArtifactColumns = `job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr`
+
 func queryChainArtifact(ctx context.Context, q queryRower, jobID int64) (*ChainArtifact, error) {
+	a, err := scanChainArtifact(q.QueryRowContext(ctx, `SELECT `+chainArtifactColumns+` FROM chain_artifacts WHERE job_id = ?`, jobID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return a, err
+}
+
+func scanChainArtifact(row rowScanner) (*ChainArtifact, error) {
 	var (
 		a          ChainArtifact
 		capturedAt string
 	)
-	err := q.QueryRowContext(ctx, `
-		SELECT job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr
-		FROM chain_artifacts WHERE job_id = ?
-	`, jobID).Scan(&a.JobID, &a.RunID, &a.Seq, &a.Status, &a.Verdict, &a.ReviewedCommit, &a.RawSHA256, &a.Reason, &capturedAt, &a.Repo, &a.PR)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+	err := row.Scan(&a.JobID, &a.RunID, &a.Seq, &a.Status, &a.Verdict, &a.ReviewedCommit, &a.RawSHA256, &a.Reason, &capturedAt, &a.Repo, &a.PR)
 	if err != nil {
 		return nil, err
 	}
@@ -458,6 +462,31 @@ func (s *Store) ListChainSteps(ctx context.Context, runID string) ([]*ChainStep,
 
 // ListChainRunsPage lists runs newest first; the cursor is "<created_at>|<id>".
 func (s *Store) ListChainRunsPage(ctx context.Context, f ListChainRunsFilter) (*ListChainRunsPage, error) {
+	if !f.IncludeCurrentStep {
+		return listChainRunsPage(ctx, s.readDB, f)
+	}
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	page, err := s.listChainRunsWithCurrentSteps(ctx, tx, f)
+	if err != nil {
+		return nil, err
+	}
+	return page, tx.Commit()
+}
+
+func (s *Store) listChainRunsWithCurrentSteps(ctx context.Context, db hostGateReader, f ListChainRunsFilter) (*ListChainRunsPage, error) {
+	page, err := listChainRunsPage(ctx, db, f)
+	if err != nil {
+		return nil, err
+	}
+	page.CurrentSteps, err = s.loadCurrentChainSteps(ctx, db, page.Runs)
+	return page, err
+}
+
+func listChainRunsPage(ctx context.Context, db hostGateReader, f ListChainRunsFilter) (*ListChainRunsPage, error) {
 	limit := f.Limit
 	if limit <= 0 {
 		limit = DefaultListLimit
@@ -476,9 +505,13 @@ func (s *Store) ListChainRunsPage(ctx context.Context, f ListChainRunsFilter) (*
 		conds = append(conds, "status = ?")
 		args = append(args, string(f.Status))
 	}
-	if sc := strings.TrimSpace(f.Scope); sc != "" {
+	scope := f.Scope
+	if !f.IncludeCurrentStep {
+		scope = strings.TrimSpace(scope)
+	}
+	if scope != "" {
 		conds = append(conds, "scope = ?")
-		args = append(args, sc)
+		args = append(args, scope)
 	}
 	if c := strings.TrimSpace(f.Cursor); c != "" {
 		ts, id, err := parseCompositeTimeStringCursor(c)
@@ -494,7 +527,7 @@ func (s *Store) ListChainRunsPage(ctx context.Context, f ListChainRunsFilter) (*
 	}
 	q += ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit+1)
-	rows, err := s.readDB.QueryContext(ctx, q, args...)
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

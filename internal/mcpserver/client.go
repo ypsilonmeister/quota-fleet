@@ -222,6 +222,7 @@ type listCursorMode int
 const (
 	listCursorInt64ID listCursorMode = iota
 	listCursorHeldCreatedID
+	listCursorChainCreatedID
 	listCursorDeliveryUpdatedID
 	listCursorDeliveryDeliveredID
 )
@@ -487,6 +488,14 @@ func computeCursorFromLastItem(mode listCursorMode, item json.RawMessage) (int64
 		if c, ok := extractHeldCursor(item); ok {
 			return 0, c
 		}
+	case listCursorChainCreatedID:
+		var run struct {
+			ID        string    `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+		}
+		if err := json.Unmarshal(item, &run); err == nil && run.ID != "" && !run.CreatedAt.IsZero() {
+			return 0, run.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + run.ID
+		}
 	case listCursorDeliveryUpdatedID:
 		if c, ok := extractDeliveryCursor(item, false); ok {
 			return 0, c
@@ -512,6 +521,11 @@ func buildTypedListEnvelope(itemsKey string, cursorMode listCursorMode, page *bu
 			HasMore:         page.hasMore,
 			Truncated:       page.truncated,
 			TruncatedReason: page.truncatedReason,
+		}
+	case itemsKey == "runs":
+		return &ListChainsResult{
+			Runs: items, NextCursor: page.nextCursorStr, HasMore: page.hasMore,
+			Truncated: page.truncated, TruncatedReason: page.truncatedReason,
 		}
 	case itemsKey == "held":
 		return &ListHeldResult{
@@ -656,6 +670,9 @@ func decodeBudgetedListWithShrink(
 				itemWire := mcpWireItemBytes(projected)
 				if usedWireBytes+itemWire > itemBudget {
 					if len(page.items) == 0 {
+						if cursorMode == listCursorChainCreatedID {
+							return nil, fmt.Errorf("first chain run (%d wire bytes) exceeds MCP frame budget (%d bytes)", itemWire, maxMCPFrameBytes)
+						}
 						// Even the first projected item exceeded the tight budget;
 						// fall back to a minimal identifying stub so pagination can still advance.
 						stub, stubErr := projectMinimalItem(rawItem)
@@ -769,7 +786,7 @@ func decodeBudgetedListWithShrink(
 			page.nextCursorInt, page.nextCursorStr = computeCursorFromLastItem(cursorMode, page.items[len(page.items)-1])
 			continue
 		}
-		if len(page.items) == 1 {
+		if len(page.items) == 1 && cursorMode != listCursorChainCreatedID {
 			stub, stubErr := projectMinimalItem(page.items[0])
 			if stubErr == nil && !bytes.Equal(stub, page.items[0]) {
 				page.items[0] = stub
@@ -860,8 +877,12 @@ func (c *Client) doJSON(
 	}
 
 	var reqBody io.Reader
-	if body != nil {
-		raw, err := json.Marshal(body)
+	switch payload := body.(type) {
+	case nil:
+	case json.RawMessage:
+		reqBody = bytes.NewReader(payload)
+	default:
+		raw, err := json.Marshal(payload)
 		if err != nil {
 			return fmt.Errorf("marshal request body: %w", err)
 		}
