@@ -138,6 +138,20 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Read before the checkpoint and the checkout: the commit rejects the resume when chain
+	// work happened in this workspace after this point.
+	srcDef, err := chain.DecodeStored(srcRun.DefinitionJSON)
+	if err != nil {
+		writeResumeError(w, http.StatusConflict, "stop_reason_not_resumable", err.Error(), nil)
+		return
+	}
+	workspaceKey := store.ChainWorkspaceKey(srcDef.Workspace.Host, srcDef.Workspace.Workdir)
+	activity, err := s.store.ChainWorkspaceActivity(ctx, workspaceKey)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
 	src, err := s.store.LoadChainResumeSource(ctx, srcRun.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -265,11 +279,11 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		CreateChainRunParams: store.CreateChainRunParams{
 			RequestID: req.RequestID, Owner: p.name, Title: def.Title, Scope: def.Scope,
 			DefinitionJSON: defJSON, DefinitionHash: defHash, DefinitionVersion: def.EffectiveVersion(),
-			PublishRepoID: repoID, WorkspaceKey: store.ChainWorkspaceKey(def.Workspace.Host, def.Workspace.Workdir),
+			PublishRepoID: repoID, WorkspaceKey: workspaceKey,
 			MaxRounds: plan.MaxRounds, MaxSteps: plan.MaxSteps, RunID: runID, FirstStep: plan.EntryStep, First: first,
 		},
 		SourceRunID: src.Run.ID, ExpectedSourceRevision: src.Run.Revision, ResumeRequestHash: reqHash,
-		InitialRound: plan.InitialRound, Provenance: pv,
+		ExpectedWorkspaceActivity: activity, InitialRound: plan.InitialRound, Provenance: pv,
 	}
 	if plan.NeedsCode {
 		t := src.Target

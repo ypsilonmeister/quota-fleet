@@ -27,12 +27,19 @@ type fakePRReader struct {
 	mu    sync.Mutex
 	state chain.PRState
 	err   error
+	// onRead runs once, during a resume's verification (after the workdir git checks).
+	onRead func()
 }
 
 func (f *fakePRReader) ReadPR(context.Context, string, int) (chain.PRState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.state, f.err
+	state, err := f.state, f.err
+	if hook := f.onRead; hook != nil {
+		f.onRead = nil
+		hook()
+	}
+	return state, err
 }
 
 type localWorkdirs struct{}
@@ -396,6 +403,53 @@ func TestResumeWorkspaceExclusionBothOrders(t *testing.T) {
 	status, _, bad := e.resume(src.ID, map[string]any{"request_id": "workspace-blocked"})
 	if status != 409 || bad.Code != "workspace_in_use" || bad.Details["run_id"] != normal.ID {
 		t.Fatalf("resume after create: %d %+v", status, bad)
+	}
+}
+
+// Chain work that starts, or is still claimed, while a resume verifies the workspace keeps
+// it from enqueuing a fix for a checkout that is no longer the verified one.
+func TestResumeRejectsWorkspaceActivityDuringVerification(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		claimed    bool
+	}{
+		{"competing run ran and ended", "workspace_changed", false},
+		{"cancelled run still has a claimed job", "workspace_in_use", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newResumeEnv(t, "off")
+			src := e.stoppedAtFix("resume-window")
+			verified := e.head
+			e.pr.onRead = func() {
+				other := newReuseRun(e.chainEnv, "resume-window-other")
+				if tc.claimed {
+					e.claimCurrent(other.ID)
+				}
+				if _, err := e.st.CancelChainRun(e.ctx, other.ID, "test"); err != nil {
+					t.Error(err)
+				}
+				e.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "competing")
+			}
+			status, _, bad := e.resume(src.ID, map[string]any{"request_id": "window"})
+			if status != 409 || bad.Code != tc.code {
+				t.Fatalf("HTTP %d %+v, want 409 %s", status, bad, tc.code)
+			}
+			if e.git("rev-parse", "HEAD") == verified {
+				t.Fatal("the competing run did not move the checkout")
+			}
+			if n := e.countRows(`SELECT COUNT(*) FROM chain_runs WHERE resumed_from_run_id != ''`); n != 0 {
+				t.Fatalf("stale resume was enqueued: %d", n)
+			}
+			dirs, err := os.ReadDir(filepath.Join(e.workdir, ".qf-chain"))
+			if err != nil || len(dirs) != 1 || dirs[0].Name() != src.ID {
+				t.Fatalf("a rejected resume left files: %v %v", dirs, err)
+			}
+			// The retry verifies again and sees the moved checkout.
+			status, _, bad = e.resume(src.ID, map[string]any{"request_id": "window"})
+			if status != 409 || bad.Code != "head_sha_workdir_mismatch" {
+				t.Fatalf("retry: %d %+v", status, bad)
+			}
+		})
 	}
 }
 

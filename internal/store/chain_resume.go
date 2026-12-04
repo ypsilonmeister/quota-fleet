@@ -136,6 +136,30 @@ func ChainWorkspaceKey(host, workdir string) string {
 	return strings.TrimSpace(host) + "|" + w
 }
 
+// ChainWorkspaceActivity summarizes the chain work recorded for one workspace. Runs are
+// never deleted and every status change or advance bumps a revision, so two equal values
+// mean no chain run was registered or moved in between.
+type ChainWorkspaceActivity struct {
+	Runs        int
+	Revisions   int
+	ClaimedJobs int // includes the jobs a cancelled run leaves running
+}
+
+// ChainWorkspaceActivity reads the activity a resume must still see when it commits.
+func (s *Store) ChainWorkspaceActivity(ctx context.Context, workspaceKey string) (ChainWorkspaceActivity, error) {
+	return queryChainWorkspaceActivity(ctx, s.readDB, workspaceKey)
+}
+
+func queryChainWorkspaceActivity(ctx context.Context, q queryRower, workspaceKey string) (ChainWorkspaceActivity, error) {
+	var a ChainWorkspaceActivity
+	err := q.QueryRowContext(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(revision), 0),
+			(SELECT COUNT(*) FROM jobs j JOIN chain_runs r ON r.id = j.chain_run_id
+				WHERE r.workspace_key = ? AND j.status = 'claimed')
+		FROM chain_runs WHERE workspace_key = ?`, workspaceKey, workspaceKey).Scan(&a.Runs, &a.Revisions, &a.ClaimedJobs)
+	return a, err
+}
+
 // ChainResumeArtifact is one report file a resume copied into the new run's directory.
 type ChainResumeArtifact struct {
 	SourcePath string `json:"source_path"`
@@ -254,8 +278,10 @@ type CreateResumedChainRunParams struct {
 	// ExpectedSourceRevision is the revision of the source run the plan was made on.
 	ExpectedSourceRevision int
 	ResumeRequestHash      string
-	InitialRound           int
-	Provenance             ChainResumeProvenance
+	// ExpectedWorkspaceActivity was read before the checkout and reports were verified.
+	ExpectedWorkspaceActivity ChainWorkspaceActivity
+	InitialRound              int
+	Provenance                ChainResumeProvenance
 	// InheritTarget, when set, is recorded as the new run's frozen publish target (seq 0).
 	InheritTarget *ChainPublishTarget
 }
@@ -319,6 +345,18 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
+		}
+		// A run that started and ended during verification is no longer running but may
+		// have changed the checkout.
+		activity, err := queryChainWorkspaceActivity(ctx, conn, p.WorkspaceKey)
+		if err != nil {
+			return err
+		}
+		if activity.ClaimedJobs > 0 {
+			return resumeConflict("workspace_in_use", "%d chain job(s) are still running in this workspace", activity.ClaimedJobs)
+		}
+		if activity != p.ExpectedWorkspaceActivity {
+			return resumeConflict("workspace_changed", "chain activity in this workspace changed during verification; send the request again")
 		}
 
 		now := time.Now().UTC()
