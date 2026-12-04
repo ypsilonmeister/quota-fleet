@@ -150,7 +150,8 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 			if err != nil || s.Target == nil || s.Target.Status != store.ChainArtifactCaptured || a.Repo != d.PublishRepo || a.PR != s.Target.PR {
 				return stop(store.ChainStopVerdictUnavailable, "verdict does not match frozen publish target")
 			}
-			if d.ReuseVerdictOnSameHead && st.Round > 1 {
+			// Round 1 has a previous review only in a resumed run (carried from its source).
+			if d.ReuseVerdictOnSameHead && (st.Round > 1 || s.PrevReview != nil) {
 				p := s.PrevReview
 				if p == nil || p.Repo != a.Repo || p.PR != a.PR || p.Verdict != store.ChainBranchChangesNeeded || !commitRe.MatchString(p.ReviewedCommit) {
 					return stop(store.ChainStopVerdictUnavailable, "previous review verdict is unavailable")

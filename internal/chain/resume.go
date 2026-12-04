@@ -76,7 +76,10 @@ type ResumePlan struct {
 	// SourceReviewRound and ReviewedCommit are set for fix.
 	SourceReviewRound int
 	ReviewedCommit    string
-	Artifacts         []ResumeArtifact
+	// PriorReview is the latest changes_needed review of the source lineage (review and
+	// fix only). The new run's first review must not reverse it on the same commit.
+	PriorReview *store.ChainArtifact
+	Artifacts   []ResumeArtifact
 	// Backward lists the earlier entry steps an operator may choose.
 	Backward []string
 
@@ -378,6 +381,10 @@ func (p *ResumePlan) derive(entry string) error {
 	p.EntryStep = entry
 	p.NeedsCode = entry == store.ChainStepReview || entry == store.ChainStepFix
 	p.ReviewOf, p.ReviewedCommit, p.SourceReviewRound, p.Artifacts = nil, "", 0, nil
+	p.PriorReview = nil
+	if p.NeedsCode {
+		p.PriorReview = p.priorReview()
+	}
 	m := p.MaxRounds
 	cp := p.Checkpoint
 	switch entry {
@@ -433,6 +440,30 @@ func (p *ResumePlan) derive(entry string) error {
 		return resumeErr(400, "invalid_entry_step", "unsupported entry_step %q", entry)
 	}
 	return nil
+}
+
+func (p *ResumePlan) priorReview() *store.ChainArtifact {
+	for i := len(p.src.Steps) - 1; i >= 0; i-- {
+		st := p.src.Steps[i]
+		if st.Step != store.ChainStepReview {
+			continue
+		}
+		a := p.artifact(st)
+		if a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchChangesNeeded &&
+			a.RunID == p.SourceRun.ID && a.Seq == st.Seq && a.Repo == p.def.PublishRepo && commitRe.MatchString(a.ReviewedCommit) {
+			return a
+		}
+	}
+	return p.src.PriorReview
+}
+
+// Evidence is the digest a report had when the checkpoint job completed.
+func (p *ResumePlan) Evidence(name string) (store.ChainReportDigest, bool) {
+	if p.CheckpointJob == nil {
+		return store.ChainReportDigest{}, false
+	}
+	d, ok := p.src.Reports[p.CheckpointJob.ID][name]
+	return d, ok
 }
 
 // parentJob is the job of the step a step was decided from (decided_from_seq).

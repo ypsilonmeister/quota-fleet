@@ -294,6 +294,23 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 				// docs/22 §7.1: a chain review step's verdict is captured with the same
 				// FileAccess and stored in the same transaction as the completion.
 				artifact, capErr := s.captureVerdict(ctx, job)
+				var reports []store.ChainReportDigest
+				var reportErr error
+				if capErr == nil {
+					// Retried like the verdict; after the last attempt the job completes without
+					// digests, and a resume then refuses to reuse its reports.
+					reports, reportErr = s.captureReports(ctx, job)
+				}
+				if reportErr != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
+					count := s.recordCaptureFailure(job.ID, job.ClaimedBy)
+					s.logger.Printf("%s report capture error for job #%d (%d/%d): %v", source, job.ID, count, s.maxEvalRetries, reportErr)
+					if count < s.maxEvalRetries {
+						return nil
+					}
+				}
 				if capErr != nil {
 					if ctx.Err() != nil {
 						return nil
@@ -309,7 +326,7 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 					artifact.Reason = fmt.Sprintf("artifact could not be read after %d attempts: %v", count, capErr)
 				}
 				s.clearCaptureFailure(job.ID)
-				res, err := s.store.CompleteWithArtifact(ctx, job.ID, job.ClaimedBy, resultText, artifact)
+				res, err := s.store.CompleteWithEvidence(ctx, job.ID, job.ClaimedBy, resultText, artifact, reports)
 				if err != nil {
 					if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrTokenMismatch) {
 						// Lost ownership; stop before delivery per docs/02-job-model.md.

@@ -298,7 +298,7 @@ quota-fleet chain resume <source_run_id> --request-id <冪等キー> \
 ### 再開できる条件
 
 - 元 run が `stopped` かつ `definition_version: 2`。claimed のジョブがなく、所有関係に不整合がない。
-- 同じ元 run から作った running の run がなく、同じ `(workspace.host, workspace.workdir)` を使う running の run がない。
+- 同じ元 run から作った running の run がなく、同じ `(workspace.host, workspace.workdir)` を使う running の run がない。逆に、再開 run が running の間は同じ workspace への `POST /chains` も 409（`workspace_in_use`）になる。通常の run 同士は制限しない。
 - 停止理由が `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded`、または送信予定の確定前に止まった `publish_precondition_failed`。それ以外（`design_changes_needed`、`step_budget_exceeded`、`internal_inconsistency`、`publish_rejected`、`publish_outcome_unknown` など）は拒否する。`publish_target_changed` は現在は送信予定の確定後にしか起きないため、拒否になる。
 - 停止工程の前に完了済みの工程がある。seq 1 で止まった run は再利用する成果がないので `no_reusable_checkpoint`（再開 run の場合は元の run ID を `details` に返す）。
 
@@ -318,18 +318,21 @@ quota-fleet chain resume <source_run_id> --request-id <冪等キー> \
 - workdir が存在する。review / fix では HEAD が読め、`.qf-chain` と `.fleet` を除いて未コミットの変更がない。
 - review / fix では GitHub を読み取り専用の installation token（`pull_requests: read`、`metadata: read`）で読み、repository ID と PR が固定済みの公開先と一致し、OPEN かつ Draft で、head が workdir の HEAD と同じであることを確かめる。HEAD の不一致は常に `head_sha_workdir_mismatch`。
 - fix では head がレビュー済み SHA と同じであること。違えば `head_sha_changed`。`--on-stale reverify` なら review からに戻す。
-- レポート（`design.md`、`design-review.md`、`<round>-review.md`）はリンクを辿らず 1 MiB まで読み、`.qf-chain/<new_run_id>/` に複製して SHA-256 を記録する。必須ファイルの欠損は `artifact_missing`。`reverify` で戻れるのは fix のレビュー報告（review へ）と design_fix / implement の `design-review.md`（design_review へ）。`verdict.json` と `publish-target.json` は複製しない。
+- レポート（`design.md`、`design-review.md`、`<round>-review.md`）はリンクを辿らず 1 MiB まで読み、`.qf-chain/<new_run_id>/` に複製して SHA-256 を記録する。v2 のジョブが完了するとき、Shepherd はその時点の `design.md`、`design-review.md`（review はさらに `<round>-review.md`）の SHA-256 を完了と同じトランザクションで `chain_report_digests` に記録する。再開時は checkpoint のジョブの記録と一致する内容だけを使う。必須ファイルは欠損なら `artifact_missing`、記録がなければ `artifact_unverified`、内容が違えば `artifact_changed`。任意ファイルは一致しなければ複製しない。`reverify` で戻れるのは fix のレビュー報告（review へ）と design_fix / implement の `design-review.md`（design_review へ）。`verdict.json` と `publish-target.json` は複製しない。
 - レビュー系統の照合は、元の実装・設計ジョブの起動時モデルを使って通常どおり行う。
 
 ### 新しい run
 
 - 保存済み定義を複製し、`request_id` と `max_rounds` だけを置き換える（`start` はそのまま）。seq は 1 から。review / fix から始める場合の round は 1、その他は 0。`max_steps` は `M = max_rounds` として、review `2M`、fix と implement `2M+1`、design_fix `4M+1`、design_review は `design_fix` があれば `4M`、なければ `2M+2`。
 - review / fix から始める場合は、再検証した公開先を `chain_publish_targets` に seq 0 の継承行として記録する。
+- review / fix から始める場合、元の系統で最後の `changes_needed` レビュー（ジョブ ID は provenance の `prior_review_job_id`）を round 1 の review に引き継ぐ。`reuse_verdict_on_same_head` が有効なら、同じ head でこの判定を覆す verdict は `verdict_unavailable` で停止する。`entry_step: review` を指定した再レビューにも適用する。
 - 新しい review は新しい run ID・seq・nonce の verdict を要求し、publish はその run の `ok_to_merge` からしか作らない。枠 Gate・ホスト Gate・取消・`requeue` の 409 は通常の run と同じ。
 - run、`chain_resume_provenance`、継承行、最初の工程は 1 トランザクションで書く。`GET /chains/{id}` は再開 run に `resume_provenance`、元の run に `resumed_by_run_ids` を返す。
 
 ### 注意点
 
+- 完了時の digest がない run（この記録の導入前に完了したジョブ、Shepherd を経ない完了、読み取りに失敗し続けた完了）の必須レポートは再利用できない。fix は `--on-stale reverify` で review からやり直せるが、design_fix / implement からの再開はできない場合がある。
+- 失敗した工程が checkpoint 後に必須レポート（`design.md` など）を書き換えた場合も `artifact_changed` になる。元の内容に戻してから再開する。
 - 複製した `<round>-review.md` は、新しい run の同じ round の review が上書きする。記録した SHA-256 は複製した時点の内容。
 - implement から再開する場合、元の implement がすでに Draft PR を作っていると 2 本目ができ得る（既存 PR の検出はしない）。再開前に確認する。
 - `worktree_spec` を使う run の worktree の準備と検査は通常の工程と同じで、事前検証には含まない。

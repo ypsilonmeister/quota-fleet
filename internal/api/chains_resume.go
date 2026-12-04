@@ -24,10 +24,9 @@ import (
 // the DB, the worker host and GitHub.
 
 const (
-	maxResumeArtifactBytes = 1 << 20
-	resumeExternalTimeout  = 60 * time.Second
-	maxResumeRequestIDLen  = 256
-	maxResumeReasonLen     = 1000
+	resumeExternalTimeout = 60 * time.Second
+	maxResumeRequestIDLen = 256
+	maxResumeReasonLen    = 1000
 )
 
 var resumeHeadRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -225,6 +224,8 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		in.PublishPR = src.Target.PR
 	}
 	switch plan.EntryStep {
+	case store.ChainStepReview:
+		in.PrevReview = plan.PriorReview
 	case store.ChainStepFix:
 		in.PrevRound = plan.SourceReviewRound
 		in.ReviewedCommit = pr.Head
@@ -255,6 +256,10 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	if plan.CheckpointJob != nil {
 		id := plan.CheckpointJob.ID
 		pv.CheckpointJobID = &id
+	}
+	if plan.PriorReview != nil && plan.PriorReview.JobID > 0 {
+		id := plan.PriorReview.JobID
+		pv.PriorReviewJobID = &id
 	}
 	params := store.CreateResumedChainRunParams{
 		CreateChainRunParams: store.CreateChainRunParams{
@@ -390,6 +395,8 @@ type resumeFile struct {
 }
 
 // collectResumeArtifacts reads the report files a resume reuses without following links.
+// A report is reused only when its bytes match the digest recorded when the checkpoint job
+// completed; an optional report without a matching digest is left out.
 func (s *Server) collectResumeArtifacts(ctx context.Context, w http.ResponseWriter, fa adapter.FileAccess, src *store.ChainResumeSource,
 	plan *chain.ResumePlan, req ChainResumeRequest) ([]resumeFile, bool) {
 	nf, ok := fa.(adapter.NoFollowReader)
@@ -401,8 +408,8 @@ func (s *Server) collectResumeArtifacts(ctx context.Context, w http.ResponseWrit
 		var out []resumeFile
 		fallback := ""
 		for _, a := range plan.Artifacts {
-			path := ".qf-chain/" + src.Run.ID + "/" + a.Name
-			rd, err := nf.ReadFileNoFollow(ctx, path, maxResumeArtifactBytes)
+			path := chain.ReportPath(src.Run.ID, a.Name)
+			rd, err := nf.ReadFileNoFollow(ctx, path, chain.MaxReportBytes)
 			if err != nil {
 				writeResumeError(w, http.StatusServiceUnavailable, "host_unavailable", err.Error(), nil)
 				return nil, false
@@ -411,7 +418,17 @@ func (s *Server) collectResumeArtifacts(ctx context.Context, w http.ResponseWrit
 				writeResumeError(w, http.StatusConflict, "artifact_invalid", fmt.Sprintf("%s is a link, a directory, changed while read or too large", path), map[string]any{"path": path})
 				return nil, false
 			}
-			if rd.Exists && len(rd.Data) > 0 {
+			code, problem := "", ""
+			evidence, recorded := plan.Evidence(a.Name)
+			sum := sha256.Sum256(rd.Data)
+			switch {
+			case !rd.Exists || len(rd.Data) == 0:
+				code, problem = "artifact_missing", "is missing or empty"
+			case !recorded:
+				code, problem = "artifact_unverified", "has no digest from the completed checkpoint"
+			case evidence.SHA256 != hex.EncodeToString(sum[:]):
+				code, problem = "artifact_changed", "differs from the completed checkpoint"
+			default:
 				out = append(out, resumeFile{name: a.Name, src: path, data: rd.Data})
 				continue
 			}
@@ -426,7 +443,7 @@ func (s *Server) collectResumeArtifacts(ctx context.Context, w http.ResponseWrit
 			if a.FallbackEntry != "" {
 				details["recommended_entry_step"] = a.FallbackEntry
 			}
-			writeResumeError(w, http.StatusConflict, "artifact_missing", fmt.Sprintf("%s is missing or empty", path), details)
+			writeResumeError(w, http.StatusConflict, code, path+" "+problem, details)
 			return nil, false
 		}
 		if fallback == "" {
@@ -452,7 +469,7 @@ func (s *Server) writeResumeArtifacts(ctx context.Context, w http.ResponseWriter
 		return nil, false
 	}
 	for _, f := range files {
-		dest := ".qf-chain/" + runID + "/" + f.name
+		dest := chain.ReportPath(runID, f.name)
 		if err := nw.WriteFileNoFollow(ctx, dest, f.data); err != nil {
 			s.removeResumeDir(fa, runID)
 			code, status := "host_unavailable", http.StatusServiceUnavailable

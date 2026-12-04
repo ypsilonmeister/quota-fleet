@@ -40,7 +40,15 @@ CREATE TABLE IF NOT EXISTS chain_resume_provenance (
     verified_repo TEXT NOT NULL DEFAULT '',
     verified_pr INTEGER NOT NULL DEFAULT 0,
     reused_artifacts_json TEXT NOT NULL DEFAULT '[]',
-    verified_at TEXT NOT NULL
+    verified_at TEXT NOT NULL,
+    prior_review_job_id INTEGER NULL REFERENCES jobs(id)
+);
+CREATE TABLE IF NOT EXISTS chain_report_digests (
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    name TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    PRIMARY KEY (job_id, name)
 );
 CREATE INDEX IF NOT EXISTS idx_chain_resume_provenance_source ON chain_resume_provenance(source_run_id);
 `
@@ -136,6 +144,70 @@ type ChainResumeArtifact struct {
 	Size       int64  `json:"size"`
 }
 
+// ChainReportDigest is the digest of one report file under .qf-chain/<run_id>/ as it was
+// when a chain job completed. A resume reuses a report only when its bytes still match.
+type ChainReportDigest struct {
+	Name   string
+	SHA256 string
+	Size   int64
+}
+
+// CompleteWithEvidence is CompleteWithArtifact plus the report digests of a chain job,
+// written in the completion transaction.
+func (s *Store) CompleteWithEvidence(ctx context.Context, jobID int64, claimToken, resultText string, artifact *ChainArtifact, reports []ChainReportDigest) (*CompleteResult, error) {
+	if artifact == nil && len(reports) == 0 {
+		return s.Complete(ctx, jobID, claimToken, resultText)
+	}
+	return s.complete(ctx, jobID, claimToken, resultText, func(conn *sql.Conn) error {
+		for _, r := range reports {
+			if _, err := conn.ExecContext(ctx, `INSERT INTO chain_report_digests (job_id, name, sha256, size) VALUES (?, ?, ?, ?)`,
+				jobID, r.Name, r.SHA256, r.Size); err != nil {
+				return err
+			}
+		}
+		if artifact == nil {
+			return nil
+		}
+		return insertChainArtifactTx(ctx, conn, jobID, artifact)
+	})
+}
+
+func (s *Store) chainReportDigests(ctx context.Context, jobID int64) (map[string]ChainReportDigest, error) {
+	rows, err := s.readDB.QueryContext(ctx, `SELECT name, sha256, size FROM chain_report_digests WHERE job_id = ?`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ChainReportDigest{}
+	for rows.Next() {
+		var d ChainReportDigest
+		if err := rows.Scan(&d.Name, &d.SHA256, &d.Size); err != nil {
+			return nil, err
+		}
+		out[d.Name] = d
+	}
+	return out, rows.Err()
+}
+
+// loadResumePriorReview returns the review verdict a resumed run carries over from its
+// source lineage, or nil when there is none. A recorded but unreadable verdict is returned
+// as an empty artifact so that the same-head guard fails closed.
+func loadResumePriorReview(ctx context.Context, q queryRower, runID string) (*ChainArtifact, error) {
+	var jobID sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT prior_review_job_id FROM chain_resume_provenance WHERE run_id = ?`, runID).Scan(&jobID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !jobID.Valid) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	a, err := queryChainArtifact(ctx, q, jobID.Int64)
+	if errors.Is(err, ErrNotFound) || (err == nil && a.Status != ChainArtifactCaptured) {
+		return &ChainArtifact{}, nil
+	}
+	return a, err
+}
+
 // ChainResumeProvenance is the immutable provenance row of a resumed run.
 type ChainResumeProvenance struct {
 	RunID             string                `json:"run_id"`
@@ -154,6 +226,9 @@ type ChainResumeProvenance struct {
 	VerifiedPR        int                   `json:"verified_pr,omitempty"`
 	ReusedArtifacts   []ChainResumeArtifact `json:"reused_artifacts"`
 	VerifiedAt        time.Time             `json:"verified_at"`
+	// PriorReviewJobID is the review job whose changes_needed verdict the new run compares
+	// its first review against (same-head guard).
+	PriorReviewJobID *int64 `json:"prior_review_job_id,omitempty"`
 }
 
 // ChainResumeError is a rejected resume with a stable machine code. It matches ErrConflict.
@@ -275,14 +350,18 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 		if pv.CheckpointJobID != nil {
 			cpJob = *pv.CheckpointJobID
 		}
+		var priorJob any
+		if pv.PriorReviewJobID != nil {
+			priorJob = *pv.PriorReviewJobID
+		}
 		if _, err := conn.ExecContext(ctx, `
 			INSERT INTO chain_resume_provenance (run_id, source_run_id, source_stopped_seq, source_stopped_step, source_stop_reason,
 				checkpoint_seq, checkpoint_step, checkpoint_job_id, entry_step, entry_reason, operator_reason,
-				verified_head_sha, verified_repo, verified_pr, reused_artifacts_json, verified_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				verified_head_sha, verified_repo, verified_pr, reused_artifacts_json, verified_at, prior_review_job_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, p.RunID, src.ID, pv.SourceStoppedSeq, pv.SourceStoppedStep, pv.SourceStopReason,
 			pv.CheckpointSeq, pv.CheckpointStep, cpJob, pv.EntryStep, pv.EntryReason, pv.OperatorReason,
-			pv.VerifiedHeadSHA, pv.VerifiedRepo, pv.VerifiedPR, string(artJSON), nowStr); err != nil {
+			pv.VerifiedHeadSHA, pv.VerifiedRepo, pv.VerifiedPR, string(artJSON), nowStr, priorJob); err != nil {
 			return err
 		}
 		if t := p.InheritTarget; t != nil {
@@ -327,17 +406,18 @@ func (s *Store) GetChainResumeProvenance(ctx context.Context, runID string) (*Ch
 	var (
 		pv       ChainResumeProvenance
 		cpJob    sql.NullInt64
+		priorJob sql.NullInt64
 		artJSON  string
 		verified string
 	)
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT run_id, source_run_id, source_stopped_seq, source_stopped_step, source_stop_reason,
 			checkpoint_seq, checkpoint_step, checkpoint_job_id, entry_step, entry_reason, operator_reason,
-			verified_head_sha, verified_repo, verified_pr, reused_artifacts_json, verified_at
+			verified_head_sha, verified_repo, verified_pr, reused_artifacts_json, verified_at, prior_review_job_id
 		FROM chain_resume_provenance WHERE run_id = ?`, runID).
 		Scan(&pv.RunID, &pv.SourceRunID, &pv.SourceStoppedSeq, &pv.SourceStoppedStep, &pv.SourceStopReason,
 			&pv.CheckpointSeq, &pv.CheckpointStep, &cpJob, &pv.EntryStep, &pv.EntryReason, &pv.OperatorReason,
-			&pv.VerifiedHeadSHA, &pv.VerifiedRepo, &pv.VerifiedPR, &artJSON, &verified)
+			&pv.VerifiedHeadSHA, &pv.VerifiedRepo, &pv.VerifiedPR, &artJSON, &verified, &priorJob)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -347,6 +427,10 @@ func (s *Store) GetChainResumeProvenance(ctx context.Context, runID string) (*Ch
 	if cpJob.Valid {
 		v := cpJob.Int64
 		pv.CheckpointJobID = &v
+	}
+	if priorJob.Valid {
+		v := priorJob.Int64
+		pv.PriorReviewJobID = &v
 	}
 	if err := json.Unmarshal([]byte(artJSON), &pv.ReusedArtifacts); err != nil {
 		return nil, fmt.Errorf("decode reused artifacts: %w", err)
@@ -393,6 +477,11 @@ type ChainResumeSource struct {
 	// that started at a review step (seq 1 has no decided_from_seq).
 	FirstReviewed *Job
 	ClaimedJobs   int
+	// PriorReview is the review verdict the source run itself carried over from its own
+	// source, when it is a resumed run.
+	PriorReview *ChainArtifact
+	// Reports are the report digests recorded when each job completed.
+	Reports map[int64]map[string]ChainReportDigest
 }
 
 // LoadChainResumeSource reads the source run's evidence. The reads are not one
@@ -409,6 +498,7 @@ func (s *Store) LoadChainResumeSource(ctx context.Context, runID string) (*Chain
 	src := &ChainResumeSource{
 		Run: snap.Run, Steps: steps, Snapshot: snap, Target: snap.Target,
 		Jobs: map[int64]*Job{}, Artifacts: map[int64]*ChainArtifact{},
+		Reports: map[int64]map[string]ChainReportDigest{},
 	}
 	if src.Target == nil && snap.Run.DefinitionVersion == 2 {
 		if src.Target, err = queryChainTarget(ctx, s.readDB, runID); err != nil {
@@ -427,6 +517,9 @@ func (s *Store) LoadChainResumeSource(ctx context.Context, runID string) (*Chain
 			return nil, err
 		}
 		src.Jobs[job.ID] = job
+		if src.Reports[job.ID], err = s.chainReportDigests(ctx, job.ID); err != nil {
+			return nil, err
+		}
 		if a, err := queryChainArtifact(ctx, s.readDB, job.ID); err == nil {
 			src.Artifacts[job.ID] = a
 		} else if !errors.Is(err, ErrNotFound) {
@@ -443,6 +536,9 @@ func (s *Store) LoadChainResumeSource(ctx context.Context, runID string) (*Chain
 	}
 	if snap.Run.ResumedFromRunID != "" {
 		if src.FirstReviewed, err = s.firstReviewedJob(ctx, runID); err != nil {
+			return nil, err
+		}
+		if src.PriorReview, err = loadResumePriorReview(ctx, s.readDB, runID); err != nil {
 			return nil, err
 		}
 	}

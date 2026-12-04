@@ -288,10 +288,17 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 			return nil, err
 		}
 	}
-	if run.DefinitionVersion == 2 && (step.Step == ChainStepFix || (step.Step == ChainStepReview && step.Round > 1)) {
+	resumedFirstRound := run.ResumedFromRunID != "" && step.Round == 1
+	if run.DefinitionVersion == 2 && (step.Step == ChainStepFix || (step.Step == ChainStepReview && (step.Round > 1 || resumedFirstRound))) {
 		snap.PrevReview, err = loadPreviousReview(ctx, q, step)
 		if err != nil {
 			return nil, err
+		}
+		// The first round of a resumed run has no earlier review of its own.
+		if snap.PrevReview == nil && resumedFirstRound {
+			if snap.PrevReview, err = loadResumePriorReview(ctx, q, run.ID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if step.Kind == ChainKindPublish {
@@ -718,6 +725,18 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 		}
 		if !errors.Is(err, ErrNotFound) {
 			return err
+		}
+		// The other half of CreateResumedChainRun's workspace check: a resumed run verified
+		// its checkout, so nothing else may start in it while it runs (docs/22 §15).
+		if p.WorkspaceKey != "" {
+			var active string
+			err := conn.QueryRowContext(ctx, `SELECT id FROM chain_runs WHERE workspace_key = ? AND status = 'running' AND resumed_from_run_id != '' LIMIT 1`, p.WorkspaceKey).Scan(&active)
+			if err == nil {
+				return fmt.Errorf("%w: workspace_in_use: resumed chain run %s is running in this workspace", ErrConflict, active)
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 		}
 
 		nowStr := formatTime(time.Now().UTC())
@@ -1248,26 +1267,25 @@ func (s *Store) CancelOrphanChainHolds(ctx context.Context) ([]string, error) {
 // CompleteWithArtifact is Complete plus the review verdict captured by Shepherd, written in
 // the same transaction (docs/22 §7.1 step 4). artifact may be nil (non-review jobs).
 func (s *Store) CompleteWithArtifact(ctx context.Context, jobID int64, claimToken, resultText string, artifact *ChainArtifact) (*CompleteResult, error) {
-	if artifact == nil {
-		return s.Complete(ctx, jobID, claimToken, resultText)
+	return s.CompleteWithEvidence(ctx, jobID, claimToken, resultText, artifact, nil)
+}
+
+func insertChainArtifactTx(ctx context.Context, conn *sql.Conn, jobID int64, artifact *ChainArtifact) error {
+	capturedAt := artifact.CapturedAt
+	if capturedAt.IsZero() {
+		capturedAt = time.Now().UTC()
 	}
-	return s.complete(ctx, jobID, claimToken, resultText, func(conn *sql.Conn) error {
-		capturedAt := artifact.CapturedAt
-		if capturedAt.IsZero() {
-			capturedAt = time.Now().UTC()
-		}
-		if artifact.PublishTarget {
-			_, err := conn.ExecContext(ctx, `INSERT INTO chain_publish_targets (run_id,seq,job_id,status,pr,raw_sha256) VALUES (?,?,?,?,?,?)`,
-				artifact.RunID, artifact.Seq, jobID, artifact.Status, artifact.PR, artifact.RawSHA256)
-			return err
-		}
-		_, err := conn.ExecContext(ctx, `
-			INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, jobID, artifact.RunID, artifact.Seq, artifact.Status, artifact.Verdict, artifact.ReviewedCommit,
-			artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR)
+	if artifact.PublishTarget {
+		_, err := conn.ExecContext(ctx, `INSERT INTO chain_publish_targets (run_id,seq,job_id,status,pr,raw_sha256) VALUES (?,?,?,?,?,?)`,
+			artifact.RunID, artifact.Seq, jobID, artifact.Status, artifact.PR, artifact.RawSHA256)
 		return err
-	})
+	}
+	_, err := conn.ExecContext(ctx, `
+		INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, jobID, artifact.RunID, artifact.Seq, artifact.Status, artifact.Verdict, artifact.ReviewedCommit,
+		artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR)
+	return err
 }
 
 // jobChainRunTerminal reports whether jobID is a step job of a chain run that is no longer

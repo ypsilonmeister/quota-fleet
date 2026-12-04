@@ -143,14 +143,32 @@ func (e *resumeEnv) report(runID, name, body string) {
 	}
 }
 
+// newReuseRun is newPublishRun with the standard same-head verdict reuse setting.
+func newReuseRun(e *chainEnv, id string) *store.ChainRun {
+	d := e.definition(id, 3, "codex")
+	d.Version, d.PublishRepo, d.ReuseVerdictOnSameHead = 2, publishRepo, true
+	d.Steps.Implement.Instructions = "{{publish_target.path}} {{publish_target.nonce}}"
+	d.Steps.Review.Instructions += " {{publish.repo}} {{publish.pr}} prev={{prev_review.verdict}}@{{prev_review.reviewed_commit}}"
+	d.Steps.Publish = &chain.StepTemplate{Action: "gh_pr_ready"}
+	return e.createDefinedRun(d)
+}
+
+// commit moves the workdir and the pull request to a new head.
+func (e *resumeEnv) commit() string {
+	e.t.Helper()
+	e.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "moved")
+	e.pr.state.Head = e.git("rev-parse", "HEAD")
+	return e.pr.state.Head
+}
+
 // stoppedAtFix runs implement → review (changes_needed) → fix (failed).
 func (e *resumeEnv) stoppedAtFix(id string) *store.ChainRun {
 	e.t.Helper()
-	r := newPublishRun(e.chainEnv, id)
+	r := newReuseRun(e.chainEnv, id)
 	capturePublishTarget(e.chainEnv, r, 17)
 	e.sweep()
-	capturePublishReviewAt(e.chainEnv, r, 17, "changes_needed", e.head)
 	e.report(r.ID, "1-review.md", "findings\n")
+	capturePublishReviewAt(e.chainEnv, r, 17, "changes_needed", e.head)
 	e.sweep()
 	e.failCurrent(r.ID)
 	e.sweep()
@@ -167,6 +185,7 @@ func (e *resumeEnv) sourceRows(runID string) string {
 		`SELECT * FROM chain_runs WHERE id=?`, `SELECT * FROM chain_steps WHERE run_id=?`,
 		`SELECT * FROM chain_artifacts WHERE run_id=?`, `SELECT * FROM chain_publish_targets WHERE run_id=?`,
 		`SELECT * FROM chain_publish WHERE run_id=?`, `SELECT run_id,revision,kind,payload_json FROM chain_notifications WHERE run_id=?`,
+		`SELECT d.* FROM chain_report_digests d JOIN jobs j ON j.id=d.job_id WHERE j.chain_run_id=?`,
 		`SELECT * FROM jobs WHERE chain_run_id=?`, `SELECT * FROM held_jobs WHERE chain_run_id=?`,
 	} {
 		rows, err := db.Query(q, runID)
@@ -243,11 +262,13 @@ func TestResumeFixToReady(t *testing.T) {
 	}
 
 	e.finishCurrent(id, "") // fix
+	fixed := e.commit()
 	e.sweep()
-	capturePublishReviewAt(e.chainEnv, e.run(id), 17, "ok_to_merge", e.head)
+	e.wantPriorReview(id, e.head)
+	capturePublishReviewAt(e.chainEnv, e.run(id), 17, "ok_to_merge", fixed)
 	e.sweep()
 	f := &githubPublishStub{
-		Read:   func(n int) string { return publishObservation("repo-node", e.head, n == 1) },
+		Read:   func(n int) string { return publishObservation("repo-node", fixed, n == 1) },
 		Mutate: func() (string, error) { return mutationSuccess, nil },
 	}
 	installGitHubStub(e.chainEnv, f, publishConfig(t))
@@ -268,6 +289,113 @@ func TestResumeFixToReady(t *testing.T) {
 	_, raw := e.call(http.MethodGet, "/chains/"+src.ID, nil)
 	if !strings.Contains(string(raw), `"resumed_by_run_ids":["`+id+`"]`) {
 		t.Fatalf("source detail: %s", raw)
+	}
+}
+
+// wantPriorReview checks that the current review was told about the source verdict.
+func (e *resumeEnv) wantPriorReview(runID, sha string) {
+	e.t.Helper()
+	snap := e.snapshot(runID)
+	if snap.Step.Step != store.ChainStepReview || !strings.Contains(snap.Job.Instructions, "prev=changes_needed@"+sha) {
+		e.t.Fatalf("review context: %+v %q", snap.Step, snap.Job.Instructions)
+	}
+}
+
+// A fix that leaves the head unchanged cannot turn the source verdict into ok_to_merge,
+// also not through a later resume of the stopped resumed run.
+func TestResumeSameHeadVerdictGuard(t *testing.T) {
+	e := newResumeEnv(t, "off")
+	src := e.stoppedAtFix("resume-guard")
+	id := e.mustResume(src.ID, "guard-1", nil).Run.ID
+	e.finishCurrent(id, "") // fix without a new commit
+	e.sweep()
+	for i, reqID := range []string{"guard-2", "guard-3", ""} {
+		e.wantPriorReview(id, e.head)
+		capturePublishReviewAt(e.chainEnv, e.run(id), 17, "ok_to_merge", e.head)
+		e.sweep()
+		mustStatus(t, e.run(id), store.ChainRunStopped, store.ChainStopVerdictUnavailable)
+		if reqID == "" {
+			break
+		}
+		if i == 0 { // resume at review, with the stopped fix run as the checkpoint
+			id = e.mustResume(id, reqID, nil).Run.ID
+		} else { // seq 1 stopped: resume the original run, moved back to review
+			id = e.mustResume(src.ID, reqID, map[string]any{"entry_step": "review"}).Run.ID
+		}
+	}
+	if n := e.countRows(`SELECT COUNT(*) FROM chain_publish`); n != 0 {
+		t.Fatalf("publish rows: %d", n)
+	}
+	// The same verdict on the same head is accepted.
+	id = e.mustResume(src.ID, "guard-4", map[string]any{"entry_step": "review"}).Run.ID
+	capturePublishReviewAt(e.chainEnv, e.run(id), 17, "changes_needed", e.head)
+	e.sweep()
+	if st := e.snapshot(id).Step; st.Step != store.ChainStepFix {
+		t.Fatalf("same verdict: %+v %+v", st, e.run(id))
+	}
+}
+
+func TestResumeRequiresCheckpointEvidence(t *testing.T) {
+	e := newResumeEnv(t, "off")
+	src := e.stoppedAtFix("resume-evidence")
+	e.report(src.ID, "1-review.md", "edited findings\n")
+	e.report(src.ID, "design.md", "written after the checkpoint\n")
+	status, _, bad := e.resume(src.ID, map[string]any{"request_id": "edited"})
+	if status != 409 || bad.Code != "artifact_changed" || bad.Details["recommended_entry_step"] != "review" {
+		t.Fatalf("edited report: %d %+v", status, bad)
+	}
+	got := e.mustResume(src.ID, "edited-reverify", map[string]any{"on_stale_checkpoint": "reverify"})
+	if got.Steps[0].Step != "review" || len(got.ResumeProvenance.ReusedArtifacts) != 0 {
+		t.Fatalf("reverify: %+v", got.ResumeProvenance)
+	}
+	if _, err := e.st.CancelChainRun(e.ctx, got.Run.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	e.report(src.ID, "1-review.md", "findings\n")
+	if _, err := e.raw().Exec(`DELETE FROM chain_report_digests`); err != nil {
+		t.Fatal(err)
+	}
+	status, _, bad = e.resume(src.ID, map[string]any{"request_id": "no-evidence"})
+	if status != 409 || bad.Code != "artifact_unverified" {
+		t.Fatalf("no evidence: %d %+v", status, bad)
+	}
+}
+
+// A normal run and a resumed run never share a workspace, whichever commits first.
+func TestResumeWorkspaceExclusionBothOrders(t *testing.T) {
+	e := newResumeEnv(t, "off")
+	src := e.stoppedAtFix("resume-workspace")
+	create := func(reqID string) (*store.ChainRun, error) {
+		first, err := e.st.GetChainRun(e.ctx, src.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := e.steps(src.ID)[0]
+		run, _, err := e.st.CreateChainRun(e.ctx, store.CreateChainRunParams{
+			RequestID: reqID, Owner: first.Owner, Title: first.Title, DefinitionJSON: first.DefinitionJSON,
+			DefinitionHash: first.DefinitionHash, DefinitionVersion: 2, MaxRounds: 3, MaxSteps: 6,
+			WorkspaceKey: first.WorkspaceKey, FirstStep: job.Step,
+			First: store.ChainStepWrite{Params: store.CreateJobParams{Title: "t", Agent: "codex", Workdir: e.workdir}},
+		})
+		return run, err
+	}
+
+	resumed := e.mustResume(src.ID, "workspace-resume", nil).Run.ID
+	if _, err := create("workspace-late"); !errors.Is(err, store.ErrConflict) || !strings.Contains(err.Error(), "workspace_in_use") {
+		t.Fatalf("create after resume: %v", err)
+	}
+	if _, err := e.st.CancelChainRun(e.ctx, resumed, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	normal, err := create("workspace-early")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, _, bad := e.resume(src.ID, map[string]any{"request_id": "workspace-blocked"})
+	if status != 409 || bad.Code != "workspace_in_use" || bad.Details["run_id"] != normal.ID {
+		t.Fatalf("resume after create: %d %+v", status, bad)
 	}
 }
 
