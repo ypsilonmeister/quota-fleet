@@ -98,14 +98,9 @@ func (c *githubPublishClient) installationToken(ctx context.Context, repo string
 	return c.installationTokenWith(ctx, repo, map[string]string{"pull_requests": "write", "contents": "write"})
 }
 
-// installationTokenWith requests an installation token limited to permissions
-// (a resume reads with pull_requests/metadata read only).
-func (c *githubPublishClient) installationTokenWith(ctx context.Context, repo string, permissions map[string]string) string {
-	s := c.settings
-	if s.AppID <= 0 || s.InstallationID <= 0 || !filepath.IsAbs(s.PrivateKeyFile) {
-		return ""
-	}
-	raw, err := os.ReadFile(s.PrivateKeyFile)
+// appJWT signs a short-lived GitHub App token; "" when the key cannot be used.
+func appJWT(appID int64, keyFile string) string {
+	raw, err := os.ReadFile(keyFile)
 	if err != nil {
 		return ""
 	}
@@ -127,11 +122,25 @@ func (c *githubPublishClient) installationTokenWith(ctx context.Context, repo st
 	}
 	encode := base64.RawURLEncoding.EncodeToString
 	now := time.Now()
-	payload := fmt.Sprintf(`{"iss":"%d","iat":%d,"exp":%d}`, s.AppID, now.Add(-time.Minute).Unix(), now.Add(8*time.Minute).Unix())
+	payload := fmt.Sprintf(`{"iss":"%d","iat":%d,"exp":%d}`, appID, now.Add(-time.Minute).Unix(), now.Add(8*time.Minute).Unix())
 	jwt := encode([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + encode([]byte(payload))
 	hash := sha256.Sum256([]byte(jwt))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])
 	if err != nil {
+		return ""
+	}
+	return jwt + "." + encode(sig)
+}
+
+// installationTokenWith requests an installation token limited to permissions
+// (a resume reads with pull_requests/metadata read only).
+func (c *githubPublishClient) installationTokenWith(ctx context.Context, repo string, permissions map[string]string) string {
+	s := c.settings
+	if s.AppID <= 0 || s.InstallationID <= 0 || !filepath.IsAbs(s.PrivateKeyFile) {
+		return ""
+	}
+	jwt := appJWT(s.AppID, s.PrivateKeyFile)
+	if jwt == "" {
 		return ""
 	}
 	var response struct{ Token string }
@@ -144,7 +153,7 @@ func (c *githubPublishClient) installationTokenWith(ctx context.Context, repo st
 		Repositories []string          `json:"repositories"`
 		Permissions  map[string]string `json:"permissions"`
 	}{[]string{name}, permissions}
-	if c.post(ctx, path, jwt+"."+encode(sig), request, &response) != githubOK {
+	if c.post(ctx, path, jwt, request, &response) != githubOK {
 		return ""
 	}
 	return response.Token

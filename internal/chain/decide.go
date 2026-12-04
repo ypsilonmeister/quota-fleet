@@ -2,6 +2,7 @@ package chain
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -95,6 +96,18 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 			return stop(store.ChainStopStepBudgetExceeded, fmt.Sprintf("seq %d would exceed max_steps %d", run.CurrentSeq+1, run.MaxSteps))
 		}
 		return store.ChainDecision{Action: store.ChainActionAdvance, NextStep: next, NextRound: round, Branch: branch}
+	}
+	// A v1 run with state_target keeps one PR: the one saved with its implement step.
+	if run.DefinitionVersion != 2 && strings.Contains(run.DefinitionJSON, `"state_target"`) {
+		d, err := DecodeStored(run.DefinitionJSON)
+		if err != nil {
+			return stop(store.ChainStopInternalInconsistency, err.Error())
+		}
+		t := s.StateTarget
+		if d.StateTarget != nil && (t == nil || t.RunID != run.ID || t.Seq != 1 || t.PR <= 0 ||
+			(st.Step == store.ChainStepImplement && t.JobID != s.Job.ID)) {
+			return stop(store.ChainStopInternalInconsistency, "saved state target is missing or belongs to another step")
+		}
 	}
 	switch st.Step {
 	case store.ChainStepDesign:

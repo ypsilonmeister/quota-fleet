@@ -58,6 +58,12 @@ type Shepherd struct {
 
 	finishMu  sync.Mutex
 	finishing map[int64]bool
+
+	// GitHub state acceptance checks (docs/25).
+	stateGitHub *stateGitHub
+	stateSlots  chan struct{}
+	stateMu     sync.Mutex
+	stateWG     sync.WaitGroup
 }
 
 // NewShepherd creates a new Shepherd.
@@ -91,6 +97,8 @@ func NewShepherd(opts ShepherdOptions) *Shepherd {
 		logger:         logger,
 		evalFailures:   make(map[int64]evalFailureState),
 		finishing:      make(map[int64]bool),
+		stateGitHub:    newStateGitHub(opts.Config),
+		stateSlots:     make(chan struct{}, stateCheckParallel),
 	}
 }
 
@@ -102,6 +110,10 @@ func (s *Shepherd) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			// No attempt starts once the context is done; wait for the running ones.
+			s.stateMu.Lock()
+			s.stateMu.Unlock() //nolint:staticcheck // barrier against a concurrent Add
+			s.stateWG.Wait()
 			return nil
 		case <-ticker.C:
 			if err := s.SweepOnce(ctx); err != nil && ctx.Err() == nil {
@@ -228,6 +240,13 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 		return nil
 	}
 
+	if pending, err := s.resumeStateEvaluation(ctx, current, source); err != nil || pending {
+		if err != nil && ctx.Err() == nil {
+			s.logger.Printf("%s state check progress of job #%d error: %v", source, job.ID, err)
+		}
+		return nil
+	}
+
 	ev, err := s.adapter.CollectEvidence(ctx, job)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -326,6 +345,21 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 					artifact.Reason = fmt.Sprintf("artifact could not be read after %d attempts: %v", count, capErr)
 				}
 				s.clearCaptureFailure(job.ID)
+				stateChecks, err := s.store.GetJobStateChecks(ctx, job.ID)
+				if err != nil {
+					s.logger.Printf("%s read state checks of job #%d error: %v", source, job.ID, err)
+					return nil
+				}
+				if stateChecks != nil {
+					// docs/25: done is decided by the GitHub state, off this sweep.
+					if err := s.store.PrepareStateEvaluation(ctx, job.ID, job.ClaimedBy,
+						store.StatePrepared{ResultText: resultText, Artifact: artifact, Reports: reports}); err != nil {
+						s.logger.Printf("%s prepare state check of job #%d error: %v", source, job.ID, err)
+						return nil
+					}
+					s.startStateAttempt(ctx, job, source)
+					return nil
+				}
 				res, err := s.store.CompleteWithEvidence(ctx, job.ID, job.ClaimedBy, resultText, artifact, reports)
 				if err != nil {
 					if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrTokenMismatch) {

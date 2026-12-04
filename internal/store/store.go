@@ -136,6 +136,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate chain columns: %w", err)
 	}
+	if _, err := writeDB.ExecContext(ctx, stateCheckSchemaSQL); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate state checks: %w", err)
+	}
 	if err := ensureHeldJobsColumns(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate held_jobs: %w", err)
@@ -361,6 +365,9 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 		// Idempotency check by request_id.
 		existing, err := queryJobByRequestID(ctx, conn, p.RequestID)
 		if err == nil {
+			if err := matchJobStateChecks(ctx, conn, existing.ID, p); err != nil {
+				return err
+			}
 			result = existing
 			created = false
 			return nil
@@ -374,6 +381,9 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 			if isUniqueConstraintError(err) {
 				existing, rerr := queryJobByRequestID(ctx, conn, p.RequestID)
 				if rerr == nil {
+					if err := matchJobStateChecks(ctx, conn, existing.ID, p); err != nil {
+						return err
+					}
 					result = existing
 					created = false
 					return nil
@@ -473,6 +483,10 @@ func (s *Store) insertJobTx(
 
 	jobID, err := res.LastInsertId()
 	if err != nil {
+		return nil, err
+	}
+
+	if err := insertJobStateChecks(ctx, conn, jobID, p); err != nil {
 		return nil, err
 	}
 
@@ -714,96 +728,105 @@ func (s *Store) complete(ctx context.Context, jobID int64, claimToken, resultTex
 	var out CompleteResult
 
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
-		out = CompleteResult{}
-		nowStr := formatTime(time.Now().UTC())
+		return s.completeTx(ctx, conn, changes, jobID, claimToken, resultText, extra, &out)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
 
-		res, err := conn.ExecContext(ctx, `
+// completeTx is the only writer of the done status. A job with state checks needs a
+// passed evaluation of this very claim, whichever path asks.
+func (s *Store) completeTx(ctx context.Context, conn *sql.Conn, changes *[]statusChange, jobID int64, claimToken, resultText string, extra func(conn *sql.Conn) error, out *CompleteResult) error {
+	*out = CompleteResult{}
+	nowStr := formatTime(time.Now().UTC())
+
+	res, err := conn.ExecContext(ctx, `
 			UPDATE jobs
 			SET status = 'done',
 				result_text = ?,
 				updated_at = ?
 			WHERE id = ? AND status = 'claimed' AND claimed_by = ?
 		`, resultText, nowStr, jobID, claimToken)
-		if err != nil {
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return classifyClaimedConflict(ctx, conn, jobID, claimToken)
+	}
+	if err := requireStateCheckPass(ctx, conn, jobID, claimToken); err != nil {
+		return err
+	}
+
+	if err := s.releaseWorkspaceTx(ctx, conn, jobID, claimToken, nowStr); err != nil {
+		return err
+	}
+
+	if _, err := conn.ExecContext(ctx, `DELETE FROM leases WHERE job_id = ?`, jobID); err != nil {
+		return err
+	}
+
+	*changes = append(*changes, statusChange{jobID: jobID, prev: StatusClaimed, next: StatusDone})
+
+	if extra != nil {
+		if err := extra(conn); err != nil {
 			return err
 		}
-		affected, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if affected == 0 {
-			return classifyClaimedConflict(ctx, conn, jobID, claimToken)
-		}
+	}
 
-		if err := s.releaseWorkspaceTx(ctx, conn, jobID, claimToken, nowStr); err != nil {
-			return err
-		}
-
-		if _, err := conn.ExecContext(ctx, `DELETE FROM leases WHERE job_id = ?`, jobID); err != nil {
-			return err
-		}
-
-		*changes = append(*changes, statusChange{jobID: jobID, prev: StatusClaimed, next: StatusDone})
-
-		if extra != nil {
-			if err := extra(conn); err != nil {
-				return err
-			}
-		}
-
-		// Promote direct waiting children to queued.
-		childIDs, err := listDirectWaitingChildren(ctx, conn, jobID)
-		if err != nil {
-			return err
-		}
-		for _, cid := range childIDs {
-			cres, err := conn.ExecContext(ctx, `
+	// Promote direct waiting children to queued.
+	childIDs, err := listDirectWaitingChildren(ctx, conn, jobID)
+	if err != nil {
+		return err
+	}
+	for _, cid := range childIDs {
+		cres, err := conn.ExecContext(ctx, `
 				UPDATE jobs
 				SET status = 'queued',
 					updated_at = ?
 				WHERE id = ? AND status = 'waiting'
 			`, nowStr, cid)
-			if err != nil {
-				return err
-			}
-			caffected, err := cres.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if caffected > 0 {
-				if err := s.insertOutboxTx(ctx, conn, cid, "promote", "queued", nowStr); err != nil {
-					return err
-				}
-				out.PromotedChildIDs = append(out.PromotedChildIDs, cid)
-				*changes = append(*changes, statusChange{jobID: cid, prev: StatusWaiting, next: StatusQueued})
-			}
-		}
-
-		job, err := queryJobByID(ctx, conn, jobID)
 		if err != nil {
 			return err
 		}
-		if s.CooldownsEnabled() && job.ClaimedAt != nil {
-			pool := s.cooldownPool(job.Pool, job.Agent, job.Model)
-			if _, enabled := s.CooldownPolicy(pool); enabled {
-				c, err := scanCooldown(conn.QueryRowContext(ctx, "SELECT "+cooldownColumns+" FROM pool_cooldowns WHERE pool=? AND cleared_at IS NULL", pool))
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		caffected, err := cres.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if caffected > 0 {
+			if err := s.insertOutboxTx(ctx, conn, cid, "promote", "queued", nowStr); err != nil {
+				return err
+			}
+			out.PromotedChildIDs = append(out.PromotedChildIDs, cid)
+			*changes = append(*changes, statusChange{jobID: cid, prev: StatusWaiting, next: StatusQueued})
+		}
+	}
+
+	job, err := queryJobByID(ctx, conn, jobID)
+	if err != nil {
+		return err
+	}
+	if s.CooldownsEnabled() && job.ClaimedAt != nil {
+		pool := s.cooldownPool(job.Pool, job.Agent, job.Model)
+		if _, enabled := s.CooldownPolicy(pool); enabled {
+			c, err := scanCooldown(conn.QueryRowContext(ctx, "SELECT "+cooldownColumns+" FROM pool_cooldowns WHERE pool=? AND cleared_at IS NULL", pool))
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil && job.ClaimedAt.After(c.TriggeredAt) {
+				if _, err := clearCooldown(ctx, conn, pool, "success", time.Now(), ""); err != nil {
 					return err
-				}
-				if err == nil && job.ClaimedAt.After(c.TriggeredAt) {
-					if _, err := clearCooldown(ctx, conn, pool, "success", time.Now(), ""); err != nil {
-						return err
-					}
 				}
 			}
 		}
-		out.Job = job
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	return &out, nil
+	out.Job = job
+	return nil
 }
 
 // Fail marks a claimed job as failed (verifying claimToken) and recursively cancels

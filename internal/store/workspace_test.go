@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 )
@@ -316,6 +317,9 @@ func TestWorkspaceChainCancellationKeepsClaimAndHold(t *testing.T) {
 	}
 	if _, err := st.ResetMissing(ctx, claimed, "preparing", true); !errors.Is(err, ErrLaunchUnconfirmed) {
 		t.Fatalf("ResetMissing after parent cancellation = %v", err)
+	}
+	if _, err := st.BeginStateAttempt(ctx, claimed.ID, claimed.ClaimedBy, time.Now()); !errors.Is(err, ErrStateAttemptStale) {
+		t.Fatalf("BeginStateAttempt without prepared output after parent cancellation = %v", err)
 	}
 	follower := createWorkspaceJob(t, st, "follower", "alpha", "/repo", "refs/heads/main", nil)
 	blocker, err := st.WorkspaceConflict(ctx, follower)
