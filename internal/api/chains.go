@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -19,26 +20,27 @@ import (
 
 // ChainRunDTO is a chain run.
 type ChainRunDTO struct {
-	ID                string     `json:"id"`
-	RequestID         string     `json:"request_id"`
-	Owner             string     `json:"owner"`
-	Title             string     `json:"title"`
-	Scope             string     `json:"scope,omitempty"`
-	DefinitionHash    string     `json:"definition_hash"`
-	DefinitionVersion int        `json:"definition_version"`
-	Status            string     `json:"status"`
-	CurrentSeq        int        `json:"current_seq"`
-	Revision          int        `json:"revision"`
-	Round             int        `json:"round"`
-	MaxRounds         int        `json:"max_rounds"`
-	MaxSteps          int        `json:"max_steps"`
-	StopReason        string     `json:"stop_reason,omitempty"`
-	StopDetail        string     `json:"stop_detail,omitempty"`
-	NextCheckAt       *time.Time `json:"next_check_at,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-	ResumedFromRunID  string     `json:"resumed_from_run_id,omitempty"`
-	ResumedFromSeq    int        `json:"resumed_from_seq,omitempty"`
+	CurrentStep       *ChainStepDTO `json:"current_step,omitempty"`
+	ID                string        `json:"id"`
+	RequestID         string        `json:"request_id"`
+	Owner             string        `json:"owner"`
+	Title             string        `json:"title"`
+	Scope             string        `json:"scope,omitempty"`
+	DefinitionHash    string        `json:"definition_hash"`
+	DefinitionVersion int           `json:"definition_version"`
+	Status            string        `json:"status"`
+	CurrentSeq        int           `json:"current_seq"`
+	Revision          int           `json:"revision"`
+	Round             int           `json:"round"`
+	MaxRounds         int           `json:"max_rounds"`
+	MaxSteps          int           `json:"max_steps"`
+	StopReason        string        `json:"stop_reason,omitempty"`
+	StopDetail        string        `json:"stop_detail,omitempty"`
+	NextCheckAt       *time.Time    `json:"next_check_at,omitempty"`
+	CreatedAt         time.Time     `json:"created_at"`
+	UpdatedAt         time.Time     `json:"updated_at"`
+	ResumedFromRunID  string        `json:"resumed_from_run_id,omitempty"`
+	ResumedFromSeq    int           `json:"resumed_from_seq,omitempty"`
 }
 
 func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
@@ -82,6 +84,20 @@ type ChainStepDTO struct {
 	DecidedBranch  string              `json:"decided_branch,omitempty"`
 	Verdict        *ChainVerdictDTO    `json:"verdict,omitempty"`
 	CreatedAt      time.Time           `json:"created_at"`
+}
+
+func toChainStepDTO(view *store.ChainStepView) ChainStepDTO {
+	st := view.Step
+	dto := ChainStepDTO{
+		Kind: st.Kind, Seq: st.Seq, Step: st.Step, Round: st.Round, RequestID: st.RequestID, JobID: st.JobID,
+		HeldID: st.HeldID, DecidedFromSeq: st.DecidedFromSeq, DecidedBranch: st.DecidedBranch, CreatedAt: st.CreatedAt,
+		Publish: view.Publish, JobStatus: string(view.JobStatus), HeldStatus: string(view.HeldStatus), HostGate: view.HostGate,
+	}
+	if a := view.Artifact; a != nil {
+		dto.Verdict = &ChainVerdictDTO{Status: a.Status, Verdict: a.Verdict, ReviewedCommit: a.ReviewedCommit,
+			RawSHA256: a.RawSHA256, Reason: a.Reason, CapturedAt: a.CapturedAt}
+	}
+	return dto
 }
 
 // ChainNotificationDTO is the delivery state of one chain notification.
@@ -169,6 +185,12 @@ func (s *Server) chainMaxRoundsCap() int {
 
 func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	versions, requireVersion := query["require_definition_version"]
+	if err != nil || (requireVersion && (len(versions) != 1 || versions[0] != "2")) {
+		writeError(w, http.StatusBadRequest, "require_definition_version must be specified once with value 2")
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, chain.MaxDefinitionBytes+1))
 	if err != nil || len(body) > chain.MaxDefinitionBytes {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: definition exceeds %d bytes or could not be read", chain.ErrInvalidDefinition, chain.MaxDefinitionBytes))
@@ -177,6 +199,10 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	def, err := chain.ParseDefinition(body, s.chainMaxRoundsCap())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if requireVersion && def.EffectiveVersion() != 2 {
+		writeError(w, http.StatusBadRequest, "require_definition_version=2 requires a v2 chain definition")
 		return
 	}
 	defJSON, defHash, err := def.CanonicalJSON()
@@ -285,9 +311,10 @@ func boolPtr(b bool) *bool { return &b }
 func (s *Server) handleListChains(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := store.ListChainRunsFilter{
-		Status: store.ChainRunStatus(strings.TrimSpace(q.Get("status"))),
-		Scope:  q.Get("scope"),
-		Cursor: q.Get("cursor"),
+		Status:             store.ChainRunStatus(strings.TrimSpace(q.Get("status"))),
+		IncludeCurrentStep: q.Get("include_current_step") == "true",
+		Scope:              q.Get("scope"),
+		Cursor:             q.Get("cursor"),
 	}
 	if v := strings.TrimSpace(q.Get("limit")); v != "" {
 		n, err := strconv.Atoi(v)
@@ -308,7 +335,12 @@ func (s *Server) handleListChains(w http.ResponseWriter, r *http.Request) {
 	}
 	out := ListChainsResponse{Runs: []*ChainRunDTO{}, NextCursor: page.NextCursor, HasMore: page.HasMore}
 	for _, run := range page.Runs {
-		out.Runs = append(out.Runs, toChainRunDTO(run))
+		dto := toChainRunDTO(run)
+		if view := page.CurrentSteps[run.ID]; view != nil {
+			step := toChainStepDTO(view)
+			dto.CurrentStep = &step
+		}
+		out.Runs = append(out.Runs, dto)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -347,12 +379,9 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, run *s
 	}
 	jobs := make([]*store.Job, 0, len(steps))
 	for _, st := range steps {
-		dto := ChainStepDTO{
-			Kind: st.Kind, Seq: st.Seq, Step: st.Step, Round: st.Round, RequestID: st.RequestID, JobID: st.JobID,
-			HeldID: st.HeldID, DecidedFromSeq: st.DecidedFromSeq, DecidedBranch: st.DecidedBranch, CreatedAt: st.CreatedAt,
-		}
+		view := &store.ChainStepView{Step: st}
 		if st.Kind == store.ChainKindPublish {
-			dto.Publish, err = s.store.GetChainPublish(ctx, run.ID, st.Seq)
+			view.Publish, err = s.store.GetChainPublish(ctx, run.ID, st.Seq)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "could not read publish execution")
 				return
@@ -360,20 +389,19 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, run *s
 		}
 		if st.JobID != nil {
 			if job, err := s.store.GetJob(ctx, *st.JobID); err == nil {
-				dto.JobStatus = string(job.Status)
+				view.JobStatus = job.Status
 				jobs = append(jobs, job)
 			}
 			if a, err := s.store.GetChainArtifact(ctx, *st.JobID); err == nil {
-				dto.Verdict = &ChainVerdictDTO{Status: a.Status, Verdict: a.Verdict, ReviewedCommit: a.ReviewedCommit,
-					RawSHA256: a.RawSHA256, Reason: a.Reason, CapturedAt: a.CapturedAt}
+				view.Artifact = a
 			}
 		}
 		if st.HeldID != "" {
 			if h, err := s.store.GetHeldJob(ctx, st.HeldID); err == nil {
-				dto.HeldStatus = string(h.Status)
+				view.HeldStatus = h.Status
 			}
 		}
-		out.Steps = append(out.Steps, dto)
+		out.Steps = append(out.Steps, toChainStepDTO(view))
 	}
 	info, err := s.store.DescribeHostGate(ctx, jobs)
 	if err != nil {
