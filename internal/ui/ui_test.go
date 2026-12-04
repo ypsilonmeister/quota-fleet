@@ -1285,6 +1285,7 @@ class Element {
     this.tag = tag;
     this.namespace = namespace;
     this.attributes = {};
+    this.style = {};
     this.children = [];
   }
   setAttribute(name, value) { this.attributes[name] = String(value); }
@@ -1295,18 +1296,46 @@ global.document = {
   createElement: (tag) => new Element(tag),
   createElementNS: (namespace, tag) => new Element(tag, namespace)
 };
-const pool = { ...codex, pool: "agy-gemini", short_weekly_ratio_percent: 15.5 };
+const pool = { ...codex, pool: "agy-gemini", short_weekly_ratio_percent: 15.5, short_weekly_ratio_source: "measured" };
 const bars = renderPoolBars(pool, 0);
 const svgs = bars.children.map((part) => part.children[0]);
 assert.ok(svgs.every((svg) => svg.tag === "svg" && svg.namespace === "http://www.w3.org/2000/svg"));
 const [weekly, connector, short] = svgs;
 assert.equal(weekly.children.filter((child) => child.tag === "line").length, 6);
 assert.equal(short.children.filter((child) => child.tag === "line").length, 4);
+assert.equal(connector.attributes.viewBox, "0 0 100 48");
 assert.deepEqual(connector.children.map(({ attributes: a }) => [a.x1, a.y1, a.x2, a.y2]), [
-  ["0", "0", "0", "24"], ["15.5", "0", "100", "24"]
+  ["0", "0", "0", "48"], ["15.5", "0", "100", "48"]
 ]);
 assert.ok(svgs.flatMap((svg) => svg.children).filter((child) => child.tag === "line")
   .every(({ attributes }) => !Object.hasOwn(attributes, "stroke-dasharray")));
+
+assert.equal(connector.children[1].attributes.class, "pool-ratio-line");
+assert.equal(connector.children[1].attributes["vector-effect"], "non-scaling-stroke");
+const [, dot, caption] = bars.children[1].children;
+assert.equal(dot.className, "pool-ratio-dot");
+assert.equal(dot.style.left, "15.5%");
+assert.equal(caption.attributes.title, "measured");
+
+const [noRatio] = renderPoolBars(codex, 0).children[1].children;
+assert.deepEqual(noRatio.children.map(({ attributes }) => attributes), [connector.children[0].attributes]);
+const [fullConnector, fullDot] = renderPoolBars({ ...pool, short_weekly_ratio_percent: 100 }, 0)
+  .children[1].children;
+const { x1, y1, x2, y2 } = fullConnector.children[1].attributes;
+assert.deepEqual([x1, y1, x2, y2], ["100", "0", "100", "48"]);
+assert.equal(fullDot.style.left, "100%");
+for (const single of [
+  { short_window_disabled: true }, { short_applicable: false }, { short_remaining_percent: null }
+]) {
+  assert.equal(renderPoolBars({ ...pool, ...single }, 0).children.length, 1);
+}
+
+const css = require("node:fs").readFileSync("./assets/style.css", "utf8");
+assert.match(css, /\.pool-bar-connector\s*\{[^}]*height:\s*48px/);
+assert.match(css, /\.pool-bars\s*\{[^}]*--pool-track:\s*#555b66/);
+assert.match(css, /html\[data-direction="ledger"\] \.pool-bars\s*\{[^}]*--pool-track:\s*#dedad2/);
+assert.match(css, /\.pool-bar\s*\{[^}]*background:\s*var\(--pool-track\)/);
+assert.match(css, /\.pool-ratio-line\s*\{[^}]*stroke-width:\s*2;/);
 
 const second = renderPoolBars({ ...pool, pool: "agy-3p" }, 1);
 const ids = [weekly, short, second.children[0].children[0], second.children[2].children[0]]

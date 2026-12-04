@@ -119,7 +119,29 @@ For one example of a collection script (a reference sample, not a supported comp
 
 The dashboard reads the ratio from the usage snapshot, falling back to the optional
 `pools.<name>.short_weekly_ratio_percent` in `fleet.yaml` (also in `(0, 100]`).
+`/meta` reports the source as `config` when using a configured ratio. A ratio
+supplied by a Schema v1 snapshot takes precedence, together with its source.
 Both fields are display metadata and are excluded from quota decisions.
+
+To enable ratio connectors before measured ratios are available, merge these
+values into the matching existing entries in `fleet.yaml`. Use the names of
+your configured pools and omit the ratio for pools without a short window,
+such as Muse.
+
+```yaml
+pools:
+  claude:
+    short_weekly_ratio_percent: 10.0
+  codex:
+    short_weekly_ratio_percent: 16.0
+  agy-gemini:
+    short_weekly_ratio_percent: 15.0
+  agy-3p:
+    short_weekly_ratio_percent: 15.0
+```
+
+These are the estimator's initial values recorded in the
+[Issue #100 field check](https://github.com/ypsilonmeister/quota-fleet/issues/100#issuecomment-7399998492).
 
 ### Strict decoding and fault isolation
 
