@@ -522,17 +522,7 @@ func filterPorcelainLines(stdout string) []string {
 	return out
 }
 
-func joinRemotePath(base, elem string) string {
-	base = strings.TrimRight(strings.TrimSpace(base), "/")
-	elem = strings.TrimLeft(strings.TrimSpace(elem), "/")
-	if base == "" {
-		return elem
-	}
-	if elem == "" {
-		return base
-	}
-	return base + "/" + elem
-}
+func joinRemotePath(base, elem string) string { return config.JoinRemotePath(base, elem) }
 
 func remoteDir(p string) string {
 	norm := normalizeRemotePath(p)

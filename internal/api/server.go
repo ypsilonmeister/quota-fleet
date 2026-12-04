@@ -346,6 +346,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /jobs/{id}/cancel-claimed", s.requireScope(config.ScopeWorker, s.handleCancelClaimedJob))
 	mux.HandleFunc("POST /jobs/{id}/requeue", s.requireScope(config.ScopeOperate, s.handleRequeueJob))
 	mux.HandleFunc("POST /jobs/{id}/reset", s.requireScope(config.ScopeOperate, s.handleResetJob))
+	mux.HandleFunc("POST /jobs/{id}/release-workspace", s.requireScope(config.ScopeOperate, s.handleReleaseWorkspace))
 	mux.HandleFunc("POST /jobs/{id}/reject-invalid", s.requireScope(config.ScopeWorker, s.handleRejectInvalidJob))
 	mux.HandleFunc("POST /jobs/{id}/deliver", s.requireScope(config.ScopeOperate, s.handleDeliverJob))
 	mux.HandleFunc("POST /chains", s.requireScope(config.ScopeRegister, s.handleCreateChain))
@@ -641,14 +642,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		s.recordDryRunGateDecision(r.Context(), job, params, req.AltPools, usage)
 	}
 
-	status := http.StatusOK
-	if created {
-		status = http.StatusCreated
-	}
-	writeJSON(w, status, CreateJobResponse{
-		Job:     toJobDTO(job),
-		Created: created,
-	})
+	s.writeCreatedJob(w, r.Context(), job, created)
 }
 
 // requestMatch is how a request_id relates to rows that already exist, judged with the
@@ -730,10 +724,7 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 		if !s.matchExistingJob(w, ctx, existingJob.ID, params) {
 			return
 		}
-		writeJSON(w, http.StatusOK, CreateJobResponse{
-			Job:     toJobDTO(existingJob),
-			Created: false,
-		})
+		s.writeCreatedJob(w, ctx, existingJob, false)
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -748,19 +739,12 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 		}
 		switch existingHeld.Status {
 		case store.HeldStatusHeld:
-			writeJSON(w, http.StatusAccepted, HoldJobResponse{
-				HeldID:  existingHeld.ID,
-				Held:    toHeldJobDTO(existingHeld, s.nowFn()),
-				Created: false,
-			})
+			s.writeHeldJob(w, ctx, existingHeld, false)
 			return
 		case store.HeldStatusReleased:
 			if existingHeld.ReleasedJobID != nil {
 				if job, jerr := s.store.GetJob(ctx, *existingHeld.ReleasedJobID); jerr == nil {
-					writeJSON(w, http.StatusOK, CreateJobResponse{
-						Job:     toJobDTO(job),
-						Created: false,
-					})
+					s.writeCreatedJob(w, ctx, job, false)
 					return
 				}
 			}
@@ -815,10 +799,7 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 					if !s.matchExistingJob(w, ctx, existingJob.ID, params) {
 						return
 					}
-					writeJSON(w, http.StatusOK, CreateJobResponse{
-						Job:     toJobDTO(existingJob),
-						Created: false,
-					})
+					s.writeCreatedJob(w, ctx, existingJob, false)
 					return
 				}
 				writeError(w, http.StatusConflict, err.Error())
@@ -845,11 +826,7 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 
-		writeJSON(w, http.StatusAccepted, HoldJobResponse{
-			HeldID:  held.ID,
-			Held:    toHeldJobDTO(held, s.nowFn()),
-			Created: heldCreated,
-		})
+		s.writeHeldJob(w, ctx, held, heldCreated)
 		return
 	}
 
@@ -869,7 +846,7 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 		if !s.matchExistingJob(w, ctx, job.ID, params) {
 			return
 		}
-		writeJSON(w, http.StatusOK, CreateJobResponse{Job: toJobDTO(job), Created: false})
+		s.writeCreatedJob(w, ctx, job, false)
 		return
 	}
 
@@ -887,12 +864,38 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	s.writeCreatedJob(w, ctx, job, created)
+}
+
+func (s *Server) writeCreatedJob(w http.ResponseWriter, ctx context.Context, job *store.Job, created bool) {
+	blocker, err := s.store.WorkspaceConflict(ctx, job)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	dto := toJobDTO(job)
+	dto.WorkspaceConflict = blocker
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, CreateJobResponse{
-		Job:     toJobDTO(job),
+		Job:     dto,
+		Created: created,
+	})
+}
+
+func (s *Server) writeHeldJob(w http.ResponseWriter, ctx context.Context, held *store.HeldJob, created bool) {
+	blocker, err := s.store.HeldWorkspaceConflict(ctx, held)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	dto := toHeldJobDTO(held, s.nowFn())
+	dto.WorkspaceConflict = blocker
+	writeJSON(w, http.StatusAccepted, HoldJobResponse{
+		HeldID:  held.ID,
+		Held:    dto,
 		Created: created,
 	})
 }
@@ -962,8 +965,16 @@ func (s *Server) handleListHeldJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	items := toHeldJobDTOs(page.Held, s.nowFn())
+	for i, held := range page.Held {
+		items[i].WorkspaceConflict, err = s.store.HeldWorkspaceConflict(r.Context(), held)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, ListHeldJobsResponse{
-		Held:       toHeldJobDTOs(page.Held, s.nowFn()),
+		Held:       items,
 		NextCursor: page.NextCursor,
 		HasMore:    page.HasMore,
 	})
@@ -1184,8 +1195,13 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jobs := toJobDTOs(page.Jobs)
-	for _, job := range jobs {
+	for i, job := range jobs {
 		job.HostGate = info[job.ID]
+		job.WorkspaceConflict, err = s.store.WorkspaceConflict(r.Context(), page.Jobs[i])
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusOK, ListJobsResponse{
@@ -1218,11 +1234,47 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := toJobDTO(job)
 	dto.HostGate = info[job.ID]
+	dto.WorkspaceConflict, err = s.store.WorkspaceConflict(r.Context(), job)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if dto.StateCheckEvidence, err = s.stateEvidence(r, job.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)
+}
+
+func (s *Server) handleReleaseWorkspace(w http.ResponseWriter, r *http.Request) {
+	jobID, ok := parseJobID(w, r)
+	if !ok {
+		return
+	}
+
+	var req ReleaseWorkspaceRequest
+	if err := decodeOptionalJSONObject(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.HoldID) == "" {
+		writeError(w, http.StatusBadRequest, "hold_id is required")
+		return
+	}
+	if err := s.store.ReleaseWorkspace(r.Context(), jobID, req.HoldID); err != nil {
+		switch {
+		case errors.Is(err, store.ErrInvalidInput):
+			writeError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, store.ErrConflict):
+			writeError(w, http.StatusConflict, err.Error())
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleClaimJob(w http.ResponseWriter, r *http.Request) {

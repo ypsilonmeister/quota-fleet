@@ -407,12 +407,18 @@ func (s *Store) failStateTx(ctx context.Context, conn *sql.Conn, changes *[]stat
 }
 
 // cancelIfRunEnded converges a checked claim of a finished chain run to cancelled.
-func cancelIfRunEnded(ctx context.Context, conn *sql.Conn, changes *[]statusChange, jobID int64, now time.Time, out *StateTransition) (bool, error) {
-	terminal, status, err := jobChainRunTerminal(ctx, conn, jobID)
+func (s *Store) cancelIfRunEnded(ctx context.Context, conn *sql.Conn, changes *[]statusChange, job *Job, now time.Time, out *StateTransition) (bool, error) {
+	terminal, status, err := jobChainRunTerminal(ctx, conn, job.ID)
 	if err != nil || !terminal {
 		return false, err
 	}
-	out.Job, err = cancelClaimedChainJobTx(ctx, conn, changes, jobID, status, formatTime(now.UTC()))
+	if job.WorkspaceHoldID != "" {
+		// Prepared output belongs to the finished worker for this claim.
+		if _, err := loadStateRow(ctx, conn, job); err != nil {
+			return false, err
+		}
+	}
+	out.Job, err = s.cancelClaimedChainJobTx(ctx, conn, changes, job.ID, job.ClaimedBy, status, formatTime(now.UTC()))
 	return true, err
 }
 
@@ -431,7 +437,7 @@ func (s *Store) BeginStateAttempt(ctx context.Context, jobID int64, claimToken s
 		if err != nil {
 			return err
 		}
-		if ended, err := cancelIfRunEnded(ctx, conn, changes, jobID, now, out); err != nil || ended {
+		if ended, err := s.cancelIfRunEnded(ctx, conn, changes, job, now, out); err != nil || ended {
 			return err
 		}
 		r, err := loadStateRow(ctx, conn, job)
@@ -512,7 +518,7 @@ func (s *Store) FinishStateAttempt(ctx context.Context, a *StateAttempt, o State
 		if err != nil {
 			return err
 		}
-		if ended, err := cancelIfRunEnded(ctx, conn, changes, a.JobID, now, out); err != nil || ended {
+		if ended, err := s.cancelIfRunEnded(ctx, conn, changes, job, now, out); err != nil || ended {
 			return err
 		}
 		r, err := ownedStateRow(ctx, conn, job, a, now)

@@ -39,6 +39,8 @@ func runJob(args []string, stdout, stderr io.Writer) int {
 		return runJobCancel(args[1:], stdout, stderr)
 	case "requeue":
 		return runJobRequeue(args[1:], stdout, stderr)
+	case "release-workspace":
+		return runJobReleaseWorkspace(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printJobUsage(stdout)
 		return 0
@@ -56,6 +58,7 @@ func printJobUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet job get <id> [--db path] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job cancel <id> [--reason ...] [--db path] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job requeue <id> [--db path] [--config fleet.yaml]")
+	fmt.Fprintln(w, "  quota-fleet job release-workspace <id> --hold-id <id> [--url URL] [--config fleet.yaml]")
 }
 
 func openLocalStore(ctx context.Context, cfgPath, dbPath string) (*store.Store, string, error) {
@@ -169,13 +172,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "job create failed: --db requires --direct")
 			return 1
 		}
-		explicitConfig := os.Getenv("QUOTA_FLEET_CONFIG") != ""
-		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "config" || f.Name == "c" {
-				explicitConfig = true
-			}
-		})
-		if err := createJobViaAPI(ctx, cfgPath, explicitConfig, apiURL, params, stdout); err != nil {
+		if err := createJobViaAPI(ctx, cfgPath, jobConfigExplicit(fs), apiURL, params, stdout); err != nil {
 			fmt.Fprintf(stderr, "job create failed: %v\n", err)
 			return 1
 		}
@@ -227,32 +224,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 // URL: --url > $QUOTA_FLEET_API_URL > api.listen in fleet.yaml > default.
 // Token: $QUOTA_FLEET_TOKEN > legacy api.token in fleet.yaml (no flag, to keep it out of argv).
 func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, apiURL string, params store.CreateJobParams, stdout io.Writer) error {
-	cfg, err := config.Load(cfgPath)
-	if err != nil && (explicitConfig || !errors.Is(err, os.ErrNotExist)) {
-		return err
-	}
-	apiURL = strings.TrimSpace(apiURL)
-	if apiURL == "" {
-		apiURL = strings.TrimSpace(os.Getenv("QUOTA_FLEET_API_URL"))
-	}
-	token := strings.TrimSpace(os.Getenv("QUOTA_FLEET_TOKEN"))
-	if cfg != nil {
-		if apiURL == "" {
-			addr := cfg.API.ListenAddr()
-			if host, port, err := net.SplitHostPort(addr); err == nil && (host == "" || net.ParseIP(host).IsUnspecified()) {
-				addr = net.JoinHostPort("localhost", port)
-			}
-			apiURL = "http://" + addr
-		}
-		if token == "" {
-			token = strings.TrimSpace(cfg.API.Token)
-		}
-	}
-	if apiURL == "" {
-		apiURL = "http://" + config.DefaultAPIListen
-	}
-
-	body, err := json.Marshal(api.CreateJobRequest{
+	resp, err := postJobJSON(ctx, cfgPath, explicitConfig, apiURL, "/jobs", api.CreateJobRequest{
 		RequestID: params.RequestID, Title: params.Title, Draft: params.Draft,
 		Agent: params.Agent, Host: params.Host, Workdir: params.Workdir,
 		TargetRef: params.TargetRef, Instructions: params.Instructions,
@@ -261,24 +233,6 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 	})
 	if err != nil {
 		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(apiURL, "/")+"/jobs", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("could not reach API (POST /jobs): %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -294,6 +248,7 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		}
 		job := result.Job
 		printCreatedJob(stdout, job.ID, job.Status, job.Title, job.RequestID, result.Created)
+		printWorkspaceBlocker(stdout, job.WorkspaceConflict)
 	case http.StatusAccepted:
 		var result api.HoldJobResponse
 		if err := dec.Decode(&result); err != nil {
@@ -317,14 +272,83 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 			}
 		}
 		fmt.Fprintf(stdout, "  request_id: %s\n", requestID)
-	default:
-		var result api.ErrorResponse
-		if err := dec.Decode(&result); err == nil && result.Error != "" {
-			return fmt.Errorf("POST /jobs returned HTTP %d: %s", resp.StatusCode, result.Error)
+		if result.Held != nil {
+			printWorkspaceBlocker(stdout, result.Held.WorkspaceConflict)
 		}
-		return fmt.Errorf("POST /jobs returned HTTP %d", resp.StatusCode)
+	default:
+		return jobAPIResponseError("/jobs", resp)
 	}
 	return nil
+}
+
+func jobConfigExplicit(fs *flag.FlagSet) bool {
+	explicit := os.Getenv("QUOTA_FLEET_CONFIG") != ""
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "config" || f.Name == "c" {
+			explicit = true
+		}
+	})
+	return explicit
+}
+
+func postJobJSON(ctx context.Context, cfgPath string, explicitConfig bool, apiURL, path string, payload any) (*http.Response, error) {
+	cfg, err := config.Load(cfgPath)
+	if err != nil && (explicitConfig || !errors.Is(err, os.ErrNotExist)) {
+		return nil, err
+	}
+	apiURL = strings.TrimSpace(apiURL)
+	if apiURL == "" {
+		apiURL = strings.TrimSpace(os.Getenv("QUOTA_FLEET_API_URL"))
+	}
+	token := strings.TrimSpace(os.Getenv("QUOTA_FLEET_TOKEN"))
+	if cfg != nil {
+		if apiURL == "" {
+			addr := cfg.API.ListenAddr()
+			if host, port, err := net.SplitHostPort(addr); err == nil && (host == "" || net.ParseIP(host).IsUnspecified()) {
+				addr = net.JoinHostPort("localhost", port)
+			}
+			apiURL = "http://" + addr
+		}
+		if token == "" {
+			token = strings.TrimSpace(cfg.API.Token)
+		}
+	}
+	if apiURL == "" {
+		apiURL = "http://" + config.DefaultAPIListen
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(apiURL, "/")+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("could not reach API (POST %s): %w", path, err)
+	}
+	return resp, nil
+}
+
+func jobAPIResponseError(path string, resp *http.Response) error {
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 8<<20))
+	var result api.ErrorResponse
+	if err := dec.Decode(&result); err == nil && result.Error != "" {
+		return fmt.Errorf("POST %s returned HTTP %d: %s", path, resp.StatusCode, result.Error)
+	}
+	return fmt.Errorf("POST %s returned HTTP %d", path, resp.StatusCode)
 }
 
 func printCreatedJob(w io.Writer, id int64, status, title, requestID string, created bool) {
@@ -391,6 +415,11 @@ func runJobList(args []string, stdout, stderr io.Writer) int {
 	}
 
 	for _, j := range page.Jobs {
+		blocker, err := st.WorkspaceConflict(ctx, j)
+		if err != nil {
+			fmt.Fprintf(stderr, "job list failed: %v\n", err)
+			return 1
+		}
 		var meta []string
 		if j.Agent != "" {
 			meta = append(meta, "agent="+j.Agent)
@@ -403,6 +432,7 @@ func runJobList(args []string, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stdout, "#%d\t%-9s\t%s\n", j.ID, j.Status, j.Title)
 		}
+		printWorkspaceBlocker(stdout, blocker)
 	}
 	if page.HasMore {
 		fmt.Fprintf(stdout, "next_cursor: %d\n", page.NextCursor)
@@ -442,7 +472,13 @@ func runJobGet(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	blocker, err := st.WorkspaceConflict(ctx, job)
+	if err != nil {
+		fmt.Fprintf(stderr, "job get failed: %v\n", err)
+		return 1
+	}
 	printJobDetails(stdout, job)
+	printWorkspaceBlocker(stdout, blocker)
 	return 0
 }
 
@@ -523,6 +559,50 @@ func runJobRequeue(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func runJobReleaseWorkspace(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("job release-workspace", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var cfgPath, apiURL, holdID string
+	fs.StringVar(&cfgPath, "config", resolveDefaultConfigPath(), "path to fleet.yaml")
+	fs.StringVar(&cfgPath, "c", resolveDefaultConfigPath(), "path to fleet.yaml (shorthand)")
+	fs.StringVar(&apiURL, "url", "", "quota-fleet HTTP API URL (overrides QUOTA_FLEET_API_URL)")
+	fs.StringVar(&holdID, "hold-id", "", "workspace hold ID shown on the blocked job (required)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: quota-fleet job release-workspace <owner-job-id> --hold-id <id> [flags]")
+		fmt.Fprintln(stderr, "Verify that the owning attempt and its launch operation have stopped before releasing its workspace.")
+		fmt.Fprintln(stderr, "The command releases the database hold only.")
+		fs.PrintDefaults()
+	}
+
+	jobID, err := parseIDAndFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "job release-workspace failed: %v\n", err)
+		return 1
+	}
+	if strings.TrimSpace(holdID) == "" {
+		fmt.Fprintln(stderr, "job release-workspace failed: --hold-id is required")
+		return 1
+	}
+
+	path := fmt.Sprintf("/jobs/%d/release-workspace", jobID)
+	resp, err := postJobJSON(context.Background(), cfgPath, jobConfigExplicit(fs), apiURL, path, api.ReleaseWorkspaceRequest{HoldID: holdID})
+	if err != nil {
+		fmt.Fprintf(stderr, "job release-workspace failed: %v\n", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		fmt.Fprintf(stderr, "job release-workspace failed: %v\n", jobAPIResponseError(path, resp))
+		return 1
+	}
+	fmt.Fprintf(stdout, "released workspace hold %s for job #%d\n", holdID, jobID)
+	return 0
+}
+
 // parseIDAndFlags allows both `<id> [--flags...]` and `[--flags...] <id>`.
 func parseIDAndFlags(fs *flag.FlagSet, args []string) (int64, error) {
 	var idRaw string
@@ -600,6 +680,14 @@ func printJobDetails(w io.Writer, j *store.Job) {
 	}
 	fmt.Fprintf(w, "created_at:  %s\n", j.CreatedAt.Format(time.RFC3339))
 	fmt.Fprintf(w, "updated_at:  %s\n", j.UpdatedAt.Format(time.RFC3339))
+}
+
+func printWorkspaceBlocker(w io.Writer, blocker *store.WorkspaceBlocker) {
+	if blocker == nil {
+		return
+	}
+	fmt.Fprintf(w, "  workspace_conflict: host=%q workdir=%q branch=%q owner=#%d hold_id=%s since=%s\n",
+		blocker.Host, blocker.Workdir, blocker.Branch, blocker.JobID, blocker.HoldID, blocker.AcquiredAt.Format(time.RFC3339))
 }
 
 func generateCLIRequestID() (string, error) {

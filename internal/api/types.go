@@ -10,6 +10,8 @@ import (
 
 // JobDTO is the JSON representation of a job returned by the HTTP API.
 type JobDTO struct {
+	WorkspaceConflict *store.WorkspaceBlocker `json:"workspace_conflict,omitempty"`
+
 	HostGate           *store.HostGateJob  `json:"host_gate,omitempty"`
 	ID                 int64               `json:"id"`
 	RequestID          string              `json:"request_id"`
@@ -221,6 +223,11 @@ type ReasonRequest struct {
 	Reason    string `json:"reason"`
 }
 
+// ReleaseWorkspaceRequest identifies the hold to release for the job in the URL.
+type ReleaseWorkspaceRequest struct {
+	HoldID string `json:"hold_id"`
+}
+
 func (r ReasonRequest) effectiveReason() string {
 	if r.LastError != "" {
 		return r.LastError
@@ -295,6 +302,8 @@ type ConflictResponse struct {
 
 // HeldJobDTO is the JSON representation of a held_jobs entry.
 type HeldJobDTO struct {
+	WorkspaceConflict *store.WorkspaceBlocker `json:"workspace_conflict,omitempty"`
+
 	ID              string                `json:"id"`
 	RequestID       string                `json:"request_id"`
 	Status          string                `json:"status"`

@@ -42,6 +42,28 @@ host, work directory, and an optional `parent_id`.
 - A manual requeue resets `attempts` to 0: the attempts cap guards
   automatic paths, not explicit human retries.
 
+### Workspace holds for serve jobs
+
+Serve launchers sharing a fleet database serialize jobs whose host, effective
+workdir and declared branch match exactly. The workdir is either the explicit
+path or the generated `workdir_root/job-<id>` path. The branch comes from
+`worktree_spec.branch` or, for a job without a worktree, an explicit
+`refs/heads/<branch>` in `target_ref`. Queued jobs and jobs held by the quota
+Gate show a `workspace_conflict` blocker when a workspace hold applies.
+External API workers can still claim jobs through their existing endpoint.
+
+Serve records the hold before preparing the workspace. The owning attempt's
+terminal database transition releases it. If the attempt never records a
+terminal transition, the hold persists across restarts and requeues. Before
+running `quota-fleet job release-workspace <job-id> --hold-id <id>`, verify
+that the owning attempt and its launch operation have stopped. Use the owning
+job ID and hold ID shown in the blocker. The command releases the hold and
+invalidates its claim if it is still current. The operator stops any remote
+work before running the command.
+
+Before upgrading an existing deployment, stop the old launchers and let
+their outstanding attempts finish before starting the new launchers.
+
 ## Chains
 
 - A job may name a `parent_id`. Children wait until the parent completes.

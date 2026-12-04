@@ -37,15 +37,21 @@ func setHostAttempt(ctx context.Context, conn *sql.Conn, jobID int64, token, pha
 }
 
 func (s *Store) BeginLaunch(ctx context.Context, job *Job) error {
-	tracked := s.protectLaunch()
+	tracked := s.protectLaunch() || job.WorkspaceHoldID != ""
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
 		if err := verifyHostClaim(ctx, conn, job); err != nil {
+			return err
+		}
+		if err := verifyLaunchWorkspace(ctx, conn, job); err != nil {
 			return err
 		}
 		if terminal, status, err := jobChainRunTerminal(ctx, conn, job.ID); err != nil {
 			return err
 		} else if terminal {
-			_, err := cancelClaimedChainJobTx(ctx, conn, changes, job.ID, status, formatTime(time.Now()))
+			if job.WorkspaceHoldID != "" {
+				return ErrConflict
+			}
+			_, err := s.cancelClaimedChainJobTx(ctx, conn, changes, job.ID, job.ClaimedBy, status, formatTime(time.Now()))
 			return err
 		}
 		attempt, err := readHostAttempt(ctx, conn, job)

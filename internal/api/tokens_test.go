@@ -58,6 +58,7 @@ func apiScopeEndpoints(jobID int64) []apiEndpointCase {
 		{name: "POST /jobs/{id}/cancel", method: http.MethodPost, path: fmt.Sprintf("/jobs/%d/cancel", jobID+999), body: ReasonRequest{Reason: "test"}, requiredScope: config.ScopeOperate},
 		{name: "POST /jobs/{id}/requeue", method: http.MethodPost, path: fmt.Sprintf("/jobs/%d/requeue", jobID+999), requiredScope: config.ScopeOperate},
 		{name: "POST /jobs/{id}/reset", method: http.MethodPost, path: fmt.Sprintf("/jobs/%d/reset", jobID+999), requiredScope: config.ScopeOperate},
+		{name: "POST /jobs/{id}/release-workspace", method: http.MethodPost, path: fmt.Sprintf("/jobs/%d/release-workspace", jobID), body: ReleaseWorkspaceRequest{HoldID: "stale"}, requiredScope: config.ScopeOperate},
 		{name: "POST /jobs/{id}/deliver", method: http.MethodPost, path: fmt.Sprintf("/jobs/%d/deliver", jobID+999), requiredScope: config.ScopeOperate},
 		{name: "POST /gate/held/{id}/release", method: http.MethodPost, path: "/gate/held/held-missing/release", requiredScope: config.ScopeOperate},
 		{name: "DELETE /gate/held/{id}", method: http.MethodDelete, path: "/gate/held/held-missing", requiredScope: config.ScopeOperate},

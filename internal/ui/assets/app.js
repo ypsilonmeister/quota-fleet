@@ -1191,6 +1191,21 @@
   }
 
 
+  function workspaceConflictNode(conflict) {
+    if (!conflict) return null;
+    return el("div", {
+      className: "small muted",
+      text: L("job.workspaceConflict", {
+        host: conflict.host,
+        workdir: conflict.workdir,
+        branch: conflict.branch,
+        jobID: conflict.job_id,
+        holdID: conflict.hold_id,
+        since: formatTime(conflict.acquired_at)
+      })
+    });
+  }
+
   function jobStatusNodes(job) {
     const nodes = [statusBadge(job.status)];
     const gate = job.host_gate;
@@ -1224,6 +1239,9 @@
       if (details.length) {
         nodes.push(el("div", { className: "small muted", text: details.join(" · ") }));
       }
+    }
+    if (job.workspace_conflict) {
+      nodes.push(workspaceConflictNode(job.workspace_conflict));
     }
     if (job.status !== "queued" || !state.meta || state.meta.gate_mode !== "enforce") return nodes;
     const pool = job.pool || derivePoolForSelection(state.meta, job.agent, job.model);
@@ -1874,7 +1892,10 @@ function formatTime(iso) {
         el("td", { className: "mono" }, [navLink("/ui/gate/held", h.id)]),
         el("td", { text: title }),
         el("td", { text: h.pool || "-" }),
-        el("td", { text: h.reason || "-" }),
+        el("td", null, [
+          el("div", { text: h.reason || "-" }),
+          workspaceConflictNode(h.workspace_conflict)
+        ]),
         el("td", { className: "mono small muted", text: formatTime(h.created_at) })
       ]);
     });
@@ -3143,9 +3164,10 @@ function formatTime(iso) {
           });
 
           if (res.status === 202) {
-            const heldID = (res.data && res.data.held_id) || (res.data && res.data.held && res.data.held.id) || "-";
-            const reason = (res.data && res.data.held && res.data.held.reason) || L("newJob.heldDefaultReason");
-            const snap = (res.data && res.data.held && res.data.held.snapshot_summary) || "";
+            const held = (res.data && res.data.held) || {};
+            const heldID = (res.data && res.data.held_id) || held.id || "-";
+            const reason = held.reason || L("newJob.heldDefaultReason");
+            const snap = held.snapshot_summary || "";
             resultArea.replaceChildren(
               el("div", { className: "alert alert-warn" }, [
                 el("strong", { text: L("newJob.heldHeading") }),
@@ -3153,6 +3175,7 @@ function formatTime(iso) {
                 el("div", {
                   text: function () { return t("newJob.heldReason", { reason: i18n.resolve(reason) }); }
                 }),
+                workspaceConflictNode(held.workspace_conflict),
                 snap ? el("div", { className: "small muted", text: L("newJob.heldSnapshot", { snapshot: snap }) }) : null,
                 el("div", { className: "btn-row" }, [
                   navLink("/ui/gate/held", L("newJob.checkHeld"), "btn btn-sm")
@@ -3171,6 +3194,7 @@ function formatTime(iso) {
                 job
                   ? el("div", { text: L("newJob.createdSummary", { id: job.id, title: job.title, status: job.status }) })
                   : null,
+                job ? workspaceConflictNode(job.workspace_conflict) : null,
                 job
                   ? el("div", { className: "btn-row" }, [
                       navLink("/ui/jobs/" + job.id, L("newJob.openDetail", { id: job.id }), "btn btn-primary btn-sm"),
@@ -3428,7 +3452,10 @@ function formatTime(iso) {
             el("div", { className: "small muted mono", text: agentHost })
           ]),
           el("td", { className: "mono small", text: poolsText }),
-          el("td", { text: h.reason || "-" }),
+          el("td", null, [
+            el("div", { text: h.reason || "-" }),
+            workspaceConflictNode(h.workspace_conflict)
+          ]),
           el("td", { className: "mono small", text: h.snapshot_summary || "-" }),
           el("td", { className: "mono small muted", text: formatTime(h.created_at) }),
           el("td", null, actionCellChildren)
