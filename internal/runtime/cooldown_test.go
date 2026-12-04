@@ -100,9 +100,20 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 		return &u
 	}
 
+	const usageLimit = "You've hit your usage limit."
+	const retryCue = "Try again in 10 minutes."
+	const codexMessage = usageLimit + " " + retryCue
+	const testFailure = "--- FAIL: TestLimit: " + codexMessage
+
+	utcNow := baseNow.UTC()
+	retryAt := wantTime(2026, 12, 1, 8, 7, 0, time.UTC)
+	exitOverride := config.AgentConfig{RateLimitExitCodes: []int{23}}
+	custom := config.AgentConfig{RateLimitPatterns: []string{"first", "second"}}
+
 	tests := []struct {
 		name            string
 		agent           string
+		cfg             config.AgentConfig
 		now             time.Time
 		exit            int
 		unknown         bool
@@ -782,13 +793,193 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 			wantPat: "other:quota_limit",
 			wantAt:  nil,
 		},
+		{
+			name:  "known successful exit ignores text",
+			agent: "codex", now: utcNow, exit: 0,
+			stderr:  codexMessage,
+			wantPat: "", wantAt: nil,
+		},
+		{
+			name:  "configured exit takes precedence over custom and built-in text",
+			agent: "codex", now: utcNow, exit: 23,
+			cfg:     config.AgentConfig{RateLimitExitCodes: []int{23}, RateLimitPatterns: []string{"usage limit"}},
+			stderr:  codexMessage,
+			wantPat: "exit_code:23", wantAt: nil,
+		},
+		{
+			name:  "unknown exit without evaluator failure ignores text and numeric override",
+			agent: "codex", now: utcNow, exit: 23,
+			cfg:     exitOverride,
+			unknown: true,
+			stderr:  codexMessage,
+			wantPat: "", wantAt: nil,
+		},
+		{
+			name:  "evaluator failure with unknown exit only uses text",
+			agent: "codex", now: utcNow, exit: 23,
+			cfg:     exitOverride,
+			unknown: true, evaluatorFailed: true,
+			stderr:  codexMessage,
+			wantPat: "codex:quota_limit", wantAt: retryAt,
+		},
+		{
+			name:  "nil custom patterns use built-ins",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  codexMessage,
+			wantPat: "codex:quota_limit", wantAt: retryAt,
+		},
+		{
+			name:  "empty custom patterns disable built-ins",
+			agent: "codex", now: utcNow, exit: 1,
+			cfg:     config.AgentConfig{RateLimitPatterns: []string{}},
+			stderr:  codexMessage,
+			wantPat: "", wantAt: nil,
+		},
+		{
+			name:  "nonmatching custom pattern disables built-ins",
+			agent: "codex", now: utcNow, exit: 1,
+			cfg:     custom,
+			stderr:  codexMessage,
+			wantPat: "", wantAt: nil,
+		},
+		{
+			name:  "first matching custom pattern wins within a line",
+			agent: "codex", now: utcNow, exit: 1,
+			cfg:     config.AgentConfig{RateLimitPatterns: []string{"usage limit", "Try again"}},
+			stderr:  codexMessage,
+			wantPat: "custom:1", wantAt: retryAt,
+		},
+		{
+			name:  "newest line wins over earlier custom pattern",
+			agent: "codex", now: utcNow, exit: 1,
+			cfg:     custom,
+			stderr:  "first\nsecond " + codexMessage,
+			wantPat: "custom:2", wantAt: retryAt,
+		},
+		{
+			name:  "stderr custom match wins over final report",
+			agent: "codex", now: utcNow, exit: 1,
+			cfg:     custom,
+			stderr:  "second " + codexMessage,
+			report:  "first Try again in 20 minutes.",
+			wantPat: "custom:2", wantAt: retryAt,
+		},
+		{
+			name:  "test failure marker blocks built-in detection",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  testFailure,
+			wantPat: "", wantAt: nil,
+		},
+		{
+			name:  "custom pattern accepts test failure marker and deadline",
+			agent: "codex", now: utcNow, exit: 1,
+			cfg:     config.AgentConfig{RateLimitPatterns: []string{"usage limit"}},
+			stderr:  testFailure,
+			wantPat: "custom:1", wantAt: retryAt,
+		},
+		{
+			name:  "ordinary prose allows label but not deadline",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  "The message said: " + codexMessage,
+			wantPat: "codex:quota_limit", wantAt: nil,
+		},
+		{
+			name:  "unknown agent uses generic HTTP label without deadline",
+			agent: "other", now: utcNow, exit: 1,
+			stderr:  "429 Too Many Requests. " + retryCue,
+			wantPat: "other:http_429", wantAt: nil,
+		},
+		{
+			name:  "unknown agent uses generic quota label without deadline",
+			agent: "other", now: utcNow, exit: 1,
+			stderr:  "usage_limit_reached. " + retryCue,
+			wantPat: "other:quota_limit", wantAt: nil,
+		},
+		{
+			name:  "unknown agent ignores Codex-only wording",
+			agent: "other", now: utcNow, exit: 1,
+			stderr:  codexMessage,
+			wantPat: "", wantAt: nil,
+		},
+		{
+			name:  "blank line ends deadline scan",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  usageLimit + "\n \n" + retryCue,
+			wantPat: "codex:quota_limit", wantAt: nil,
+		},
+		{
+			name:  "non-provider line ends deadline scan",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  usageLimit + "\n--- FAIL: TestLimit\n" + retryCue,
+			wantPat: "codex:quota_limit", wantAt: nil,
+		},
+		{
+			name:  "second following line can supply deadline",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  usageLimit + "\nPlease wait.\n" + retryCue,
+			wantPat: "codex:quota_limit", wantAt: retryAt,
+		},
+		{
+			name:  "third following line cannot supply deadline",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  usageLimit + "\nPlease wait.\nMore information follows.\n" + retryCue,
+			wantPat: "codex:quota_limit", wantAt: nil,
+		},
+		{
+			name:  "line 31 from end is outside tail",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  codexMessage + strings.Repeat("\nnormal output", 30),
+			wantPat: "", wantAt: nil,
+		},
+		{
+			name:  "line 30 from end is inside tail",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  codexMessage + strings.Repeat("\nnormal output", 29),
+			wantPat: "codex:quota_limit", wantAt: retryAt,
+		},
+		{
+			name:  "line clipped at byte limit is discarded",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  "x" + codexMessage + "\n" + strings.Repeat("x", 4095-len(codexMessage)),
+			wantPat: "", wantAt: nil,
+		},
+		{
+			name:  "complete line at byte limit is retained",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  "older output\n" + codexMessage + "\n" + strings.Repeat("x", 4095-len(codexMessage)),
+			wantPat: "codex:quota_limit", wantAt: retryAt,
+		},
+		{
+			name:  "long final line keeps its matching suffix",
+			agent: "agy", now: utcNow, exit: 1,
+			stderr:  strings.Repeat("x", 4200) + " RESOURCE_EXHAUSTED",
+			wantPat: "agy:quota_limit", wantAt: nil,
+		},
+		{
+			name:  "long final line retains original prefix for guards",
+			agent: "agy", now: utcNow, exit: 1,
+			stderr:  "gh: " + strings.Repeat("x", 4200) + " RESOURCE_EXHAUSTED",
+			wantPat: "", wantAt: nil,
+		},
+		{
+			name:  "bare HTTP status does not classify as Codex",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  "HTTP/1.1 429 " + retryCue,
+			wantPat: "", wantAt: nil,
+		},
+		{
+			name:  "HTTP status with error envelope classifies as Codex",
+			agent: "codex", now: utcNow, exit: 1,
+			stderr:  "ERROR: HTTP/1.1 429 " + retryCue,
+			wantPat: "codex:http_429", wantAt: retryAt,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := classifyRateLimit(
 				tc.agent,
-				config.AgentConfig{},
+				tc.cfg,
 				adapter.RunState{ExitCode: tc.exit, ExitCodeUnknown: tc.unknown},
 				adapter.Evidence{ErrLogTail: tc.stderr, FinalReport: tc.report},
 				tc.evaluatorFailed,
@@ -804,7 +995,7 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 					t.Fatalf("retryAfter = %v, want nil", got.RetryAfter)
 				}
 			} else {
-				if got.RetryAfter == nil || !got.RetryAfter.Equal(*tc.wantAt) {
+				if got.RetryAfter == nil || !got.RetryAfter.Equal(*tc.wantAt) || got.RetryAfter.Location() != time.UTC {
 					t.Fatalf("retryAfter = %v, want %v", got.RetryAfter, *tc.wantAt)
 				}
 			}
