@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,5 +93,43 @@ func TestAgentsCLICheckAndMatrixAndBanner(t *testing.T) {
 	printServeBanner(&banner, nil, cfg, "127.0.0.1:8737", dbPath, filepath.Join(dir, "deliveries"))
 	if !strings.Contains(banner.String(), "agents_check: disabled (agents_check_interval=0)") {
 		t.Errorf("serve banner missing disabled agents_check notice:\n%s", banner.String())
+	}
+}
+
+func checkAgentsNotifier(t *testing.T, dir, notifierYAML string) {
+	t.Helper()
+	first := filepath.Join(dir, "claude-a")
+	second := filepath.Join(dir, "claude-b")
+	for path, version := range map[string]string{first: "2.1.76", second: "2.1.70"} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho '"+version+" (Claude Code)'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgPath := filepath.Join(dir, "fleet.yaml")
+	cfg := fmt.Sprintf(`
+instance_id: agents-notifier-test
+state_dir: %q
+runtime:
+  adapter: ssh
+hosts:
+  local-a:
+    transport: local
+    agents:
+      claude:
+        command: %q
+  local-b:
+    transport: local
+    agents:
+      claude:
+        command: %q
+agents:
+  claude: {}
+`, dir, first, second) + notifierYAML
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"agents", "check", "--config", cfgPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("agents check exit = %d, stderr = %s", code, stderr.String())
 	}
 }
