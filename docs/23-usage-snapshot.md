@@ -6,7 +6,7 @@ This document defines the normalized JSON contract (**Schema v1**, `schema_versi
 
 ## 1. Sample Schema v1 JSON
 
-For one example of a collection script (a reference sample, not a supported component; it writes the Legacy format, not the Schema v1 shown below), see [`examples/usage-collector/`](../examples/usage-collector/README.md).
+For one example of a collection script (a reference sample, not a supported component; it writes the Legacy format and, when configured with a `v1` block, also Schema v1), see [`examples/usage-collector/`](../examples/usage-collector/README.md).
 
 ```json
 {
@@ -109,13 +109,13 @@ For one example of a collection script (a reference sample, not a supported comp
 | `weekly.reset_at` | string (RFC3339) \| `null` | Optional | Weekly reset timestamp. Empty string `""` is invalid; use `null` or omit when unknown. |
 | `weekly.reset_at_approx` | boolean | Optional (default `false`) | `true` marks an estimated reset timestamp (treated as unknown for candidate ordering). |
 | `short` | object \| `null` | Optional | Canonical missing form for producers is `null` or omitted key. Any type other than object or `null` is a schema violation. |
-| `short.applicable` | boolean | Optional (default `true`) | Must be boolean. When `false`, combining it with `remaining_percent`, `reset_at`, `reset_at_approx`, `window`, `weekly_ratio_percent`, or `weekly_ratio_source` (even with `null` values) is a file-wide schema violation (`snapshot_error`). Cross-checked against `fleet.yaml` `pools.<name>.short_window`. |
+| `short.applicable` | boolean | Optional (default `true`) | Must be boolean. When `false`, combining it with `remaining_percent`, `reset_at`, `reset_at_approx`, or `window` (even with `null` values) is a file-wide schema violation (`snapshot_error`). Non-null `weekly_ratio_percent` / `weekly_ratio_source` are dropped with a warning instead. Cross-checked against `fleet.yaml` `pools.<name>.short_window`. |
 | `short.remaining_percent` | integer (`0..100`) \| `null` / omitted | Normalized on receive | When present and non-null, must be a strict JSON integer `0..100` (out-of-range or wrong type is a file-wide schema violation). When `short` is an object with `applicable != false` and `remaining_percent` is omitted or `null`, the receiver normalizes it to missing (`short_window_missing` for that pool only, not a file-wide error). |
 | `short.reset_at` | string (RFC3339) \| `null` | Optional | Short window reset timestamp. Empty string `""` is invalid. |
 | `short.reset_at_approx` | boolean | Optional (default `false`) | `true` marks an estimated reset timestamp. |
 | `short.window` | string | Optional (default `"5h"`) | Non-empty label (e.g. `"5h"`, `"1h"`, `"24h"`). |
-| `short.weekly_ratio_percent` | number \| `null` | Optional | Full short-window allowance as a percentage of the weekly allowance. Accepts decimals in `(0, 100]`. |
-| `short.weekly_ratio_source` | string \| `null` | Optional | Source identifier matching `^[a-z0-9_-]{1,32}$`, for example `measured`. |
+| `short.weekly_ratio_percent` | number \| `null` | Optional | Full short-window allowance as a percentage of the weekly allowance. Accepts decimals in `(0, 100]`. Omitted or `null` means no ratio. Any other value is dropped together with its source (warning `short_weekly_ratio_ignored`). |
+| `short.weekly_ratio_source` | string \| `null` | Optional | Source identifier matching `^[a-z0-9_-]{1,32}$`, for example `measured` (estimated from samples) or `initial` (the estimator's starting value). Omitted or `null` with a valid ratio is reported by `/meta` as `snapshot`. A source without a ratio is dropped with a warning. A non-null invalid source drops both the source and the ratio, with a warning. |
 
 The dashboard reads the ratio from the usage snapshot, falling back to the optional
 `pools.<name>.short_weekly_ratio_percent` in `fleet.yaml` (also in `(0, 100]`).
@@ -147,6 +147,7 @@ These are the estimator's initial values recorded in the
 
 - **Duplicate keys are rejected in Schema v1**: JSON objects at any nesting level (including `pools`) with duplicate keys fail decoding with `duplicate_key` (file-wide `snapshot_error`).
 - **No implicit `0` on omission**: Missing or `null` numeric fields never coerce to `0`.
+- **Ratio metadata is isolated per pool**: a bad `short.weekly_ratio_percent` / `weekly_ratio_source` value, or either one on an `applicable: false` window, is discarded for that pool only. `usage validate` reports `short_weekly_ratio_ignored` (pool and field names, never the values) as a warning: normal and `--check-deploy` modes stay `exit 0`, `degraded` and pool health are unchanged, and deployment proceeds. For an applicable window `/meta` then falls back to the `fleet.yaml` ratio (source `config`), or shows none; an inapplicable window shows none. JSON syntax errors and duplicate keys, including duplicate ratio keys, still reject the file.
 - **Blast radius**:
   - Syntax errors, duplicate keys, invalid `schema_version`, expected format mismatch, schema violations, and `generated_at > now + 5m` affect the **entire file** (`snapshot_error`, holding all measured pools in `v1 enforce`).
   - Schema-valid per-pool probe failures (`status: "error"`) and normalized missing short windows (`short: null`, omitted, `short: {}`, `short: {"remaining_percent": null}`) are **localized to that pool** and do not block healthy sibling pools or atomic deployment.
@@ -339,3 +340,57 @@ trap - EXIT
 2. **Set `quota.stale_after`** to at least `max(T_arrive[i+1] - T_oldest_measured[i]) + 2 * clock_uncertainty + safety_margin` (e.g., 5–10m).
 3. **Cut over cleanly**: keep the Legacy feed running in parallel for rollback, update all three settings together (`quota.usage_file`, `quota.usage_format: "v1"`, `quota.gate_mode: "enforce"`), run `quota-fleet config check` and `quota-fleet usage validate --config fleet.yaml` (both `exit 0`), and restart `quota-fleet serve`.
 4. **Rollback**: revert all three settings (`usage_file`, `usage_format: "legacy"`, and `gate_mode`) together and restart `quota-fleet serve`.
+
+## 8. Moving the sample collector to Schema v1
+
+This runbook is for a deployment that runs [`examples/usage-collector/`](../examples/usage-collector/README.md) (or a collector derived from it) in Legacy mode and supplies ratios through `fleet.yaml`.
+
+### 8.1 Run both feeds
+
+1. Add the [`v1` block](../examples/usage-collector/README.md#schema-v1-output) to the collector config, with its own output file and destination. Keep `output` and `publish` as they are: Legacy files, gists and widgets continue to be fed. One probe run per cycle produces both formats.
+2. Deliver v1 to a **new** file through [`atomic_deploy.sh`](../examples/usage-generator/atomic_deploy.sh) on the receiving host. Never point either feed at the other format's file.
+3. Connect the estimator to `v1.ratio`. Before relying on it, confirm on the operating host: the estimator's output file, the condition under which it reports `measured`, its update interval and the matching `max_age_seconds`, the unit name of the sync timer, and file permissions. If the estimator does not write the ratio file format, add an adapter that writes value, source and update time atomically. The source is decided by the estimator, never inferred from the value.
+4. Confirm that `main_prefix` / `alt_prefix` of the panel service really are the buckets behind `agy-gemini` / `agy-3p`.
+
+### 8.2 Compare gate verdicts
+
+Collect for 24–48 hours **and** at least 48 new arrivals (see §7); extend if short. For each cycle, evaluate the files of that same cycle with the same config, time, candidate order and cooldown state, once per format:
+
+```bash
+quota-fleet gate check --config "$CFG" --usage-file "$FILE" --format "$FORMAT" \
+  --pool "$POOL" --alt-pools "$ALTS" --now "$AT" --json
+```
+
+Omit `--pool` for requests with an empty primary.
+
+- Compare pass / hold / reject and the selected pool at registration. For periodic and manual release, prepare the same held job and state in an isolated environment and compare whether it is released and to which pool. Record differing reasons too.
+- `legacy_compat_diff` evaluates Legacy data under v1 rules without the config pool checks, so use it only as a supporting diagnostic.
+- Also replay every candidate combination in use against: upstream failure, missing data, stale data, reset ordering, unmeasured detour, cooldown, and unconfigured candidates. The formats differ by design for some of these (a missing short window passes in Legacy and is held by v1; stale measurements still allow the unmeasured fallback in Legacy; selection order differs).
+- Record the number of comparisons, arrivals per cycle, gaps and differences.
+
+**Switch only with zero verdict or selection differences and no required case left uncompared.** On any difference, stop, fix the mapping, observation quality or config, and measure again. If the difference comes from the format rules themselves, stay on Legacy until it is decided in an issue.
+
+### 8.3 Cut over
+
+1. Pause the ratio sync timer so it cannot rewrite the config or restart `serve` during the change (`systemctl [--user] stop <ratio-config-sync timer>`), and let a running sync finish.
+2. Back up the current `fleet.yaml`. Keep the Legacy feed running.
+3. Confirm the v1 file is arriving and fresh, and choose a `quota.stale_after` checked in 8.2 (§7).
+4. Change `quota.usage_file` and `quota.usage_format: v1` together. Keep the current production `quota.gate_mode` (an `enforce` deployment stays `enforce`).
+5. Require `exit 0` from both `quota-fleet config check` and `quota-fleet usage validate --config fleet.yaml`, then restart `serve`.
+6. After the restart and again after the next delivery, check ratio values and sources in `GET /meta` `pool_summaries`, gate verdicts and held releases, file freshness, and logs.
+
+### 8.4 Roll back
+
+Restore the saved `usage_file`, `usage_format`, `gate_mode` and any changed freshness setting **together**, check that the Legacy file is fresh, and restart `serve`. If 8.5 was already done, also restore the saved ratio values and re-enable the sync timer. Then check Legacy delivery, the gate and `/meta` again. Do not overwrite one format's file with the other.
+
+### 8.5 Retire the ratio bridge
+
+Only after v1 has run stably and ratios with their sources have arrived for several cycles:
+
+1. `systemctl [--user] disable --now <ratio-config-sync timer>` and confirm no sync run is still active.
+2. Remove every `pools.<name>.short_weekly_ratio_percent` from `fleet.yaml` (keep a copy for rollback).
+3. Run `quota-fleet config check`, then restart `serve`.
+4. Note the start time of `serve`, and confirm that later ratio updates appear in `/meta` from the snapshot alone, without a restart.
+
+A pool whose ratio is omitted, or whose short window is `null` in a cycle, then shows no ratio. Keep the Legacy delivery for as long as the rollback period and external subscribers need it.
+

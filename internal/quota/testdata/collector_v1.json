@@ -1,0 +1,57 @@
+{
+ "schema_version": 1,
+ "generated_at": "2026-11-26T20:30:00+00:00",
+ "collector": {
+  "name": "usage-collector-sample"
+ },
+ "pools": {
+  "claude": {
+   "status": "ok",
+   "measured_at": "2026-11-26T20:30:00+00:00",
+   "weekly": {
+    "remaining_percent": 62,
+    "reset_at": "2026-12-01T20:30:00+00:00"
+   },
+   "short": {
+    "remaining_percent": 100,
+    "reset_at": null,
+    "window": "5h",
+    "weekly_ratio_percent": 10,
+    "weekly_ratio_source": "initial"
+   }
+  },
+  "codex": {
+   "status": "error",
+   "error": "probe_timeout",
+   "measured_at": null,
+   "weekly": null,
+   "short": null
+  },
+  "agy-gemini": {
+   "status": "ok",
+   "measured_at": "2026-11-26T20:30:00+00:00",
+   "weekly": {
+    "remaining_percent": 94,
+    "reset_at": "2026-12-03T00:00:00+00:00"
+   },
+   "short": {
+    "remaining_percent": 80,
+    "reset_at": "2026-11-26T23:00:00+00:00",
+    "window": "5h"
+   }
+  },
+  "agy-3p": {
+   "status": "ok",
+   "measured_at": "2026-11-26T20:30:00+00:00",
+   "weekly": {
+    "remaining_percent": 0,
+    "reset_at": "2026-12-03T00:00:00+00:00"
+   },
+   "short": {
+    "remaining_percent": 100,
+    "reset_at": "2026-11-26T23:00:00+00:00",
+    "window": "5h"
+   }
+  }
+ }
+}

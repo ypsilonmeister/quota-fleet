@@ -374,7 +374,7 @@ OS can do.
      maintenance). Probes that rely on private APIs
      (such as Claude / Codex) are out of scope for this public repository;
      operators supply their own external measurement script writing Schema v1.
-   - For one example of a collection script (a reference sample, not a supported component; it writes the Legacy format, not Schema v1), see the [working sample](#working-sample-examplesusage-collector) below.
+   - For one example of a collection script (a reference sample, not a supported component; it writes the Legacy format and optionally Schema v1), see the [working sample](#working-sample-examplesusage-collector) below.
    - Before enabling `gate_mode: enforce`, measure end-to-end collect + sync
      latency over 24–48 hours to tune `quota.stale_after`, verify
      `quota-fleet usage validate --config fleet.yaml` exits `0`, and check
@@ -390,9 +390,9 @@ OS can do.
    snapshot file format that `quota-fleet` reads
    ([docs/23](docs/23-usage-snapshot.md)), not this script.
 
-   > The sample writes the **Legacy format**, not Schema v1. Set
-   > `usage_format: "legacy"` for it; `"v1"` rejects its output. The Schema v1
-   > smoke test and `atomic_deploy.sh` above do not apply to this file.
+   > These steps use the **Legacy format**: set `usage_format: "legacy"` for
+   > `usage.json`. The example config also writes `usage-v1.json` (Schema v1);
+   > see [Schema v1 output](examples/usage-collector/README.md#schema-v1-output).
 
    1. On the host where the CLIs are logged in, install `pyte` into a Python
       virtual environment (the probes need a Unix-like host):
