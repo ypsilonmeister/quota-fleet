@@ -1563,19 +1563,21 @@ function formatTime(iso) {
     if (!spec.short) return bars;
 
     const { percent, window, segments, ratio } = spec.short;
-    const connector = poolBarSVG("pool-bar-connector", 24);
-    connector.append(poolBarLine("pool-connector-line", 0, 0, 24));
-    let caption;
+    const connector = poolBarSVG("pool-bar-connector", 48);
+    connector.append(poolBarLine("pool-connector-line", 0, 0, 48));
+    let dot, caption;
     if (ratio !== null) {
-      connector.append(poolBarLine("pool-connector-line", ratio, 100, 24));
+      connector.append(poolBarLine("pool-ratio-line", ratio, 100, 48));
+      dot = el("span", { className: "pool-ratio-dot", "aria-hidden": "true" });
+      dot.style.left = ratio + "%";
       caption = el("span", {
-        className: "pool-ratio-caption",
+        className: ratio > 20 ? "pool-ratio-caption pool-ratio-caption-left" : "pool-ratio-caption",
         title: pool.short_weekly_ratio_source,
         text: L("dashboard.shortRatioHint", { window: window, ratio: ratio })
       });
     }
     bars.append(
-      el("div", { className: "pool-bar-connector-wrap" }, [connector, caption]),
+      el("div", { className: "pool-bar-connector-wrap" }, [connector, dot, caption]),
       renderPoolBar(percent, window, "dashboard.shortRemaining", segments, spec.brand, id + "-short")
     );
     return bars;

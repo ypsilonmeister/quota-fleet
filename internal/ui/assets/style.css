@@ -664,14 +664,16 @@ html[data-direction="ledger"] .pool-card {
 }
 
 .pool-bars {
-  --pool-track: #232730;
+  --pool-track: #555b66;
+  --pool-ratio-color: #e2e7ef;
   --pool-connector-stroke: rgba(255, 255, 255, 0.42);
   --pool-fill: var(--primary);
   margin-bottom: 8px;
 }
 
 html[data-direction="ledger"] .pool-bars {
-  --pool-track: #524d44;
+  --pool-track: #dedad2;
+  --pool-ratio-color: #45403a;
   --pool-connector-stroke: rgba(38, 35, 29, 0.50);
 }
 
@@ -699,7 +701,7 @@ html[data-direction="ledger"] .pool-bars {
 }
 
 .pool-bar-tick {
-  stroke: rgba(255, 255, 255, 0.28);
+  stroke: rgba(0, 0, 0, 0.48);
 }
 
 .pool-bar-overlay {
@@ -709,10 +711,15 @@ html[data-direction="ledger"] .pool-bars {
   gap: 4px;
   padding: 3px 6px;
   color: #fff;
-  background: rgba(0, 0, 0, 0.3);
   font-size: 12px;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.pool-bar-overlay span {
+  padding-inline: 4px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.72);
 }
 
 .pool-bar-connector-wrap {
@@ -722,7 +729,7 @@ html[data-direction="ledger"] .pool-bars {
 .pool-bar-connector {
   display: block;
   width: 100%;
-  height: 24px;
+  height: 48px;
   overflow: visible;
 }
 
@@ -731,15 +738,33 @@ html[data-direction="ledger"] .pool-bars {
   stroke-width: 1.5;
 }
 
+.pool-ratio-line {
+  stroke: var(--pool-ratio-color);
+  stroke-width: 2;
+}
+
+.pool-ratio-dot {
+  position: absolute;
+  top: 0;
+  width: 6px;
+  height: 6px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--pool-ratio-color);
+}
+
 .pool-ratio-caption {
   position: absolute;
-  inset: 50% auto auto 50%;
-  transform: translate(-50%, -50%);
-  padding-inline: 4px;
-  background: var(--surface);
+  inset: 0 6px auto auto;
   color: var(--text);
   font-size: 11px;
+  line-height: 14px;
   white-space: nowrap;
+}
+
+/* The diagonal leaves more room on the lower left for larger ratios. */
+.pool-ratio-caption-left {
+  inset: auto auto 4px 6px;
 }
 
 .pool-resets {
