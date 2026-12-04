@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/selector"
+	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -54,6 +55,8 @@ type StepTemplate struct {
 	// OnRateLimit is the step's rate-limit policy (Issue #56): "" (config default; the
 	// publish step is then not requeued), "requeue" or "fail".
 	OnRateLimit string `json:"on_rate_limit,omitempty"`
+	// StateChecks are GitHub state conditions of the step's job (docs/25), v1 only.
+	StateChecks statecheck.List `json:"state_checks,omitempty"`
 }
 
 // Steps is the fixed set of C1 step templates.
@@ -87,6 +90,8 @@ type Definition struct {
 	StartAfterJobID        *int64    `json:"start_after_job_id,omitempty"`
 	Workspace              Workspace `json:"workspace"`
 	Steps                  Steps     `json:"steps"`
+	// StateTarget is optional (docs/25); omitted it leaves the canonical form unchanged.
+	StateTarget *StateTarget `json:"state_target,omitempty"`
 }
 
 // Step returns the template for a step name.
@@ -128,6 +133,7 @@ func ParseDefinition(raw []byte, maxRoundsCap int) (*Definition, error) {
 	// Check the action object before normalization so even empty job fields are rejected.
 	var wire struct {
 		Version json.RawMessage            `json:"definition_version"`
+		Target  json.RawMessage            `json:"state_target"`
 		Reuse   json.RawMessage            `json:"reuse_verdict_on_same_head"`
 		Repo    json.RawMessage            `json:"publish_repo"`
 		Steps   map[string]json.RawMessage `json:"steps"`
@@ -166,6 +172,26 @@ func ParseDefinition(raw []byte, maxRoundsCap int) (*Definition, error) {
 			return nil, fmt.Errorf("%w: publish_repo requires v2", ErrInvalidDefinition)
 		}
 		d.Version = 0
+	}
+	stateful := len(wire.Target) != 0
+	for _, step := range wire.Steps {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(step, &fields) == nil {
+			for k := range fields {
+				stateful = stateful || strings.EqualFold(k, "state_checks")
+			}
+		}
+	}
+	if stateful {
+		if d.Version == 2 {
+			return nil, fmt.Errorf("%w: state_checks and state_target are not supported on v2", ErrInvalidDefinition)
+		}
+		if len(wire.Target) != 0 && d.StateTarget == nil {
+			return nil, fmt.Errorf("%w: state_target must be an object", ErrInvalidDefinition)
+		}
+		if err := statecheck.RejectDuplicateKeys(raw); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
+		}
 	}
 	if err := d.normalize(maxRoundsCap); err != nil {
 		return nil, err
@@ -273,10 +299,13 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		for _, field := range []struct{ name, text string }{
 			{"title", t.Title}, {"instructions", t.Instructions}, {"acceptance_criteria", t.AcceptanceCriteria},
 		} {
-			if _, err := Expand(field.text, placeholderVars(name, d.Version)); err != nil {
+			if _, err := Expand(field.text, placeholderVars(name, d.Version, d.StateTarget != nil)); err != nil {
 				return fmt.Errorf("%w: steps.%s.%s: %v", ErrInvalidDefinition, name, field.name, err)
 			}
 		}
+	}
+	if err := d.validateStateChecks(); err != nil {
+		return err
 	}
 	if d.Version == 2 {
 		for _, v := range []string{"publish_target.path", "publish_target.nonce"} {
@@ -405,8 +434,17 @@ func allowedVars(step string) []string {
 	return vars
 }
 
-func placeholderVars(step string, version int) map[string]string {
+func placeholderVars(step string, version int, stateTarget bool) map[string]string {
 	out := map[string]string{}
+	if stateTarget {
+		switch step {
+		case store.ChainStepImplement:
+			out["state_target.path"] = "x"
+			out["state_target.nonce"] = "x"
+		case store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish:
+			out["state_target.pr"] = "x"
+		}
+	}
 	if version == 2 {
 		out["step.seq"] = "x"
 		out["prev.round"] = "x"
@@ -461,6 +499,8 @@ type StepInput struct {
 	PublishPR      int
 	PrevRound      int
 	PrevReview     *store.ChainArtifact
+	// StatePR is the saved state target PR number (v1 runs with state_target).
+	StatePR int
 }
 
 // BuildStepParams expands the step template into job parameters. RequestID and ParentID
@@ -506,6 +546,26 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 	case store.ChainStepFix, store.ChainStepPublish:
 		vars["verdict.reviewed_commit"] = in.ReviewedCommit
 	}
+	if d.StateTarget != nil {
+		switch in.Step {
+		case store.ChainStepImplement:
+			vars["state_target.path"] = statecheck.TargetPath(in.Run.ID, in.Seq)
+			vars["state_target.nonce"] = in.VerdictNonce
+		case store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish:
+			vars["state_target.pr"] = strconv.Itoa(in.StatePR)
+		}
+	}
+	checks, checkBy := t.StateChecks, ""
+	if len(checks) > 0 {
+		checkBy = in.Run.Owner
+		// The implement step's own references resolve from its artifact at evaluation.
+		if in.Step != store.ChainStepImplement {
+			checks = checks.Resolve(statecheck.Values{PR: in.StatePR, ReviewedCommit: in.ReviewedCommit})
+			if checks.HasRefs() {
+				return store.CreateJobParams{}, fmt.Errorf("%w: steps.%s.state_checks reference is unavailable", ErrInvalidDefinition, in.Step)
+			}
+		}
+	}
 	title, err := Expand(t.Title, vars)
 	if err != nil {
 		return store.CreateJobParams{}, err
@@ -537,6 +597,8 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		AcceptanceCriteria: acc,
 		CreatedBy:          in.Run.Owner,
 		OnRateLimit:        t.OnRateLimit,
+		StateChecks:        checks,
+		StateCheckBy:       checkBy,
 	}, nil
 }
 

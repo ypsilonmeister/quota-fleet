@@ -232,6 +232,9 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		if planned.NextStep == store.ChainStepReview || planned.NextStep == store.ChainStepDesignReview {
 			in.ReviewOf = snap.Job
 		}
+		if snap.StateTarget != nil {
+			in.StatePR = snap.StateTarget.PR
+		}
 		if snap.Target != nil {
 			in.PublishPR = snap.Target.PR
 		}

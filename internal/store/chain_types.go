@@ -183,11 +183,13 @@ func (n ChainNotification) EventID() string {
 // ChainSnapshot is everything the branch function may look at for one run: the run row,
 // the step at current_seq and the entity that step points to.
 type ChainSnapshot struct {
-	Target  *ChainPublishTarget
-	Publish *ChainPublish
-	Run     *ChainRun
-	Step    *ChainStep // nil when chain_steps(current_seq) does not exist
-	Job     *Job       // the step's job (nil when job_id is NULL or the row is missing)
+	Target *ChainPublishTarget
+	// StateTarget is the saved qf.state-target/1 of a v1 run's implement step (docs/25).
+	StateTarget *ChainStateTarget
+	Publish     *ChainPublish
+	Run         *ChainRun
+	Step        *ChainStep // nil when chain_steps(current_seq) does not exist
+	Job         *Job       // the step's job (nil when job_id is NULL or the row is missing)
 	// JobMissing is true when job_id is set but no jobs row exists.
 	JobMissing bool
 	Held       *HeldJob // the step's hold (nil when held_id is NULL or the row is missing)
@@ -333,6 +335,9 @@ func (s ChainSnapshot) Fingerprint() string {
 	}
 	if s.Target != nil {
 		fmt.Fprintf(&b, "target=%+v;", *s.Target)
+	}
+	if s.StateTarget != nil {
+		fmt.Fprintf(&b, "state_target=%+v;", *s.StateTarget)
 	}
 	if s.Publish != nil {
 		fmt.Fprintf(&b, "publish=%s:%s;", s.Publish.State, s.Publish.AttemptID)

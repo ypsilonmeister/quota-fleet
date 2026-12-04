@@ -202,6 +202,10 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// docs/25: every repository the run may query needs a grant, before any lookup.
+	if def.HasStateChecks() && !s.authorizeStateRepos(w, r, def.StateRepos()) {
+		return
+	}
 	if existing, err := s.store.GetChainRunByRequestID(ctx, def.RequestID); err == nil {
 		if existing.ResumedFromRunID != "" || existing.DefinitionHash != defHash || existing.Owner != owner || existing.DefinitionVersion != def.EffectiveVersion() {
 			writeError(w, http.StatusConflict, fmt.Sprintf("%v: chain request_id %s already registered with a different definition or owner", store.ErrConflict, def.RequestID))

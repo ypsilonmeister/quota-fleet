@@ -71,7 +71,10 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 
 	err = s.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		// Never hold if a real job already exists for this request_id.
-		if _, err := queryJobByRequestID(ctx, conn, reqID); err == nil {
+		if job, err := queryJobByRequestID(ctx, conn, reqID); err == nil {
+			if err := matchJobStateChecks(ctx, conn, job.ID, payload); err != nil {
+				return err
+			}
 			return fmt.Errorf("%w: request_id=%s", ErrJobAlreadyExists, reqID)
 		} else if !errors.Is(err, ErrNotFound) {
 			return err
@@ -80,6 +83,9 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 		// Idempotency check against existing held_jobs row.
 		existing, err := queryHeldJobByRequestID(ctx, conn, reqID)
 		if err == nil {
+			if err := MatchStateChecks(existing.Payload.StateChecks, existing.Payload.StateCheckBy, payload); err != nil {
+				return err
+			}
 			switch existing.Status {
 			case HeldStatusHeld:
 				result = existing
@@ -101,6 +107,9 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 			if isUniqueConstraintError(err) {
 				existing, rerr := queryHeldJobByRequestID(ctx, conn, reqID)
 				if rerr == nil && existing.Status == HeldStatusHeld {
+					if err := MatchStateChecks(existing.Payload.StateChecks, existing.Payload.StateCheckBy, payload); err != nil {
+						return err
+					}
 					result = existing
 					created = false
 					return nil
