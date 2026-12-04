@@ -213,14 +213,15 @@ func (f *linuxFileAccess) ReadFileNoFollow(ctx context.Context, relPath string, 
 }
 
 func linuxNoFollowReadCommand(wd string, parts []string, maxBytes int64) string {
-	return linuxNoFollowReadScript(wd, parts, maxBytes, linuxNoFollowTestHooks{})
+	return linuxNoFollowReadScript(wd, parts, maxBytes, linuxNoFollowOptions{})
 }
 
-// linuxNoFollowTestHooks are shell snippets that tests run at the race points of the
-// final-component reader. interp forces "python3" or "perl" (empty: python3, else perl).
-type linuxNoFollowTestHooks struct {
+// linuxNoFollowOptions selects tail mode and supports forcing an interpreter or
+// injecting shell statements at race points in tests.
+type linuxNoFollowOptions struct {
 	beforeOpen string // after the lstat checks, before the open
 	afterRead  string // after the read, before the final checks
+	tail       bool
 	interp     string
 }
 
@@ -233,7 +234,8 @@ const noFollowEndMarker = "QF-NOFOLLOW-END"
 // after every check passed.
 const linuxNoFollowPython = `import os, sys, stat
 n, mx, e = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-h = sys.argv[4:] + ["", ""]
+tail = sys.argv[4] == "tail"
+h = sys.argv[5:] + ["", ""]
 o = sys.stdout.buffer
 def done(s):
     o.write(s); o.flush(); os._exit(0)
@@ -256,8 +258,10 @@ f = os.fstat(fd)
 if not stat.S_ISREG(f.st_mode) or (f.st_dev, f.st_ino) != (l.st_dev, l.st_ino): done(b"CHANGED\n")
 buf = b""
 try:
-    while len(buf) <= mx:
-        r = os.read(fd, mx + 1 - len(buf))
+    limit = min(mx, f.st_size) if tail else mx + 1
+    if tail: os.lseek(fd, max(0, f.st_size - mx), os.SEEK_SET)
+    while len(buf) < limit:
+        r = os.read(fd, limit - len(buf))
         if not r: break
         buf += r
 except OSError:
@@ -267,15 +271,16 @@ try:
     g = os.fstat(fd); a = os.lstat(n); c = os.getcwd()
 except OSError:
     done(b"CHANGED\n")
-if sig(g) != sig(f) or not stat.S_ISREG(a.st_mode) or (a.st_dev, a.st_ino) != (f.st_dev, f.st_ino) or c != e: done(b"CHANGED\n")
-done(b"READ\n" + buf + b"\n` + noFollowEndMarker + ` OK")
+if (not tail and sig(g) != sig(f)) or not stat.S_ISREG(a.st_mode) or (a.st_dev, a.st_ino) != (f.st_dev, f.st_ino) or c != e: done(b"CHANGED\n")
+header = ("TAIL %d %d\n" % (f.st_size, f.st_mtime_ns)).encode() if tail else b"READ\n"
+done(header + buf + b"\n` + noFollowEndMarker + ` OK")
 `
 
 // linuxNoFollowPerl is the same reader for perl (Fcntl and Cwd are in perl-base).
 // Time::HiRes, when present, gives sub-second mtime and ctime for the final comparison.
 const linuxNoFollowPerl = `use strict; use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK S_ISREG S_ISDIR S_ISLNK); use Cwd qw(getcwd);
 BEGIN { eval { require Time::HiRes; Time::HiRes->import(qw(stat lstat)); 1 } }
-my ($n, $mx, $e, @h) = @ARGV; push @h, "", "";
+my ($n, $mx, $e, $mode, @h) = @ARGV; push @h, "", "";
 binmode STDOUT;
 sub done { print STDOUT $_[0]; close STDOUT; exit 0 }
 my @l = lstat($n); done($!{ENOENT} ? "MISSING\n" : "CHANGED\n") unless @l;
@@ -285,15 +290,19 @@ sysopen(my $fh, $n, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or done("CHANGED\n");
 my @f = stat($fh);
 done("CHANGED\n") unless @f && S_ISREG($f[2]) && $f[0] == $l[0] && $f[1] == $l[1];
 my $buf = "";
-while (length($buf) <= $mx) { my $r = sysread($fh, $buf, $mx + 1 - length($buf), length($buf)); done("CHANGED\n") unless defined $r; last if $r == 0; }
+my $tail = $mode eq "tail";
+my $limit = $tail && $f[7] < $mx ? $f[7] : ($tail ? $mx : $mx + 1);
+if ($tail) { defined sysseek($fh, $f[7] > $mx ? $f[7] - $mx : 0, 0) or done("CHANGED\n"); }
+while (length($buf) < $limit) { my $r = sysread($fh, $buf, $limit - length($buf), length($buf)); done("CHANGED\n") unless defined $r; last if $r == 0; }
 system($h[1]) if length $h[1];
 my @g = stat($fh); my @a = lstat($n); my $c = getcwd();
 done("CHANGED\n") unless @g && @a && defined $c && S_ISREG($a[2]) && !S_ISLNK($a[2]) && $a[0] == $f[0] && $a[1] == $f[1] && $c eq $e
-  && join(":", @g[0, 1, 2, 3, 7, 9, 10]) eq join(":", @f[0, 1, 2, 3, 7, 9, 10]);
-done("READ\n" . $buf . "\n` + noFollowEndMarker + ` OK");
+  && ($tail || join(":", @g[0, 1, 2, 3, 7, 9, 10]) eq join(":", @f[0, 1, 2, 3, 7, 9, 10]));
+my $header = $tail ? sprintf("TAIL %d %.0f\n", $f[7], $f[9] * 1e9) : "READ\n";
+done($header . $buf . "\n` + noFollowEndMarker + ` OK");
 `
 
-func linuxNoFollowReadScript(wd string, parts []string, maxBytes int64, hooks linuxNoFollowTestHooks) string {
+func linuxNoFollowReadScript(wd string, parts []string, maxBytes int64, opts linuxNoFollowOptions) string {
 	dirs := make([]string, 0, len(parts)-1)
 	for _, p := range parts[:len(parts)-1] {
 		dirs = append(dirs, shellQuote(p))
@@ -303,13 +312,18 @@ func linuxNoFollowReadScript(wd string, parts []string, maxBytes int64, hooks li
 		dirList = "''" // never iterated: see the [ -n ] guard
 	}
 	args := `"$n" ` + fmt.Sprint(maxBytes) + ` "$e"`
-	if hooks.beforeOpen != "" || hooks.afterRead != "" {
-		args += " " + shellQuote(hooks.beforeOpen) + " " + shellQuote(hooks.afterRead)
+	if opts.tail {
+		args += " tail"
+	} else {
+		args += " read"
+	}
+	if opts.beforeOpen != "" || opts.afterRead != "" {
+		args += " " + shellQuote(opts.beforeOpen) + " " + shellQuote(opts.afterRead)
 	}
 	py := `python3 -c ` + shellQuote(linuxNoFollowPython) + ` ` + args
 	pl := `perl -e ` + shellQuote(linuxNoFollowPerl) + ` -- ` + args
 	var reader string
-	switch hooks.interp {
+	switch opts.interp {
 	case "python3":
 		reader = py
 	case "perl":
@@ -319,8 +333,12 @@ func linuxNoFollowReadScript(wd string, parts []string, maxBytes int64, hooks li
 			`elif command -v perl >/dev/null 2>&1; then ` + pl + `; ` +
 			`else echo 'no-follow read needs python3 or perl' >&2; exit 5; fi`
 	}
+	rootCheck := ""
+	if opts.tail {
+		rootCheck = fmt.Sprintf(`if [ ! -e %s ]; then printf 'MISSING\n'; exit 0; fi; `, shellPath(wd))
+	}
 	return fmt.Sprintf(
-		`cd %s || exit 3; w=$(env pwd -P) || exit 3; e=${w%%/}; `+
+		`%scd %s || exit 3; w=$(env pwd -P) || exit 3; e=${w%%/}; `+
 			`for c in %s; do [ -n "$c" ] || continue; `+
 			`if [ -L "$c" ]; then printf 'LINK\n'; exit 0; fi; `+
 			`if [ ! -e "$c" ]; then printf 'MISSING\n'; exit 0; fi; `+
@@ -328,7 +346,7 @@ func linuxNoFollowReadScript(wd string, parts []string, maxBytes int64, hooks li
 			`cd -P -- "$c" 2>/dev/null || { printf 'CHANGED\n'; exit 0; }; e="$e/$c"; `+
 			`[ "$(env pwd -P)" = "$e" ] || { printf 'CHANGED\n'; exit 0; }; done; `+
 			`[ -n "$e" ] || e=/; n=%s; %s`,
-		shellPath(wd), dirList, shellQuote(parts[len(parts)-1]), reader,
+		rootCheck, shellPath(wd), dirList, shellQuote(parts[len(parts)-1]), reader,
 	)
 }
 
@@ -386,32 +404,39 @@ const windowsNoFollowSource = `using System; using System.IO; using System.Colle
 	`[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template); ` +
 	`[DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle h, out Bhfi info); ` +
 	`[DllImport("kernel32.dll")] static extern uint GetFileType(SafeFileHandle h); ` +
-	`const uint ReadAttributes = 0x80, ListOrReadData = 0x1, GenericRead = 0x80000000, ShareRead = 1, OpenExisting = 3; ` +
+	`const uint ReadAttributes = 0x80, ListOrReadData = 0x1, GenericRead = 0x80000000, ShareRead = 1, ShareWrite = 2, ShareDelete = 4, OpenExisting = 3; ` +
 	`const uint OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000, AttrDirectory = 0x10, AttrReparsePoint = 0x400, FileTypeDisk = 1; ` +
 	`public static byte[] Data; ` +
-	`static SafeFileHandle Open(string p, uint access, uint flags, List<SafeFileHandle> keep, out int err) { ` +
-	`SafeFileHandle h = CreateFileW(p, access, ShareRead, IntPtr.Zero, OpenExisting, flags, IntPtr.Zero); err = h.IsInvalid ? Marshal.GetLastWin32Error() : 0; if (!h.IsInvalid) { keep.Add(h); } return h; } ` +
+	`static SafeFileHandle Open(string p, uint access, uint flags, List<SafeFileHandle> keep, out int err, uint share = ShareRead) { ` +
+	`SafeFileHandle h = CreateFileW(p, access, share, IntPtr.Zero, OpenExisting, flags, IntPtr.Zero); err = h.IsInvalid ? Marshal.GetLastWin32Error() : 0; if (!h.IsInvalid) { keep.Add(h); } return h; } ` +
 	`static Bhfi Info(SafeFileHandle h) { Bhfi i; if (!GetFileInformationByHandle(h, out i)) { throw new IOException("GetFileInformationByHandle: " + Marshal.GetLastWin32Error()); } return i; } ` +
 	`static bool Gone(int err) { return err == 2 || err == 3; } ` +
 	`static bool Busy(int err) { return err == 5 || err == 32; } ` +
-	`public static string Read(string wd, string[] parts, int max) { ` +
+	`public static string Read(string wd, string[] parts, int max, bool tail, string stderr) { ` +
 	`List<SafeFileHandle> keep = new List<SafeFileHandle>(); int err; ` +
 	`try { ` +
-	`if (Open(wd, ReadAttributes | ListOrReadData, BackupSemantics, keep, out err).IsInvalid) { throw new IOException("open workdir: " + err); } ` +
+	`if (Open(wd, ReadAttributes | ListOrReadData, BackupSemantics, keep, out err).IsInvalid) { if (tail && Gone(err)) { return "MISSING"; } throw new IOException("open workdir: " + err); } ` +
 	`string p = wd; ` +
 	`for (int k = 0; k < parts.Length - 1; k++) { p = Path.Combine(p, parts[k]); ` +
 	`SafeFileHandle d = Open(p, ReadAttributes | ListOrReadData, OpenReparsePoint | BackupSemantics, keep, out err); ` +
 	`if (d.IsInvalid) { if (Gone(err)) { return "MISSING"; } if (Busy(err)) { return "CHANGED"; } throw new IOException("open " + p + ": " + err); } ` +
 	`Bhfi di = Info(d); if ((di.Attr & AttrReparsePoint) != 0) { return "LINK"; } if ((di.Attr & AttrDirectory) == 0) { return "OTHER"; } } ` +
+	`uint share = tail ? ShareRead | ShareWrite | ShareDelete : ShareRead; ` +
+	`bool hasStderr = false; if (tail && stderr.Length != 0) { ` +
+	`SafeFileHandle probe = Open(Path.Combine(p, stderr), ReadAttributes, OpenReparsePoint | BackupSemantics, keep, out err, share); ` +
+	`if (!probe.IsInvalid && GetFileType(probe) == FileTypeDisk) { Bhfi si = Info(probe); hasStderr = (si.Attr & (AttrReparsePoint | AttrDirectory)) == 0 && (si.SizeHigh != 0 || si.SizeLow != 0); } } ` +
 	`p = Path.Combine(p, parts[parts.Length - 1]); ` +
-	`SafeFileHandle f = Open(p, GenericRead, OpenReparsePoint | BackupSemantics, keep, out err); ` +
-	`if (f.IsInvalid) { if (Gone(err)) { return "MISSING"; } if (Busy(err)) { return "CHANGED"; } throw new IOException("open " + p + ": " + err); } ` +
+	`SafeFileHandle f = Open(p, GenericRead, OpenReparsePoint | BackupSemantics, keep, out err, share); ` +
+	`if (f.IsInvalid) { if (Gone(err)) { return hasStderr ? "MISSING|true" : "MISSING"; } if (Busy(err)) { return "CHANGED"; } throw new IOException("open " + p + ": " + err); } ` +
 	`Bhfi fi = Info(f); if ((fi.Attr & AttrReparsePoint) != 0) { return "LINK"; } if ((fi.Attr & AttrDirectory) != 0) { return "DIR"; } if (GetFileType(f) != FileTypeDisk) { return "OTHER"; } ` +
-	`byte[] buf = new byte[max + 1]; int n = 0; FileStream fs = new FileStream(f, FileAccess.Read, 1); ` +
+	`FileStream fs = new FileStream(f, FileAccess.Read, 1); long size = tail ? fs.Length : 0; ` +
+	`byte[] buf = tail ? new byte[(int)Math.Min(size, max)] : new byte[max + 1]; int n = 0; ` +
+	`if (tail) { fs.Seek(Math.Max(0, size - max), SeekOrigin.Begin); } ` +
 	`while (n < buf.Length) { int r = fs.Read(buf, n, buf.Length - n); if (r <= 0) { break; } n += r; } ` +
-	`SafeFileHandle again = Open(p, ReadAttributes, OpenReparsePoint | BackupSemantics, keep, out err); if (again.IsInvalid) { return "CHANGED"; } ` +
+	`SafeFileHandle again = Open(p, ReadAttributes, OpenReparsePoint | BackupSemantics, keep, out err, share); if (again.IsInvalid) { return "CHANGED"; } ` +
 	`Bhfi ai = Info(again); ` +
 	`if ((ai.Attr & (AttrReparsePoint | AttrDirectory)) != 0 || ai.Vol != fi.Vol || ai.IdxHigh != fi.IdxHigh || ai.IdxLow != fi.IdxLow) { return "CHANGED"; } ` +
+	`if (tail) { return "TAIL|" + size + "|" + hasStderr + "|" + Convert.ToBase64String(buf, 0, n); } ` +
 	`Data = new byte[n]; Array.Copy(buf, Data, n); return "FILE"; ` +
 	`} finally { for (int k = keep.Count - 1; k >= 0; k--) { keep[k].Dispose(); } } } }`
 
@@ -422,7 +447,7 @@ func windowsNoFollowReadScript(wd string, parts []string, maxBytes int64) string
 	}
 	return fmt.Sprintf(
 		"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "+
-			"try { Add-Type -TypeDefinition %s; $s = [QfNoFollow]::Read(%s, [string[]]@(%s), %d) } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 4 }; "+
+			"try { Add-Type -TypeDefinition %s; $s = [QfNoFollow]::Read(%s, [string[]]@(%s), %d, $false, '') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 4 }; "+
 			"if ($s -eq 'FILE') { [Console]::Write('FILE' + [char]10); [Console]::Write([System.Text.Encoding]::UTF8.GetString([QfNoFollow]::Data)) } else { Write-Output $s }",
 		psSafeExpr(windowsNoFollowSource), psSafeExpr(wd), strings.Join(items, ", "), maxBytes,
 	)

@@ -926,8 +926,88 @@
     return { weekly, short, drop: round(drop), start: round(drop + ratio) };
   }
 
+  function isFinalLogStatus(status) {
+    return status === "done" || status === "failed" || status === "cancelled";
+  }
+
+  function stripLogANSI(content) {
+    return content.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+  }
+
+  function createJobLogController({ status, fetchLog, render, onFinal, visibility,
+    pollIntervalMs = 2000, schedule = setTimeout, unschedule = clearTimeout }) {
+    let active = true;
+    let stream = "stdout";
+    let timer;
+    let request;
+    let data;
+    let failed = false;
+
+    function paint() {
+      render({ status, stream, data, failed, paused: visibility.hidden || failed });
+    }
+
+    async function refresh() {
+      if (!active) return;
+      unschedule(timer);
+      if (request) request.abort();
+      const current = new AbortController();
+      request = current;
+      try {
+        const next = await fetchLog(stream, current.signal);
+        if (!active || current !== request) return;
+        const becameFinal = status === "claimed" && isFinalLogStatus(next.job_status);
+        status = next.job_status;
+        data = next;
+        failed = false;
+        paint();
+        if (becameFinal) onFinal();
+      } catch (_err) {
+        if (!active || current !== request) return;
+        failed = true;
+        paint();
+      } finally {
+        if (active && current === request) {
+          request = undefined;
+          if (status === "claimed" && !visibility.hidden) {
+            timer = schedule(refresh, failed ? pollIntervalMs * 2 : pollIntervalMs);
+          }
+        }
+      }
+    }
+
+    function visibilityChanged() {
+      unschedule(timer);
+      paint();
+      if (!visibility.hidden && status === "claimed" && !request) void refresh();
+    }
+
+    visibility.addEventListener("visibilitychange", visibilityChanged);
+    paint();
+    void refresh();
+    return {
+      refresh,
+      select(next) {
+        if (next === stream) return;
+        stream = next;
+        data = undefined;
+        failed = false;
+        paint();
+        void refresh();
+      },
+      stop() {
+        active = false;
+        unschedule(timer);
+        if (request) request.abort();
+        visibility.removeEventListener("visibilitychange", visibilityChanged);
+      }
+    };
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
+      createJobLogController,
+      stripLogANSI,
       detectPreferredDirection: detectPreferredDirection,
       resolveDirection: resolveDirection,
       buildJobForest: buildJobForest,
@@ -973,6 +1053,7 @@
     // renderSeq changes whenever the view is redrawn by the user; a background
     // refresh started before that is discarded.
     renderSeq: 0,
+    jobLogController: null,
     rendering: 0,
     viewDirty: false,
     flatPages: 1,
@@ -1241,6 +1322,7 @@ function formatTime(iso) {
   }
 
   function showAuthGate(errorMessage) {
+    stopJobLog();
     state.authenticated = false;
     dom.app.hidden = true;
     dom.authGate.hidden = false;
@@ -1287,6 +1369,7 @@ function formatTime(iso) {
     }
 
     if (resp.status === 401) {
+      if (opts.signal) opts.signal.throwIfAborted();
       const msg = (data && data.error) ? data.error : L("auth.required");
       showAuthGate(msg);
       const err = i18nError(msg);
@@ -1398,6 +1481,7 @@ function formatTime(iso) {
   }
 
   async function renderCurrentRoute() {
+    stopJobLog();
     if (!hasCredentialsConfigured()) {
       showAuthGate("");
       return;
@@ -1409,6 +1493,7 @@ function formatTime(iso) {
     updateActiveNav(route.name);
 
     state.renderSeq += 1;
+    const seq = state.renderSeq;
     state.rendering += 1;
     state.viewDirty = false;
     try {
@@ -1448,7 +1533,7 @@ function formatTime(iso) {
       }
       state.authenticated = true;
     } catch (err) {
-      if (err && err.status === 401) {
+      if (seq !== state.renderSeq || (err && err.status === 401)) {
         return;
       }
       dom.app.replaceChildren(
@@ -2370,7 +2455,138 @@ function formatTime(iso) {
   }
 
   // ==================== 3. Job Detail (/ui/jobs/{id}) ====================
-  async function renderJobDetail(rawID) {
+  function stopJobLog() {
+    if (state.jobLogController) state.jobLogController.stop();
+    state.jobLogController = null;
+  }
+
+  function buildJobLogPanel(job) {
+    const path = "/jobs/" + job.id + "/log";
+    const badge = el("span", { className: "badge" });
+    const notices = el("div", { className: "log-meta" });
+    const output = el("pre", { className: "log-viewer", role: "log",
+      "aria-live": "off", "aria-label": L("detail.outputLog"), tabindex: "0" });
+    let controller;
+    let following = true;
+    let hasStderr = false;
+    function follow(value) {
+      following = value;
+      followButton.setAttribute("aria-pressed", String(value));
+    }
+    function scrollToTail() {
+      output.scrollTop = output.scrollHeight;
+    }
+    const followButton = el("button", { type: "button", className: "btn",
+      text: L("detail.logFollow"), "aria-pressed": "true", onClick() {
+        follow(!following);
+        if (following) scrollToTail();
+      } });
+    output.addEventListener("scroll", function () {
+      follow(output.scrollHeight - output.scrollTop - output.clientHeight <= 24);
+    });
+    const stdout = el("button", { type: "button", className: "btn",
+      text: L("detail.logStdout"), onClick() { controller.select("stdout"); } });
+    const stderr = el("button", { type: "button", className: "btn",
+      text: L("detail.logStderr"), onClick() { controller.select("stderr"); } });
+    const streams = el("div", { role: "group", "aria-label": L("detail.logStream"), hidden: true }, [stdout, stderr]);
+    const panel = el("section", { className: "section card job-log" }, [
+      el("div", { className: "log-header" }, [
+        el("h2", { className: "section-title", text: L("detail.outputLog") }),
+        badge,
+        el("div", { className: "log-controls" }, [
+          streams, followButton,
+          el("button", { type: "button", className: "btn", text: L("detail.logRefresh"),
+            onClick() { void controller.refresh(); } })
+        ])
+      ]),
+      notices,
+      output
+    ]);
+
+    function render({ status, stream, data, failed, paused }) {
+      const final = isFinalLogStatus(status);
+      const available = data && data.available;
+      const key = status === "claimed" ? (paused ? "logPaused" : "logLive")
+        : final ? "logFinal" : available ? "logPrevious" : "";
+      badge.hidden = !key;
+      badge.classList.toggle("badge-live", key === "logLive");
+      const labels = {
+        logLive: L("detail.logLive"), logPaused: L("detail.logPaused"),
+        logFinal: L("detail.logFinal"), logPrevious: L("detail.logPrevious")
+      };
+      i18n.setText(badge, labels[key] || "");
+      if (data && stream === "stdout") hasStderr = data.has_stderr;
+      streams.hidden = !hasStderr;
+      stdout.setAttribute("aria-pressed", String(stream === "stdout"));
+      stderr.setAttribute("aria-pressed", String(stream === "stderr"));
+
+      const messages = [];
+      if (data && data.truncated) {
+        messages.push(L("detail.logTruncated", {
+          tail: Math.ceil(Math.min(data.size_bytes, 65536) / 1024),
+          size: Math.ceil(data.size_bytes / 1024)
+        }));
+      }
+      if (data && data.source === "result_text") messages.push(L("detail.logResultFallback"));
+      if (failed) messages.push(L("detail.logError"));
+      notices.replaceChildren(...messages.map((message) => el("div", { text: message })));
+      notices.hidden = messages.length === 0;
+
+      if (available && data.content) {
+        const text = stripLogANSI(data.content);
+        if (output.textContent !== text || output.dataset.empty) {
+          delete output.dataset.empty;
+          i18n.setText(output, text);
+          if (following) scrollToTail();
+        }
+      } else {
+        const empty = !data && !failed ? "logLoading" : status === "claimed" ? "logWaiting"
+          : final || available ? "logEmpty" : "logNotStarted";
+        if (output.dataset.empty !== empty) {
+          output.dataset.empty = empty;
+          const messages = {
+            logLoading: L("detail.logLoading"), logWaiting: L("detail.logWaiting"),
+            logEmpty: L("detail.logEmpty"), logNotStarted: L("detail.logNotStarted")
+          };
+          i18n.setText(output, messages[empty]);
+        }
+      }
+    }
+
+    return {
+      panel,
+      start() {
+        controller = createJobLogController({
+          status: job.status,
+          visibility: document,
+          async fetchLog(stream, signal) {
+            const res = await apiFetch(path + "?stream=" + stream, { signal });
+            if (!res.ok || !res.data || typeof res.data.job_status !== "string") {
+              throw new Error("job log request failed");
+            }
+            return res.data;
+          },
+          render,
+          onFinal() {
+            void renderJobDetail(String(job.id), panel).catch((err) => {
+              if (panel.isConnected && (!err || err.status !== 401)) {
+                showBanner("error", errorAlert("detail.fetchFailed", err));
+              }
+            });
+          }
+        });
+        state.jobLogController = controller;
+      }
+    };
+  }
+
+  async function renderJobDetail(rawID, existingLogPanel) {
+    const seq = state.renderSeq;
+    function stale() {
+      return seq !== state.renderSeq || dom.app.hidden ||
+        (existingLogPanel && !existingLogPanel.isConnected);
+    }
+    if (!existingLogPanel) stopJobLog();
     const jobID = Number(rawID);
     if (!Number.isInteger(jobID) || jobID <= 0) {
       dom.app.replaceChildren(
@@ -2380,9 +2596,10 @@ function formatTime(iso) {
       return;
     }
 
-    setLoading(L("common.jobLabel", { id: jobID }));
+    if (!existingLogPanel) setLoading(L("common.jobLabel", { id: jobID }));
 
     const [jobRes, metaRes] = await Promise.all([apiFetch("/jobs/" + jobID), apiFetch("/meta")]);
+    if (stale()) return;
     if (metaRes.ok) state.meta = metaRes.data;
     if (!jobRes.ok) {
       throw i18nError(errorMessageFromResp(jobRes, "detail.fetchFailed", { id: jobID }));
@@ -2393,6 +2610,7 @@ function formatTime(iso) {
       apiFetch("/gate/decisions?job_id=" + jobID + "&limit=50"),
       fetchFullJobChain(job, apiFetch)
     ]);
+    if (stale()) return;
     const chainJobs = chainResult.jobs;
 
     const children = chainJobs
@@ -2564,7 +2782,8 @@ function formatTime(iso) {
     }
     childrenSectionNodes.push(buildJobsTable(children, childrenEmptyText));
 
-    dom.app.replaceChildren(
+    const jobLog = existingLogPanel ? null : buildJobLogPanel(job);
+    const beforeLog = [
       el("div", { className: "page-header" }, [
         el("h1", {
           text: function () {
@@ -2577,7 +2796,9 @@ function formatTime(iso) {
         ])
       ]),
       overviewCard,
-      miniChainSection,
+      miniChainSection
+    ].filter(Boolean);
+    const afterLog = [
       el("section", { className: "section card" }, [
         el("h2", { className: "section-title", text: L("detail.instructions") }),
         el("pre", { text: job.instructions || L("common.emptyText") })
@@ -2603,7 +2824,18 @@ function formatTime(iso) {
         el("h2", { className: "section-title", text: L("detail.deliveryRecord") }),
         deliverySummary
       ])
-    );
+    ];
+    if (existingLogPanel) {
+      // Keep the output node mounted so final metadata cannot disturb scroll or selection.
+      for (const node of Array.from(dom.app.childNodes)) {
+        if (node !== existingLogPanel) node.remove();
+      }
+      existingLogPanel.before(...beforeLog);
+      existingLogPanel.after(...afterLog);
+    } else {
+      dom.app.replaceChildren(...beforeLog, jobLog.panel, ...afterLog);
+      jobLog.start();
+    }
   }
 
   // ==================== 4. New Job Form (/ui/jobs/new) ====================

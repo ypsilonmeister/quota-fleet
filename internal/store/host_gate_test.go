@@ -441,3 +441,19 @@ func TestHostGateOutageKeepsJobsOnOriginalHostUntilRecovery(t *testing.T) {
 		t.Fatalf("same job was not released on its original host: %#v %v %v", job, ok, err)
 	}
 }
+
+func TestJobLaunchAttempt(t *testing.T) {
+	ctx := context.Background()
+	st := hostGateTestStore(t, filepath.Join(t.TempDir(), "fleet.db"), "report-only", true)
+	job := hostGateJob(t, st, "tracked-log", "a", nil)
+	if token, tracked, err := st.JobLaunchAttempt(ctx, job.ID); token != "" || tracked || err != nil {
+		t.Fatalf("missing attempt = %q, %t, %v", token, tracked, err)
+	}
+	job = hostGateClaim(t, st, job.ID, 1)
+	if err := st.BeginLaunch(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if token, tracked, err := st.JobLaunchAttempt(ctx, job.ID); token != job.ClaimedBy || !tracked || err != nil {
+		t.Fatalf("recorded attempt = %q, %t, %v", token, tracked, err)
+	}
+}

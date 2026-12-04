@@ -224,3 +224,12 @@ func (s *Store) PreparationNeedsInspection(job *Job) bool {
 	host := s.config.Hosts[job.Host]
 	return !host.HostGateProbes() && (job.WorktreeSpec != nil || host.OwnerFixup)
 }
+
+// JobLaunchAttempt returns the token and tracking flag for the last recorded launch attempt.
+func (s *Store) JobLaunchAttempt(ctx context.Context, jobID int64) (token string, tracked bool, err error) {
+	err = s.readDB.QueryRowContext(ctx, `SELECT token, tracked FROM host_gate_attempts WHERE job_id = ?`, jobID).Scan(&token, &tracked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return token, tracked, err
+}

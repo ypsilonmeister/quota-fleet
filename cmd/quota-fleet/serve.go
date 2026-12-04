@@ -208,6 +208,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 	if p, ok := execAdapter.(adapter.WorkdirFileAccessProvider); ok {
 		workdirAccess = p
 	}
+	jobLogReader, _ := execAdapter.(adapter.JobLogReader)
 	apiSrv := api.NewServer(st, api.Options{
 		ReviewGateEnabled: cfg.ReviewGate.Enabled,
 		ReviewJudge:       decisionClient,
@@ -241,6 +242,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		HostAccess:    hostAccess,
 		PRReader:      runtime.NewResumePRReader(cfg),
 		WorkdirAccess: workdirAccess,
+		JobLogReader:  jobLogReader,
 	})
 
 	httpSrv := &http.Server{

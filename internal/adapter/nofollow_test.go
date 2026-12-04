@@ -209,7 +209,7 @@ func TestLinuxNoFollowReadRaces(t *testing.T) {
 
 func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 	parts := strings.Split(nfRel, "/")
-	run := func(t *testing.T, wd string, hooks linuxNoFollowTestHooks) NoFollowRead {
+	run := func(t *testing.T, wd string, hooks linuxNoFollowOptions) NoFollowRead {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -241,7 +241,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 	t.Run("FIFO swapped in after the check does not block", func(t *testing.T) {
 		wd, _ := nfSetup(t)
 		p := filepath.Join(wd, nfRel)
-		rd := run(t, wd, linuxNoFollowTestHooks{beforeOpen: "rm -f " + q(p) + " && mkfifo " + q(p)})
+		rd := run(t, wd, linuxNoFollowOptions{beforeOpen: "rm -f " + q(p) + " && mkfifo " + q(p)})
 		if !rd.Changed || rd.Data != nil {
 			t.Fatalf("%+v", rd)
 		}
@@ -249,7 +249,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 	t.Run("FIFO swapped in and the file renamed back after the read", func(t *testing.T) {
 		wd, _ := nfSetup(t)
 		p := filepath.Join(wd, nfRel)
-		rd := run(t, wd, linuxNoFollowTestHooks{
+		rd := run(t, wd, linuxNoFollowOptions{
 			beforeOpen: "mv " + q(p) + " " + q(p+".saved") + " && mkfifo " + q(p),
 			afterRead:  "rm -f " + q(p) + " && mv " + q(p+".saved") + " " + q(p),
 		})
@@ -260,7 +260,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 	t.Run("link swapped in after the check is refused by the open", func(t *testing.T) {
 		wd, outside := nfSetup(t)
 		p := filepath.Join(wd, nfRel)
-		rd := run(t, wd, linuxNoFollowTestHooks{beforeOpen: "rm -f " + q(p) + " && ln -s " + q(filepath.Join(outside, "2", "verdict.json")) + " " + q(p)})
+		rd := run(t, wd, linuxNoFollowOptions{beforeOpen: "rm -f " + q(p) + " && ln -s " + q(filepath.Join(outside, "2", "verdict.json")) + " " + q(p)})
 		if !rd.Changed || rd.Data != nil {
 			t.Fatalf("%+v", rd)
 		}
@@ -268,7 +268,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 	t.Run("another regular file renamed in and back around the read", func(t *testing.T) {
 		wd, _ := nfSetup(t)
 		p := filepath.Join(wd, nfRel)
-		rd := run(t, wd, linuxNoFollowTestHooks{
+		rd := run(t, wd, linuxNoFollowOptions{
 			beforeOpen: "mv " + q(p) + " " + q(p+".saved") + " && printf swapped > " + q(p),
 			afterRead:  "mv " + q(p+".saved") + " " + q(p),
 		})
@@ -279,7 +279,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 	t.Run("file renamed away and back during the read", func(t *testing.T) {
 		wd, _ := nfSetup(t)
 		p := filepath.Join(wd, nfRel)
-		rd := run(t, wd, linuxNoFollowTestHooks{afterRead: "mv " + q(p) + " " + q(p+".x") + " && mv " + q(p+".x") + " " + q(p)})
+		rd := run(t, wd, linuxNoFollowOptions{afterRead: "mv " + q(p) + " " + q(p+".x") + " && mv " + q(p+".x") + " " + q(p)})
 		if !rd.Changed || rd.Data != nil {
 			t.Fatalf("%+v", rd)
 		}
@@ -287,7 +287,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 	t.Run("parent swapped to a link and back: the pinned directory is read", func(t *testing.T) {
 		wd, outside := nfSetup(t)
 		parent := filepath.Join(wd, ".qf-chain/run")
-		rd := run(t, wd, linuxNoFollowTestHooks{
+		rd := run(t, wd, linuxNoFollowOptions{
 			beforeOpen: "mv " + q(parent) + " " + q(parent+".saved") + " && ln -s " + q(outside) + " " + q(parent),
 			afterRead:  "rm -f " + q(parent) + " && mv " + q(parent+".saved") + " " + q(parent),
 		})
@@ -301,7 +301,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 	t.Run("parent left as a link after the read", func(t *testing.T) {
 		wd, outside := nfSetup(t)
 		parent := filepath.Join(wd, ".qf-chain/run")
-		rd := run(t, wd, linuxNoFollowTestHooks{
+		rd := run(t, wd, linuxNoFollowOptions{
 			beforeOpen: "mv " + q(parent) + " " + q(parent+".saved") + " && ln -s " + q(outside) + " " + q(parent),
 		})
 		if !rd.Changed || rd.Data != nil {
@@ -311,7 +311,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 	t.Run("regular file swapped in between the check and the open is not read", func(t *testing.T) {
 		wd, _ := nfSetup(t)
 		p := filepath.Join(wd, nfRel)
-		rd := run(t, wd, linuxNoFollowTestHooks{
+		rd := run(t, wd, linuxNoFollowOptions{
 			beforeOpen: "mv " + q(p) + " " + q(p+".saved") + " && printf swapped > " + q(p),
 		})
 		if !rd.Changed || rd.Data != nil {
@@ -322,7 +322,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 		wd, _ := nfSetup(t)
 		p := filepath.Join(wd, nfRel)
 		// The writer keeps the FIFO open with data in it, so a read would return bytes.
-		rd := run(t, wd, linuxNoFollowTestHooks{
+		rd := run(t, wd, linuxNoFollowOptions{
 			beforeOpen: "rm -f " + q(p) + " && mkfifo " + q(p) + " && { (exec 3<>" + q(p) + "; printf fifo-data >&3; sleep 2) >/dev/null 2>&1 & } && sleep 0.2",
 		})
 		if !rd.Changed || rd.Data != nil {
@@ -332,7 +332,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 	t.Run("file content rewritten during the read", func(t *testing.T) {
 		wd, _ := nfSetup(t)
 		p := filepath.Join(wd, nfRel)
-		rd := run(t, wd, linuxNoFollowTestHooks{afterRead: "printf rewritten-and-longer > " + q(p)})
+		rd := run(t, wd, linuxNoFollowOptions{afterRead: "printf rewritten-and-longer > " + q(p)})
 		if !rd.Changed || rd.Data != nil {
 			t.Fatalf("%+v", rd)
 		}
@@ -344,7 +344,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 		if err := syscall.Mkfifo(p, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if rd := run(t, wd, linuxNoFollowTestHooks{}); rd.IsRegular || rd.Data != nil || !rd.Exists {
+		if rd := run(t, wd, linuxNoFollowOptions{}); rd.IsRegular || rd.Data != nil || !rd.Exists {
 			t.Fatalf("%+v", rd)
 		}
 	})
@@ -354,7 +354,7 @@ func testLinuxNoFollowReadRaces(t *testing.T, interp string) {
 		if err := os.WriteFile(filepath.Join(wd, nfRel), []byte(want), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if rd := run(t, wd, linuxNoFollowTestHooks{}); string(rd.Data) != want {
+		if rd := run(t, wd, linuxNoFollowOptions{}); string(rd.Data) != want {
 			t.Fatalf("data %q", rd.Data)
 		}
 	})
@@ -419,7 +419,7 @@ func TestWindowsNoFollowReadScript(t *testing.T) {
 	for _, want := range []string{
 		"4096", "new byte[max + 1]", // bound
 		"OpenReparsePoint = 0x00200000",                      // the open does not follow a reparse point
-		"CreateFileW(p, access, ShareRead,",                  // no FILE_SHARE_DELETE/WRITE: pinned path
+		"out int err, uint share = ShareRead)",               // no FILE_SHARE_DELETE/WRITE: pinned path
 		"GetFileType(f) != FileTypeDisk",                     // only disk files
 		"ai.IdxHigh != fi.IdxHigh || ai.IdxLow != fi.IdxLow", // handle and path identity
 	} {
