@@ -917,6 +917,15 @@
     return spec;
   }
 
+  function computePoolRatioPoints(weekly, short, ratio) {
+    const clamp = (value) => Math.max(0, Math.min(100, value));
+    const round = (value) => Math.round(clamp(value) * 10000) / 10000;
+    weekly = clamp(weekly);
+    short = clamp(short);
+    const drop = weekly - ratio * short / 100;
+    return { weekly, short, drop: round(drop), start: round(drop + ratio) };
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       detectPreferredDirection: detectPreferredDirection,
@@ -944,6 +953,7 @@
       formatShortResetTime: formatShortResetTime,
       formatPoolResetLabels: formatPoolResetLabels,
       buildPoolBarSpec: buildPoolBarSpec,
+      computePoolRatioPoints: computePoolRatioPoints,
       renderPoolBars: renderPoolBars
     };
   }
@@ -1564,17 +1574,23 @@ function formatTime(iso) {
 
     const { percent, window, segments, ratio } = spec.short;
     const connector = poolBarSVG("pool-bar-connector", 48);
-    connector.append(poolBarLine("pool-connector-line", 0, 0, 48));
     let dot, caption;
     if (ratio !== null) {
-      connector.append(poolBarLine("pool-ratio-line", ratio, 100, 48));
+      const { weekly, short, drop, start } = computePoolRatioPoints(spec.weekly, percent, ratio);
+      connector.append(
+        poolBarLine("pool-window-line", start, 100, 48),
+        poolBarLine("pool-ratio-line", drop, 0, 48),
+        poolBarLine("pool-ratio-line", weekly, short, 48)
+      );
       dot = el("span", { className: "pool-ratio-dot", "aria-hidden": "true" });
-      dot.style.left = ratio + "%";
+      dot.style.left = drop + "%";
       caption = el("span", {
         className: ratio > 20 ? "pool-ratio-caption pool-ratio-caption-left" : "pool-ratio-caption",
         title: pool.short_weekly_ratio_source,
         text: L("dashboard.shortRatioHint", { window: window, ratio: ratio })
       });
+    } else {
+      connector.append(poolBarLine("pool-connector-line", 0, 0, 48));
     }
     bars.append(
       el("div", { className: "pool-bar-connector-wrap" }, [connector, dot, caption]),

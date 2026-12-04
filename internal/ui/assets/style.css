@@ -738,6 +738,12 @@ html[data-direction="ledger"] .pool-bars {
   stroke-width: 1.5;
 }
 
+.pool-window-line {
+  stroke: var(--pool-connector-stroke);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
 .pool-ratio-line {
   stroke: var(--pool-ratio-color);
   stroke-width: 2;
@@ -755,7 +761,9 @@ html[data-direction="ledger"] .pool-bars {
 
 .pool-ratio-caption {
   position: absolute;
-  inset: 0 6px auto auto;
+  inset: 4px 6px auto auto;
+  padding-inline: 2px;
+  background: var(--surface);
   color: var(--text);
   font-size: 11px;
   line-height: 14px;
