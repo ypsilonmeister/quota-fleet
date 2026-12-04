@@ -129,6 +129,7 @@ type Config struct {
 	Notifier            NotifierConfig         `yaml:"notifier"`
 	Selector            SelectorConfig         `yaml:"selector"`
 	Chains              ChainsConfig           `yaml:"chains"`
+	StateChecks         StateChecksConfig      `yaml:"state_checks"`
 }
 
 // Chain run defaults (docs/22).
@@ -847,6 +848,9 @@ func (c *Config) Validate() error {
 		errs = append(errs, err)
 	}
 	if err := c.validateChainPublish(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.validateStateChecks(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := c.validateRequeue(); err != nil {

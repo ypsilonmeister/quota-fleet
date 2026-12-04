@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/agentver"
@@ -53,6 +54,9 @@ type JobDTO struct {
 	RateLimitRetries int        `json:"rate_limit_retries,omitempty"`
 	RetryAfter       *time.Time `json:"retry_after,omitempty"`
 	OnRateLimit      string     `json:"on_rate_limit,omitempty"`
+
+	// StateCheckEvidence is set only on GET /jobs/{id} for an allowed token (docs/25).
+	StateCheckEvidence []json.RawMessage `json:"state_check_evidence,omitempty"`
 }
 
 func toJobDTO(j *store.Job) *JobDTO {
@@ -120,6 +124,9 @@ func cloneWorktreeSpec(spec *store.WorktreeSpec) *store.WorktreeSpec {
 
 // CreateJobRequest is the JSON request body for POST /jobs.
 type CreateJobRequest struct {
+	// StateChecks are optional GitHub state conditions (docs/25), parsed strictly.
+	StateChecks json.RawMessage `json:"state_checks,omitempty"`
+
 	RequestID          string              `json:"request_id"`
 	Title              string              `json:"title"`
 	Draft              bool                `json:"draft"`
@@ -339,7 +346,7 @@ func toHeldJobDTO(h *store.HeldJob, now time.Time) *HeldJobDTO {
 		RequestID:       h.RequestID,
 		Status:          string(h.Status),
 		Pool:            h.Pool,
-		Payload:         h.Payload,
+		Payload:         publicPayload(h.Payload),
 		Reason:          h.Reason,
 		SnapshotSummary: h.SnapshotSummary,
 		ReleasedJobID:   h.ReleasedJobID,
@@ -367,6 +374,12 @@ func toHeldJobDTO(h *store.HeldJob, now time.Time) *HeldJobDTO {
 	dto.ChainRunID = h.ChainRunID
 	dto.ChainSeq = h.ChainSeq
 	return dto
+}
+
+// publicPayload keeps declared state checks and their registrant out of hold listings.
+func publicPayload(p store.CreateJobParams) store.CreateJobParams {
+	p.StateChecks, p.StateCheckBy = nil, ""
+	return p
 }
 
 func toHeldJobDTOs(items []*store.HeldJob, now time.Time) []*HeldJobDTO {

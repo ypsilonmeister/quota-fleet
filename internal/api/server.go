@@ -495,6 +495,15 @@ func (s *Server) requireScope(scope string, next http.HandlerFunc) http.HandlerF
 
 func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	var req CreateJobRequest
+	var body []byte
+	if r.Body != nil {
+		var err error
+		if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes)); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON body: %v", err))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	if err := decodeJSON(w, r, &req, false); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -539,6 +548,31 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	if err := store.ValidateOnRateLimit(admReq.Params.OnRateLimit); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// docs/25: authorization of the declared and of the already registered repositories
+	// comes before any request_id lookup returns a row.
+	stateChecks, err := parseJobStateChecks(body, req.StateChecks)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(stateChecks) > 0 {
+		if !s.authorizeStateRepos(w, r, stateChecks.Repos()) {
+			return
+		}
+		admReq.Params.StateChecks, admReq.Params.StateCheckBy = stateChecks, createdBy
+	}
+	if strings.TrimSpace(req.RequestID) != "" {
+		repos, err := s.existingStateRepos(r.Context(), req.RequestID, strings.TrimSpace(req.RequestID))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if len(repos) > 0 {
+			if !s.authorizeStateRepos(w, r, repos) {
+				return
+			}
+		}
 	}
 	// Issue #34: checked before the Selector and the Gate, so an invalid workdir never
 	// creates a hold, a gate decision or a job. The rule applies to new registrations only:
@@ -693,6 +727,9 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 
 	// Idempotency #1: if a job already exists for request_id, return it immediately without holding.
 	if existingJob, err := s.store.GetJobByRequestID(ctx, reqID); err == nil {
+		if !s.matchExistingJob(w, ctx, existingJob.ID, params) {
+			return
+		}
 		writeJSON(w, http.StatusOK, CreateJobResponse{
 			Job:     toJobDTO(existingJob),
 			Created: false,
@@ -705,6 +742,10 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 
 	// Idempotency #2: if a held_jobs entry already exists for request_id, return it without duplicate holds.
 	if existingHeld, err := s.store.GetHeldJobByRequestID(ctx, reqID); err == nil {
+		if err := store.MatchStateChecks(existingHeld.Payload.StateChecks, existingHeld.Payload.StateCheckBy, params); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		switch existingHeld.Status {
 		case store.HeldStatusHeld:
 			writeJSON(w, http.StatusAccepted, HoldJobResponse{
@@ -771,6 +812,9 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 			switch {
 			case errors.Is(err, store.ErrJobAlreadyExists):
 				if existingJob, jerr := s.store.GetJobByRequestID(ctx, reqID); jerr == nil {
+					if !s.matchExistingJob(w, ctx, existingJob.ID, params) {
+						return
+					}
 					writeJSON(w, http.StatusOK, CreateJobResponse{
 						Job:     toJobDTO(existingJob),
 						Created: false,
@@ -822,6 +866,9 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 			}
 			return
 		}
+		if !s.matchExistingJob(w, ctx, job.ID, params) {
+			return
+		}
 		writeJSON(w, http.StatusOK, CreateJobResponse{Job: toJobDTO(job), Created: false})
 		return
 	}
@@ -856,6 +903,8 @@ func (s *Server) writeCreateJobError(w http.ResponseWriter, err error) {
 		errors.Is(err, store.ErrParentNotFound),
 		errors.Is(err, store.ErrParentTerminal):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, http.StatusConflict, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
@@ -1169,6 +1218,10 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := toJobDTO(job)
 	dto.HostGate = info[job.ID]
+	if dto.StateCheckEvidence, err = s.stateEvidence(r, job.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, dto)
 }
 

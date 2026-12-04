@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
+	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 )
 
 // Status represents one of the 7 job lifecycle states.
@@ -168,6 +169,11 @@ type CreateJobParams struct {
 
 	// OnRateLimit is the per-job rate-limit policy (Issue #56): "" | "requeue" | "fail".
 	OnRateLimit string `json:"on_rate_limit,omitempty"`
+
+	// StateChecks are the GitHub state acceptance checks (docs/25), ANDed with
+	// AcceptanceCriteria. StateCheckBy is the token name that registered them.
+	StateChecks  statecheck.List `json:"state_checks,omitempty"`
+	StateCheckBy string          `json:"state_check_by,omitempty"`
 }
 
 // CompleteResult holds the outcome of Complete.

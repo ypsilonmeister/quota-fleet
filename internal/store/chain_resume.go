@@ -183,17 +183,22 @@ func (s *Store) CompleteWithEvidence(ctx context.Context, jobID int64, claimToke
 		return s.Complete(ctx, jobID, claimToken, resultText)
 	}
 	return s.complete(ctx, jobID, claimToken, resultText, func(conn *sql.Conn) error {
-		for _, r := range reports {
-			if _, err := conn.ExecContext(ctx, `INSERT INTO chain_report_digests (job_id, name, sha256, size) VALUES (?, ?, ?, ?)`,
-				jobID, r.Name, r.SHA256, r.Size); err != nil {
-				return err
-			}
-		}
-		if artifact == nil {
-			return nil
-		}
-		return insertChainArtifactTx(ctx, conn, jobID, artifact)
+		return insertEvidenceTx(ctx, conn, jobID, artifact, reports)
 	})
+}
+
+// insertEvidenceTx writes the report digests and artifact of a completing job.
+func insertEvidenceTx(ctx context.Context, conn *sql.Conn, jobID int64, artifact *ChainArtifact, reports []ChainReportDigest) error {
+	for _, r := range reports {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO chain_report_digests (job_id, name, sha256, size) VALUES (?, ?, ?, ?)`,
+			jobID, r.Name, r.SHA256, r.Size); err != nil {
+			return err
+		}
+	}
+	if artifact == nil {
+		return nil
+	}
+	return insertChainArtifactTx(ctx, conn, jobID, artifact)
 }
 
 func (s *Store) chainReportDigests(ctx context.Context, jobID int64) (map[string]ChainReportDigest, error) {

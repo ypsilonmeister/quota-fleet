@@ -288,6 +288,12 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 			return nil, err
 		}
 	}
+	if run.DefinitionVersion != 2 {
+		snap.StateTarget, err = queryChainStateTarget(ctx, q, run.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	resumedFirstRound := run.ResumedFromRunID != "" && step.Round == 1
 	if run.DefinitionVersion == 2 && (step.Step == ChainStepFix || (step.Step == ChainStepReview && (step.Round > 1 || resumedFirstRound))) {
 		snap.PrevReview, err = loadPreviousReview(ctx, q, step)
@@ -979,6 +985,9 @@ func (s *Store) AdvanceChain(ctx context.Context, p AdvanceChainParams) (*Advanc
 					x.Repo != a.Repo || x.PR != snap.Target.PR || x.ExpectedSHA != a.ReviewedCommit || x.VerdictHash != a.RawSHA256 {
 					return fmt.Errorf("%w: publish plan differs from saved review", ErrConflict)
 				}
+			}
+			if err := verifyStepStateChecks(snap, decision.NextStep, p.Next.Params); err != nil {
+				return err
 			}
 			parent := snap.Job.ID
 			from := snap.Step.Seq
