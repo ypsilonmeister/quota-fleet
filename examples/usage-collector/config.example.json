@@ -41,10 +41,17 @@
       ],
       "key": "antigravity",
       "label": "ANTIGRAVITY",
+      "main_prefix": "gemini",
       "stdin_file": "./probes/probe_antigravity.py",
       "timeout": 300,
       "type": "panel_buckets"
     }
   ],
-  "timezone": "+09:00"
+  "timezone": "+09:00",
+  "v1": {
+    "output": "./usage-v1.json",
+    "publish": {
+      "command": null
+    }
+  }
 }

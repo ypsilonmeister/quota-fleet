@@ -552,9 +552,15 @@ func decodeShortV1(poolName string, raw json.RawMessage, ps *PoolSnapshot) error
 	}
 
 	if !applicable {
-		for _, forbidden := range []string{"remaining_percent", "reset_at", "reset_at_approx", "window", "weekly_ratio_percent", "weekly_ratio_source"} {
+		for _, forbidden := range []string{"remaining_percent", "reset_at", "reset_at_approx", "window"} {
 			if _, exists := fields[forbidden]; exists {
 				return fmt.Errorf("pools.%s.short must not combine applicable=false with %q", poolName, forbidden)
+			}
+		}
+		// Ratio display metadata on an inapplicable window is dropped, not rejected.
+		for _, key := range []string{"weekly_ratio_percent", "weekly_ratio_source"} {
+			if v, ok := fields[key]; ok && !isJSONNull(v) {
+				ps.ShortWeeklyRatioIgnored = append(ps.ShortWeeklyRatioIgnored, key)
 			}
 		}
 		return nil
@@ -600,25 +606,38 @@ func decodeShortV1(poolName string, raw json.RawMessage, ps *PoolSnapshot) error
 		}
 		ps.ShortWindow = w
 	}
-	if raw, ok := fields["weekly_ratio_percent"]; ok && !isJSONNull(raw) {
-		var ratio float64
-		if err := json.Unmarshal(raw, &ratio); err != nil || ratio <= 0 || ratio > 100 {
-			return fmt.Errorf("pools.%s.short.weekly_ratio_percent must be a number in (0, 100]", poolName)
-		}
-		ps.ShortWeeklyRatioPercent = &ratio
-	}
-	if raw, ok := fields["weekly_ratio_source"]; ok && !isJSONNull(raw) {
-		source, err := decodeStrictString(raw, fmt.Sprintf("pools.%s.short.weekly_ratio_source", poolName))
-		if err != nil {
-			return err
-		}
-		if !shortWeeklyRatioSourcePattern.MatchString(source) {
-			return fmt.Errorf("pools.%s.short.weekly_ratio_source must match %s", poolName, shortWeeklyRatioSourcePattern)
-		}
-		ps.ShortWeeklyRatioSource = source
-	}
+	decodeShortRatioV1(fields, ps)
 
 	return nil
+}
+
+// decodeShortRatioV1 reads the ratio display metadata. A bad value never fails the
+// snapshot: it is dropped and recorded in ShortWeeklyRatioIgnored for diagnostics.
+func decodeShortRatioV1(fields map[string]json.RawMessage, ps *PoolSnapshot) {
+	percentRaw, hasPercent := fields["weekly_ratio_percent"]
+	hasPercent = hasPercent && !isJSONNull(percentRaw)
+	sourceRaw, hasSource := fields["weekly_ratio_source"]
+	hasSource = hasSource && !isJSONNull(sourceRaw)
+
+	var ratio float64
+	if hasPercent {
+		if err := json.Unmarshal(percentRaw, &ratio); err != nil || ratio <= 0 || ratio > 100 {
+			ps.ShortWeeklyRatioIgnored = append(ps.ShortWeeklyRatioIgnored, "weekly_ratio_percent")
+		}
+	}
+	var source string
+	if hasSource {
+		s, err := decodeStrictString(sourceRaw, "weekly_ratio_source")
+		// A source without a ratio describes nothing, so it is dropped as well.
+		if err != nil || !shortWeeklyRatioSourcePattern.MatchString(s) || !hasPercent {
+			ps.ShortWeeklyRatioIgnored = append(ps.ShortWeeklyRatioIgnored, "weekly_ratio_source")
+		}
+		source = s
+	}
+	if hasPercent && len(ps.ShortWeeklyRatioIgnored) == 0 {
+		ps.ShortWeeklyRatioPercent = &ratio
+		ps.ShortWeeklyRatioSource = source
+	}
 }
 
 func isJSONNull(raw json.RawMessage) bool {

@@ -833,28 +833,128 @@ func TestParseUsageJSONV1ResetTimesPreserved(t *testing.T) {
 }
 
 func TestDecodeShortWeeklyRatio(t *testing.T) {
-	for _, raw := range []string{
-		`{"weekly_ratio_percent":0}`,
-		`{"weekly_ratio_percent":-5}`,
-		`{"weekly_ratio_percent":100.1}`,
-		`{"weekly_ratio_percent":"16"}`,
-		`{"weekly_ratio_percent":true}`,
-		`{"weekly_ratio_percent":1e400}`,
-		`{"weekly_ratio_source":"Bad source"}`,
-		`{"weekly_ratio_source":""}`,
-		`{"weekly_ratio_source":42}`,
-		`{"applicable":false,"weekly_ratio_percent":null}`,
-		`{"applicable":false,"weekly_ratio_source":null}`,
+	const pct, src = "weekly_ratio_percent", "weekly_ratio_source"
+	for _, tc := range []struct {
+		raw     string
+		ratio   float64 // 0 means dropped or absent
+		source  string
+		ignored string // comma-joined keys
+	}{
+		{`{}`, 0, "", ""},
+		{`{"weekly_ratio_percent":null,"weekly_ratio_source":null}`, 0, "", ""},
+		{`{"weekly_ratio_percent":100}`, 100, "", ""},
+		{`{"weekly_ratio_percent":15.5,"weekly_ratio_source":null}`, 15.5, "", ""},
+		{`{"weekly_ratio_percent":10,"weekly_ratio_source":"initial"}`, 10, "initial", ""},
+		{`{"weekly_ratio_source":"measured"}`, 0, "", src},
+		{`{"weekly_ratio_percent":null,"weekly_ratio_source":"measured"}`, 0, "", src},
+		{`{"weekly_ratio_percent":0}`, 0, "", pct},
+		{`{"weekly_ratio_percent":-5}`, 0, "", pct},
+		{`{"weekly_ratio_percent":100.1,"weekly_ratio_source":"measured"}`, 0, "", pct},
+		{`{"weekly_ratio_percent":"16"}`, 0, "", pct},
+		{`{"weekly_ratio_percent":true}`, 0, "", pct},
+		{`{"weekly_ratio_percent":1e400}`, 0, "", pct},
+		{`{"weekly_ratio_percent":{"v":1}}`, 0, "", pct},
+		{`{"weekly_ratio_percent":10,"weekly_ratio_source":"Bad source"}`, 0, "", src},
+		{`{"weekly_ratio_percent":10,"weekly_ratio_source":""}`, 0, "", src},
+		{`{"weekly_ratio_percent":10,"weekly_ratio_source":42}`, 0, "", src},
+		{`{"weekly_ratio_percent":0,"weekly_ratio_source":42}`, 0, "", pct + "," + src},
+		{`{"applicable":false}`, 0, "", ""},
+		{`{"applicable":false,"weekly_ratio_percent":null,"weekly_ratio_source":null}`, 0, "", ""},
+		{`{"applicable":false,"weekly_ratio_percent":10}`, 0, "", pct},
+		{`{"applicable":false,"weekly_ratio_source":"measured"}`, 0, "", src},
+		{`{"applicable":false,"weekly_ratio_percent":"x","weekly_ratio_source":42}`, 0, "", pct + "," + src},
 	} {
 		var ps PoolSnapshot
+		if err := decodeShortV1("test", json.RawMessage(tc.raw), &ps); err != nil {
+			t.Errorf("%s: %v", tc.raw, err)
+			continue
+		}
+		var got float64
+		if ps.ShortWeeklyRatioPercent != nil {
+			got = *ps.ShortWeeklyRatioPercent
+		}
+		if ignored := strings.Join(ps.ShortWeeklyRatioIgnored, ","); got != tc.ratio || ps.ShortWeeklyRatioSource != tc.source || ignored != tc.ignored {
+			t.Errorf("%s: ratio=%v source=%q ignored=%q", tc.raw, got, ps.ShortWeeklyRatioSource, ignored)
+		}
+	}
+	for _, key := range []string{"remaining_percent", "reset_at", "reset_at_approx", "window"} {
+		var ps PoolSnapshot
+		raw := `{"applicable":false,"` + key + `":null}`
 		if err := decodeShortV1("test", json.RawMessage(raw), &ps); err == nil {
 			t.Errorf("accepted %s", raw)
 		}
 	}
-	for _, raw := range []string{`{}`, `{"weekly_ratio_percent":null,"weekly_ratio_source":null}`} {
-		var ps PoolSnapshot
-		if err := decodeShortV1("test", json.RawMessage(raw), &ps); err != nil || ps.ShortWeeklyRatioPercent != nil || ps.ShortWeeklyRatioSource != "" {
-			t.Errorf("expected absent metadata for %s, got %+v, %v", raw, ps, err)
+}
+
+func TestShortWeeklyRatioFaultIsolation(t *testing.T) {
+	now := time.Date(2026, 11, 26, 20, 35, 0, 0, time.UTC)
+	body := func(short string) string {
+		return `{"schema_version":1,"generated_at":"2026-11-26T20:30:12Z","pools":{` +
+			`"p":{"measured_at":"2026-11-26T20:30:10Z","weekly":{"remaining_percent":80},"short":` + short + `},` +
+			`"q":{"measured_at":"2026-11-26T20:30:10Z","weekly":{"remaining_percent":70},"short":{"remaining_percent":60,"weekly_ratio_percent":16,"weekly_ratio_source":"measured"}}}}`
+	}
+	path := filepath.Join(t.TempDir(), "usage.json")
+	if err := os.WriteFile(path, []byte(body(`{"remaining_percent":50,"weekly_ratio_percent":1e400,"weekly_ratio_source":"secretvalue"}`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, deploy := range []bool{false, true} {
+		for _, unmeasured := range []bool{false, true} {
+			cfg := &config.Config{Pools: map[string]config.PoolConfig{"p": {Unmeasured: unmeasured}, "q": {}}}
+			res := ValidateUsageFile(ValidateOptions{File: path, Format: FormatV1, Config: cfg, Now: now, CheckDeploy: deploy})
+			found := false
+			for _, d := range res.Diagnostics {
+				if d.Code == "short_weekly_ratio_ignored" {
+					found = d.Pool == "p" && d.Severity == SeverityWarning && !strings.Contains(d.Message, "secretvalue")
+				}
+			}
+			if !found || res.ExitCode != 0 || res.Degraded {
+				t.Errorf("deploy=%v unmeasured=%v: exit=%d degraded=%v diags=%+v", deploy, unmeasured, res.ExitCode, res.Degraded, res.Diagnostics)
+			}
+		}
+	}
+	snap, err := ParseUsageJSONV1([]byte(body(`{"remaining_percent":50,"weekly_ratio_percent":0}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := snap.Pools["q"]; q.ShortWeeklyRatioPercent == nil || *q.ShortWeeklyRatioPercent != 16 {
+		t.Errorf("sibling ratio lost: %+v", q)
+	}
+	for _, short := range []string{
+		`{"remaining_percent":101,"weekly_ratio_percent":10}`,
+		`{"remaining_percent":50,"weekly_ratio_percent":10,"weekly_ratio_percent":11}`,
+	} {
+		if _, err := ParseUsageJSONV1([]byte(body(short))); err == nil {
+			t.Errorf("accepted %s", short)
+		}
+	}
+}
+
+// The fixture is the exact output of examples/usage-collector/collect.py
+// (asserted by its test_collect.py), covering first-failure and error codes.
+func TestCollectorSampleFixture(t *testing.T) {
+	data, err := os.ReadFile("testdata/collector_v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ParseUsageJSONV1(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := snap.Pools["claude"]; p.ShortWeeklyRatioPercent == nil || p.ShortWeeklyRatioSource != "initial" || len(p.ShortWeeklyRatioIgnored) != 0 {
+		t.Errorf("claude ratio: %+v", p)
+	}
+	if p := snap.Pools["codex"]; p.Status != PoolEntryStatusError || p.Error != "probe_timeout" || !p.WeeklyAbsent || !p.MeasuredAt.IsZero() {
+		t.Errorf("codex first failure: %+v", p)
+	}
+	for _, key := range []string{`"measured_at": null,`, `"weekly": null,`} {
+		broken := strings.Replace(string(data), key, "", 1)
+		if _, err := ParseUsageJSONV1([]byte(broken)); broken == string(data) || ParseErrorCode(err) != "schema_violation" {
+			t.Errorf("without %s: err=%v", key, err)
+		}
+	}
+	for _, code := range []string{"probe_timeout", "probe_command_failed", "probe_invalid_output", "probe_parse_failed", "probe_missing_pool", "probe_invalid_timestamp", "probe_failed"} {
+		if got := SanitizeCollectorError(code); got != code {
+			t.Errorf("%s redacted to %s", code, got)
 		}
 	}
 }

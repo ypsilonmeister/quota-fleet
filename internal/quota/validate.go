@@ -281,6 +281,12 @@ func validateV1Snapshot(
 			}
 		}
 
+		// Display metadata only: a warning that never degrades or blocks deployment.
+		if len(ps.ShortWeeklyRatioIgnored) > 0 {
+			addDiag(SeverityWarning, "short_weekly_ratio_ignored", name,
+				fmt.Sprintf("pools.%s.short ratio metadata ignored: %s", name, strings.Join(ps.ShortWeeklyRatioIgnored, ", ")))
+		}
+
 		if inConfig && cfgPool.Unmeasured {
 			summary.Health = string(PoolUnmeasured)
 			summary.Reason = ReasonUnmeasured

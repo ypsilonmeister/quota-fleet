@@ -102,6 +102,7 @@ type PoolSnapshot struct {
 	ShortWeeklyRatioPercent *float64   `json:"short_weekly_ratio_percent,omitempty"`
 	ShortWeeklyRatioSource  string     `json:"short_weekly_ratio_source,omitempty"`
 	ShortNormalized         bool       `json:"-"`
+	ShortWeeklyRatioIgnored []string   `json:"-"` // dropped ratio keys, never their values
 	MeasuredAt              time.Time  `json:"measured_at"`
 	ServiceStale            bool       `json:"service_stale,omitempty"`
 	FetchedAt               *time.Time `json:"fetched_at,omitempty"`

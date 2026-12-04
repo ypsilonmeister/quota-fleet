@@ -153,6 +153,21 @@ func TestMetaPoolSummariesResetTimesSchemaV1(t *testing.T) {
 				"weekly": { "remaining_percent": 80 },
 				"short": { "applicable": false }
 			},
+			"broken-ratio": {
+				"measured_at": "2026-11-26T20:30:11Z",
+				"weekly": { "remaining_percent": 80 },
+				"short": { "remaining_percent": 50, "weekly_ratio_percent": 0, "weekly_ratio_source": "measured" }
+			},
+			"broken-ratio-no-config": {
+				"measured_at": "2026-11-26T20:30:11Z",
+				"weekly": { "remaining_percent": 80 },
+				"short": { "remaining_percent": 50, "weekly_ratio_percent": 10, "weekly_ratio_source": "Bad source" }
+			},
+			"initial-ratio": {
+				"measured_at": "2026-11-26T20:30:11Z",
+				"weekly": { "remaining_percent": 80 },
+				"short": { "remaining_percent": 50, "weekly_ratio_percent": 10, "weekly_ratio_source": "initial" }
+			},
 			"initial-err": {
 				"status": "error",
 				"error": "probe_timeout",
@@ -175,15 +190,18 @@ func TestMetaPoolSummariesResetTimesSchemaV1(t *testing.T) {
 		QuotaUsageFormat: config.UsageFormatV1,
 		QuotaStaleAfter:  45 * time.Minute,
 		Pools: map[string]config.PoolConfig{
-			"claude":             {Provider: " anthropic ", ShortWeeklyRatioPercent: &configuredRatio},
-			"codex":              {},
-			"agy-gemini":         {ShortWeeklyRatioPercent: &configuredRatio},
-			"agy-3p":             {},
-			"weekly-only-plan":   {ShortWindow: &falseVal, ShortWeeklyRatioPercent: &configuredRatio},
-			"short-inapplicable": {ShortWeeklyRatioPercent: &configuredRatio},
-			"initial-err":        {},
-			"missing-pool":       {},
-			"agy-argon":          {Unmeasured: true},
+			"claude":                 {Provider: " anthropic ", ShortWeeklyRatioPercent: &configuredRatio},
+			"codex":                  {},
+			"agy-gemini":             {ShortWeeklyRatioPercent: &configuredRatio},
+			"agy-3p":                 {},
+			"weekly-only-plan":       {ShortWindow: &falseVal, ShortWeeklyRatioPercent: &configuredRatio},
+			"short-inapplicable":     {ShortWeeklyRatioPercent: &configuredRatio},
+			"initial-err":            {},
+			"broken-ratio":           {ShortWeeklyRatioPercent: &configuredRatio},
+			"broken-ratio-no-config": {},
+			"initial-ratio":          {ShortWeeklyRatioPercent: &configuredRatio},
+			"missing-pool":           {},
+			"agy-argon":              {Unmeasured: true},
 		},
 		Now: func() time.Time { return now },
 	})
@@ -203,16 +221,18 @@ func TestMetaPoolSummariesResetTimesSchemaV1(t *testing.T) {
 		ratio  float64
 		source string
 	}{
-		"claude":     {15.5, "measured"},
-		"codex":      {15.75, "snapshot"},
-		"agy-gemini": {16, "config"},
+		"claude":        {15.5, "measured"},
+		"codex":         {15.75, "snapshot"},
+		"agy-gemini":    {16, "config"},
+		"broken-ratio":  {16, "config"},
+		"initial-ratio": {10, "initial"},
 	} {
 		ps := byPool[pool]
 		if ps.ShortWeeklyRatioPercent == nil || *ps.ShortWeeklyRatioPercent != want.ratio || ps.ShortWeeklyRatioSource != want.source {
 			t.Errorf("%s ratio metadata = %v / %q, want %v / %q", pool, ps.ShortWeeklyRatioPercent, ps.ShortWeeklyRatioSource, want.ratio, want.source)
 		}
 	}
-	for _, pool := range []string{"agy-3p", "weekly-only-plan", "short-inapplicable"} {
+	for _, pool := range []string{"agy-3p", "weekly-only-plan", "short-inapplicable", "broken-ratio-no-config"} {
 		ps := byPool[pool]
 		if ps.ShortWeeklyRatioPercent != nil || ps.ShortWeeklyRatioSource != "" {
 			t.Errorf("%s unexpectedly reports ratio metadata: %+v", pool, ps)
