@@ -152,6 +152,7 @@ design_fix を作るか停止する（§14）。design_fix の完了で同じ ro
 | `GET /chains` | read | `status`・`scope`・`limit`・`cursor`（`<created_at>|<id>`、新しい順） |
 | `GET /chains/{id}` | read | run、全工程（job/held の状態、`decided_branch`、取り込んだ verdict）、通知の送信状態 |
 | `POST /chains/{id}/cancel` | operate または登録トークン | §5 |
+| `POST /chains/{id}/resume` | register + publish、かつ operate または登録トークン | §15 |
 
 - `GET /jobs/{id}`・`GET /jobs` に `chain_run_id`・`chain_seq`、`GET /gate/held` に `chain_run_id`・`chain_seq`・`cancel_reason`（いずれも未設定なら出さない）。
 - CLI（HTTP の薄い層。`$QUOTA_FLEET_TOKEN`、`$QUOTA_FLEET_API_URL` または `--url`）: `quota-fleet chain create -f def.yaml`、`chain list`、`chain show <id>`、`chain cancel <id> [--reason]`。YAML は JSON に変換して送る。
@@ -280,3 +281,56 @@ scripts/register_chain_v2.py https://github.com/owner/repo/issues/42 \
 - レビューが `ok_to_merge` なら fix を省略する。`changes_needed` なら上限まで fix と再レビューを繰り返す。Ready 化は §13 の `gh_pr_ready` が行う。
 
 serve 更新後の確認では、許可済みのリポジトリの実 Issue を登録し、run ID と Draft PR 番号を記録する。完走後に `quota-fleet chain show <run-id>` で publish の完了と期待 SHA を確認し、GitHub の PR が同じ SHA で Ready になったことを照合する。対照として `changes_needed` で上限に達する run では GitHub の Draft 状態が続くことを確認する。
+
+## 15. 停止した run からの再開（`POST /chains/{id}/resume`、Issue #104）
+
+停止した v2 run の完了済み工程を再利用し、**新しい run** として途中の工程から続ける。元の run とそのジョブ・保持・artifact・通知は変更しない。CLI エージェントのセッション再開、自動リトライ、publish の直接再開は行わない。
+
+```sh
+quota-fleet chain resume <source_run_id> --request-id <冪等キー> \
+  [--entry-step E] [--on-stale reject|reverify] [--max-rounds N] [--reason "..."] [--url URL]
+```
+
+本文は `request_id`（必須、`chain:` 始まりは不可）、`entry_step`、`on_stale_checkpoint`（既定 `reject`）、`max_rounds`（0 は元と同じ）、`reason`。未知のキーは拒否する。認可は名前付き Bearer トークンで、`register` と `publish` を持ち、現在の設定で `publish_repo` の公開を許可されていて、`operate` を持つか元 run の登録者であること。
+
+応答は 201（作成）、200（同じ要求の再送、`created: false`）、400 / 401 / 403 / 404 / 409 / 503。エラー本文は `{"error","code","details"}`。503（ホストや GitHub に届かない）では DB に何も書かないので、同じ `request_id` で再送できる。`request_id` は `POST /chains` と同じ名前空間で、他方が使った値は 409。
+
+### 再開できる条件
+
+- 元 run が `stopped` かつ `definition_version: 2`。claimed のジョブがなく、所有関係に不整合がない。
+- 同じ元 run から作った running の run がなく、同じ `(workspace.host, workspace.workdir)` を使う running の run がない。
+- 停止理由が `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded`、または送信予定の確定前に止まった `publish_precondition_failed`。それ以外（`design_changes_needed`、`step_budget_exceeded`、`internal_inconsistency`、`publish_rejected`、`publish_outcome_unknown` など）は拒否する。`publish_target_changed` は現在は送信予定の確定後にしか起きないため、拒否になる。
+- 停止工程の前に完了済みの工程がある。seq 1 で止まった run は再利用する成果がないので `no_reusable_checkpoint`（再開 run の場合は元の run ID を `details` に返す）。
+
+| 停止した工程 | 開始工程（既定） | 指定できる手前の工程 |
+|---|---|---|
+| design_review | design_review | — |
+| design_fix、design_review の max_rounds | design_fix | design_review |
+| implement（`start: design`） | implement | design_review |
+| review | review | — |
+| fix、review の max_rounds | fix | review |
+| publish（送信予定の確定前） | review | — |
+
+`admission_rejected` は完了済みの停止工程の次の工程から再開する。
+
+### 再検証
+
+- workdir が存在する。review / fix では HEAD が読め、`.qf-chain` と `.fleet` を除いて未コミットの変更がない。
+- review / fix では GitHub を読み取り専用の installation token（`pull_requests: read`、`metadata: read`）で読み、repository ID と PR が固定済みの公開先と一致し、OPEN かつ Draft で、head が workdir の HEAD と同じであることを確かめる。HEAD の不一致は常に `head_sha_workdir_mismatch`。
+- fix では head がレビュー済み SHA と同じであること。違えば `head_sha_changed`。`--on-stale reverify` なら review からに戻す。
+- レポート（`design.md`、`design-review.md`、`<round>-review.md`）はリンクを辿らず 1 MiB まで読み、`.qf-chain/<new_run_id>/` に複製して SHA-256 を記録する。必須ファイルの欠損は `artifact_missing`。`reverify` で戻れるのは fix のレビュー報告（review へ）と design_fix / implement の `design-review.md`（design_review へ）。`verdict.json` と `publish-target.json` は複製しない。
+- レビュー系統の照合は、元の実装・設計ジョブの起動時モデルを使って通常どおり行う。
+
+### 新しい run
+
+- 保存済み定義を複製し、`request_id` と `max_rounds` だけを置き換える（`start` はそのまま）。seq は 1 から。review / fix から始める場合の round は 1、その他は 0。`max_steps` は `M = max_rounds` として、review `2M`、fix と implement `2M+1`、design_fix `4M+1`、design_review は `design_fix` があれば `4M`、なければ `2M+2`。
+- review / fix から始める場合は、再検証した公開先を `chain_publish_targets` に seq 0 の継承行として記録する。
+- 新しい review は新しい run ID・seq・nonce の verdict を要求し、publish はその run の `ok_to_merge` からしか作らない。枠 Gate・ホスト Gate・取消・`requeue` の 409 は通常の run と同じ。
+- run、`chain_resume_provenance`、継承行、最初の工程は 1 トランザクションで書く。`GET /chains/{id}` は再開 run に `resume_provenance`、元の run に `resumed_by_run_ids` を返す。
+
+### 注意点
+
+- 複製した `<round>-review.md` は、新しい run の同じ round の review が上書きする。記録した SHA-256 は複製した時点の内容。
+- implement から再開する場合、元の implement がすでに Draft PR を作っていると 2 本目ができ得る（既存 PR の検出はしない）。再開前に確認する。
+- `worktree_spec` を使う run の worktree の準備と検査は通常の工程と同じで、事前検証には含まない。
+- レポートの複製は Windows ホストでは未対応（503）。Linux リモートの書き込みコマンドはローカルの sh で試験しただけで、SSH 越しと実 GitHub App・実エージェントでの再開は未確認。

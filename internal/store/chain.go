@@ -116,6 +116,9 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 	if err := migrateChainDesignSteps(ctx, db); err != nil {
 		return err
 	}
+	if err := migrateChainResume(ctx, db); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_jobs_chain_run ON jobs(chain_run_id, chain_seq)`); err != nil {
 		return err
 	}
@@ -148,7 +151,8 @@ func ensureHeldChainPrefixFree(ctx context.Context, db *sql.DB) error {
 const chainRunColumns = `
 	id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 	status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
-	next_check_at, check_failures, created_at, updated_at, publish_repo_id
+	next_check_at, check_failures, created_at, updated_at, publish_repo_id,
+	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key
 `
 
 const chainStepColumns = `
@@ -166,7 +170,8 @@ func scanChainRun(s rowScanner) (*ChainRun, error) {
 	)
 	if err := s.Scan(&r.ID, &r.RequestID, &r.Owner, &r.Title, &r.Scope, &r.DefinitionJSON, &r.DefinitionHash,
 		&r.DefinitionVersion, &status, &r.CurrentSeq, &r.Revision, &r.Round, &r.MaxRounds, &r.MaxSteps,
-		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt, &r.PublishRepoID); err != nil {
+		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt, &r.PublishRepoID,
+		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey); err != nil {
 		return nil, err
 	}
 	r.Status = ChainRunStatus(status)
@@ -702,7 +707,8 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
 		existing, err := queryChainRunByRequestID(ctx, conn, reqID)
 		if err == nil {
-			if existing.DefinitionHash != p.DefinitionHash || existing.Owner != p.Owner || existing.DefinitionVersion != p.DefinitionVersion {
+			// A resumed run shares the request_id namespace but is never a resend of POST /chains.
+			if existing.ResumedFromRunID != "" || existing.DefinitionHash != p.DefinitionHash || existing.Owner != p.Owner || existing.DefinitionVersion != p.DefinitionVersion {
 				out = existing
 				return fmt.Errorf("%w: chain request_id %s already registered with a different definition or owner", ErrConflict, reqID)
 			}
@@ -720,10 +726,10 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			INSERT INTO chain_runs (
 				id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 				status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
-				next_check_at, check_failures, created_at, updated_at, publish_repo_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, 0, ?, ?, '', '', NULL, 0, ?, ?, ?)
+				next_check_at, check_failures, created_at, updated_at, publish_repo_id, workspace_key
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, 0, ?, ?, '', '', NULL, 0, ?, ?, ?, ?)
 		`, runID, reqID, p.Owner, strings.TrimSpace(p.Title), strings.TrimSpace(p.Scope), p.DefinitionJSON,
-			p.DefinitionHash, p.DefinitionVersion, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID); err != nil {
+			p.DefinitionHash, p.DefinitionVersion, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID, p.WorkspaceKey); err != nil {
 			return err
 		}
 		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, 0, nil, nil, ChainBranchStart, p.First, nowStr); err != nil {

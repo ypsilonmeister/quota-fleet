@@ -98,7 +98,14 @@ func ChainStepRequestID(runID string, seq int) string {
 
 // ChainRun is a row of chain_runs.
 type ChainRun struct {
-	PublishRepoID     string
+	PublishRepoID string
+	// ResumedFromRunID / ResumedFromSeq are set on a run created by POST /chains/{id}/resume
+	// (Issue #104). ResumeRequestHash is the idempotency hash of that request and
+	// WorkspaceKey the normalized host+workdir used for the exclusive workspace check.
+	ResumedFromRunID  string
+	ResumedFromSeq    int
+	ResumeRequestHash string
+	WorkspaceKey      string
 	ID                string
 	RequestID         string
 	Owner             string
@@ -409,7 +416,9 @@ type AdvanceChainResult struct {
 
 // CreateChainRunParams registers a run and its first step in one transaction.
 type CreateChainRunParams struct {
-	PublishRepoID     string
+	PublishRepoID string
+	// WorkspaceKey is WorkspaceKey(host, workdir); it is stored for the resume workspace check.
+	WorkspaceKey      string
 	RequestID         string
 	Owner             string
 	Title             string

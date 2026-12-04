@@ -204,6 +204,10 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 	if p, ok := execAdapter.(adapter.HostFileAccessProvider); ok {
 		hostAccess = p
 	}
+	var workdirAccess adapter.WorkdirFileAccessProvider
+	if p, ok := execAdapter.(adapter.WorkdirFileAccessProvider); ok {
+		workdirAccess = p
+	}
 	apiSrv := api.NewServer(st, api.Options{
 		ReviewGateEnabled: cfg.ReviewGate.Enabled,
 		ReviewJudge:       decisionClient,
@@ -233,8 +237,10 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 			MaxRoundsCap:     cfg.Chains.EffectiveMaxRoundsCap(),
 			DriverStaleAfter: 3 * cfg.EffectiveChainSweepInterval(),
 		},
-		AgentChecker: rt.AgentChecker,
-		HostAccess:   hostAccess,
+		AgentChecker:  rt.AgentChecker,
+		HostAccess:    hostAccess,
+		PRReader:      runtime.NewResumePRReader(cfg),
+		WorkdirAccess: workdirAccess,
 	})
 
 	httpSrv := &http.Server{
