@@ -252,16 +252,10 @@ func (a *SSHAdapter) launcherForOS(osName string) (OSLauncher, error) {
 }
 
 func resolveWorkdir(host config.HostConfig, job *store.Job) (string, error) {
-	if wd := strings.TrimSpace(job.Workdir); wd != "" {
-		return wd, nil
+	if job.LaunchWorkdir != "" {
+		return job.LaunchWorkdir, nil
 	}
-	if root := strings.TrimSpace(host.WorkdirRoot); root != "" && job.ID > 0 {
-		if isWindowsHost(host) {
-			return joinWindowsPath(root, fmt.Sprintf("job-%d", job.ID)), nil
-		}
-		return joinRemotePath(root, fmt.Sprintf("job-%d", job.ID)), nil
-	}
-	return "", errors.New("adapter: job workdir must not be empty")
+	return config.ResolveWorkdir(host, job.Workdir, job.ID)
 }
 
 func checkDeniedPaths(host config.HostConfig, job *store.Job, workdir string) error {

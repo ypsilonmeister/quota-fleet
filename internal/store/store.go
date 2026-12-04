@@ -493,6 +493,15 @@ func (s *Store) insertJobTx(
 // Claim atomically checks that claimed count < maxClaimed and claims the oldest queued job
 // inside a single BEGIN IMMEDIATE transaction. Returns (nil, false, nil) if at capacity or no queued jobs.
 func (s *Store) Claim(ctx context.Context, maxClaimed int) (*Job, bool, error) {
+	return s.claim(ctx, maxClaimed, false)
+}
+
+// ClaimForLaunch acquires the workspace hold in the same transaction as the serve claim.
+func (s *Store) ClaimForLaunch(ctx context.Context, maxClaimed int) (*Job, bool, error) {
+	return s.claim(ctx, maxClaimed, true)
+}
+
+func (s *Store) claim(ctx context.Context, maxClaimed int, forLaunch bool) (*Job, bool, error) {
 	if maxClaimed <= 0 {
 		return nil, false, nil
 	}
@@ -519,7 +528,11 @@ func (s *Store) Claim(ctx context.Context, maxClaimed int) (*Job, bool, error) {
 		}
 
 		now := time.Now().UTC()
-		candidateID, verdict, err := s.claimCandidate(ctx, conn, now, 0, verdicts, hosts)
+		var key *workspaceKey
+		if forLaunch {
+			key = &workspaceKey{}
+		}
+		candidateID, verdict, err := s.claimCandidate(ctx, conn, now, 0, verdicts, hosts, key)
 		if errors.Is(err, sql.ErrNoRows) {
 			claimed = nil
 			return nil
@@ -558,7 +571,13 @@ func (s *Store) Claim(ctx context.Context, maxClaimed int) (*Job, bool, error) {
 			return err
 		}
 
-		if s.protectLaunch() {
+		if key != nil && key.branch != "" {
+			if err := acquireWorkspace(ctx, conn, *key, candidateID, token, nowStr); err != nil {
+				return err
+			}
+		}
+
+		if s.protectLaunch() || (key != nil && key.branch != "") {
 			if err := setHostAttempt(ctx, conn, candidateID, token, "preparing", false); err != nil {
 				return err
 			}
@@ -567,6 +586,9 @@ func (s *Store) Claim(ctx context.Context, maxClaimed int) (*Job, bool, error) {
 		job, err := queryJobByID(ctx, conn, candidateID)
 		if err != nil {
 			return err
+		}
+		if key != nil {
+			job.LaunchWorkdir = key.workdir
 		}
 		claimed = job
 		*changes = append(*changes, statusChange{jobID: candidateID, prev: StatusQueued, next: StatusClaimed})
@@ -620,7 +642,7 @@ func (s *Store) ClaimByID(ctx context.Context, jobID int64, maxClaimed int) (*Jo
 			return err
 		}
 		now := time.Now().UTC()
-		_, verdict, err := s.claimCandidate(ctx, conn, now, jobID, verdicts, hosts)
+		_, verdict, err := s.claimCandidate(ctx, conn, now, jobID, verdicts, hosts, nil)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
@@ -711,6 +733,10 @@ func (s *Store) complete(ctx context.Context, jobID int64, claimToken, resultTex
 		}
 		if affected == 0 {
 			return classifyClaimedConflict(ctx, conn, jobID, claimToken)
+		}
+
+		if err := s.releaseWorkspaceTx(ctx, conn, jobID, claimToken, nowStr); err != nil {
+			return err
 		}
 
 		if _, err := conn.ExecContext(ctx, `DELETE FROM leases WHERE job_id = ?`, jobID); err != nil {
@@ -832,6 +858,10 @@ func (s *Store) failClaimedTx(ctx context.Context, conn *sql.Conn, changes *[]st
 		return nil, classifyClaimedConflict(ctx, conn, jobID, claimToken)
 	}
 
+	if err := s.releaseWorkspaceTx(ctx, conn, jobID, claimToken, nowStr); err != nil {
+		return nil, err
+	}
+
 	if _, err := conn.ExecContext(ctx, `DELETE FROM leases WHERE job_id = ?`, jobID); err != nil {
 		return nil, err
 	}
@@ -927,52 +957,62 @@ func (s *Store) Cancel(ctx context.Context, jobID int64, reason string) (*Cancel
 // CancelClaimed transitions a claimed job to cancelled (verifying claimToken) and
 // recursively cancels any waiting descendants.
 func (s *Store) CancelClaimed(ctx context.Context, jobID int64, claimToken, reason string) (*CancelResult, error) {
-	var out CancelResult
-
+	var out *CancelResult
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
-		nowStr := formatTime(time.Now().UTC())
-
-		res, err := conn.ExecContext(ctx, `
-			UPDATE jobs
-			SET status = 'cancelled',
-				last_error = ?,
-				updated_at = ?
-			WHERE id = ? AND status = 'claimed' AND claimed_by = ?
-		`, reason, nowStr, jobID, claimToken)
-		if err != nil {
-			return err
-		}
-		affected, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if affected == 0 {
-			return classifyClaimedConflict(ctx, conn, jobID, claimToken)
-		}
-
-		if _, err := conn.ExecContext(ctx, `DELETE FROM leases WHERE job_id = ?`, jobID); err != nil {
-			return err
-		}
-
-		childErr := formatCascadeReason(jobID, "cancelled", reason)
-		cancelledIDs, err := cascadeCancelWaitingDescendants(ctx, conn, jobID, childErr, nowStr)
-		if err != nil {
-			return err
-		}
-		out.CancelledChildIDs = cancelledIDs
-		*changes = append(*changes, statusChange{jobID: jobID, prev: StatusClaimed, next: StatusCancelled})
-		*changes = appendCascadeChanges(*changes, cancelledIDs)
-
-		job, err := queryJobByID(ctx, conn, jobID)
-		if err != nil {
-			return err
-		}
-		out.Job = job
-		return nil
+		var err error
+		out, err = s.cancelClaimedTx(ctx, conn, changes, jobID, claimToken, reason)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+func (s *Store) cancelClaimedTx(ctx context.Context, conn *sql.Conn, changes *[]statusChange, jobID int64, claimToken, reason string) (*CancelResult, error) {
+	var out CancelResult
+	nowStr := formatTime(time.Now().UTC())
+
+	res, err := conn.ExecContext(ctx, `
+		UPDATE jobs
+		SET status = 'cancelled',
+			last_error = ?,
+			updated_at = ?
+		WHERE id = ? AND status = 'claimed' AND claimed_by = ?
+	`, reason, nowStr, jobID, claimToken)
+	if err != nil {
+		return nil, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if affected == 0 {
+		return nil, classifyClaimedConflict(ctx, conn, jobID, claimToken)
+	}
+
+	if err := s.releaseWorkspaceTx(ctx, conn, jobID, claimToken, nowStr); err != nil {
+		return nil, err
+	}
+
+	if _, err := conn.ExecContext(ctx, `DELETE FROM leases WHERE job_id = ?`, jobID); err != nil {
+		return nil, err
+	}
+
+	childErr := formatCascadeReason(jobID, "cancelled", reason)
+	cancelledIDs, err := cascadeCancelWaitingDescendants(ctx, conn, jobID, childErr, nowStr)
+	if err != nil {
+		return nil, err
+	}
+	out.CancelledChildIDs = cancelledIDs
+	*changes = append(*changes, statusChange{jobID: jobID, prev: StatusClaimed, next: StatusCancelled})
+	*changes = appendCascadeChanges(*changes, cancelledIDs)
+
+	job, err := queryJobByID(ctx, conn, jobID)
+	if err != nil {
+		return nil, err
+	}
+	out.Job = job
 	return &out, nil
 }
 
@@ -1078,7 +1118,11 @@ func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) 
 		if terminal, runStatus, err := jobChainRunTerminal(ctx, conn, jobID); err != nil {
 			return err
 		} else if terminal {
-			j, err := cancelClaimedChainJobTx(ctx, conn, changes, jobID, runStatus, nowStr)
+			// The parent state does not establish that the owning attempt stopped.
+			if current.WorkspaceHoldID != "" {
+				return ErrLaunchUnconfirmed
+			}
+			j, err := s.cancelClaimedChainJobTx(ctx, conn, changes, jobID, current.ClaimedBy, runStatus, nowStr)
 			if err != nil {
 				return err
 			}
@@ -1586,7 +1630,9 @@ const jobColumns = `
 	created_at, updated_at, model, launched_model, pool, alt_pools, session_id, created_by,
 	selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
 	effort, chain_run_id, chain_seq,
-	rate_limit_retries, retry_after, on_rate_limit
+	rate_limit_retries, retry_after, on_rate_limit,
+	coalesce((SELECT hold_id FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), ''),
+	coalesce((SELECT workdir FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), '')
 `
 
 func queryJobByID(ctx context.Context, q queryRower, jobID int64) (*Job, error) {
@@ -1631,6 +1677,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&j.SelectedAgent, &j.SelectedModel, &j.SelectedPool, &j.SelectionReason, &j.SelectionMode,
 		&j.Effort, &chainRunID, &chainSeq,
 		&j.RateLimitRetries, &retryAfter, &j.OnRateLimit,
+		&j.WorkspaceHoldID, &j.LaunchWorkdir,
 	)
 	if err != nil {
 		return nil, err

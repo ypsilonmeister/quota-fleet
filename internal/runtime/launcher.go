@@ -74,7 +74,7 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			return launched
 		}
 		// Claim atomically persists the claim token in Store BEFORE launching.
-		job, ok, err := l.store.Claim(ctx, l.maxClaimed)
+		job, ok, err := l.store.ClaimForLaunch(ctx, l.maxClaimed)
 		if err != nil {
 			if ctx.Err() == nil {
 				l.logger.Printf("launcher claim error: %v", err)
@@ -141,7 +141,7 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 				if l.probeHost != nil {
 					l.probeHost(job.Host)
 				}
-				if job.LaunchTracked {
+				if job.LaunchTracked || job.WorkspaceHoldID != "" {
 					continue
 				}
 			}

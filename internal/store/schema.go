@@ -50,6 +50,17 @@ BEGIN
     SELECT RAISE(ABORT, 'job title is immutable');
 END;
 
+CREATE TABLE IF NOT EXISTS workspace_holds (
+    host TEXT NOT NULL,
+    workdir TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    job_id INTEGER NOT NULL UNIQUE REFERENCES jobs(id),
+    claim_token TEXT NOT NULL,
+    hold_id TEXT NOT NULL UNIQUE,
+    acquired_at TEXT NOT NULL,
+    PRIMARY KEY (host, workdir, branch)
+);
+
 CREATE TABLE IF NOT EXISTS pool_cooldowns (
     pool TEXT PRIMARY KEY,
     active_until TEXT NOT NULL,

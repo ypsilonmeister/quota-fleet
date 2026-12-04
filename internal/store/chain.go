@@ -1307,18 +1307,21 @@ func jobChainRunTerminal(ctx context.Context, conn *sql.Conn, jobID int64) (bool
 
 // cancelClaimedChainJobTx moves a claimed step job of a terminal chain run to cancelled
 // (instead of back to queued) and cascades to waiting descendants.
-func cancelClaimedChainJobTx(ctx context.Context, conn *sql.Conn, changes *[]statusChange, jobID int64, runStatus ChainRunStatus, nowStr string) (*Job, error) {
+func (s *Store) cancelClaimedChainJobTx(ctx context.Context, conn *sql.Conn, changes *[]statusChange, jobID int64, claimToken string, runStatus ChainRunStatus, nowStr string) (*Job, error) {
 	reason := fmt.Sprintf("chain run is %s; not reset to queued", runStatus)
 	res, err := conn.ExecContext(ctx, `
 		UPDATE jobs
 		SET status = 'cancelled', claimed_by = '', claimed_at = NULL, last_error = ?, updated_at = ?
-		WHERE id = ? AND status = 'claimed'
-	`, reason, nowStr, jobID)
+		WHERE id = ? AND status = 'claimed' AND claimed_by = ?
+	`, reason, nowStr, jobID, claimToken)
 	if err != nil {
 		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, classifyStatusConflict(ctx, conn, jobID, "claimed")
+	}
+	if err := s.releaseWorkspaceTx(ctx, conn, jobID, claimToken, nowStr); err != nil {
+		return nil, err
 	}
 	if _, err := conn.ExecContext(ctx, `DELETE FROM leases WHERE job_id = ?`, jobID); err != nil {
 		return nil, err

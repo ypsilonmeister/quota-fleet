@@ -112,7 +112,7 @@ func (s *Store) RequeueOnRateLimitWithRetryAfter(ctx context.Context, jobID int6
 			if err != nil {
 				return err
 			}
-			j, err := cancelClaimedChainJobTx(ctx, conn, changes, jobID, runStatus, nowStr)
+			j, err := s.cancelClaimedChainJobTx(ctx, conn, changes, jobID, claimToken, runStatus, nowStr)
 			if err != nil {
 				return err
 			}

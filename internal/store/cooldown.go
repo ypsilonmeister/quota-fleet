@@ -303,7 +303,7 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn *sql.Conn, now ti
 // claimCandidate picks the oldest claimable queued job (or checks jobID when non-zero).
 // A rate-limit requeued job is claimable only when its pre-computed Gate verdict allows
 // it; otherwise it waits for retry_after and the cooldown of its pool.
-func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Time, id int64, verdicts map[int64]RequeueGateVerdict, hosts map[string]HostGateState) (int64, *RequeueGateVerdict, error) {
+func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Time, id int64, verdicts map[int64]RequeueGateVerdict, hosts map[string]HostGateState, workspace *workspaceKey) (int64, *RequeueGateVerdict, error) {
 	blocked, err := s.blockedCooldownPools(ctx, conn, now, false)
 	if err != nil {
 		return 0, nil, err
@@ -323,7 +323,7 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		coalesce(p.failures,0), coalesce(p.repair,0)
 		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
 		WHERE j.status='queued' AND (?=0 OR j.id=?) ORDER BY j.created_at,j.id`
-	if len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() {
+	if workspace == nil && len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() {
 		q += " LIMIT 1"
 	}
 	rows, err := conn.QueryContext(ctx, q, id, id)
@@ -360,6 +360,7 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		if ungatedEnforce && retries > 0 {
 			continue
 		}
+		var verdict *RequeueGateVerdict
 		if gated && retries > 0 {
 			v, ok := verdicts[id]
 			if !ok || !v.Allow {
@@ -386,14 +387,28 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 			if blocked[target] != "" {
 				continue
 			}
-			if target == pool {
-				return id, nil, nil
+			if target != pool {
+				verdict = &v
 			}
-			return id, &v, nil
+		} else if waitingRetry || blocked[pool] != "" {
+			continue
 		}
-		if !waitingRetry && blocked[pool] == "" {
-			return id, nil, nil
+		if workspace != nil {
+			job, err := queryJobByID(ctx, conn, id)
+			if err != nil {
+				return 0, nil, err
+			}
+			key := s.workspaceKey(job)
+			hold, err := findWorkspaceConflict(ctx, conn, id, key)
+			if err != nil {
+				return 0, nil, err
+			}
+			if hold != nil {
+				continue
+			}
+			*workspace = key
 		}
+		return id, verdict, nil
 	}
 	if err := rows.Err(); err != nil {
 		return 0, nil, err

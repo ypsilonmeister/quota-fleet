@@ -284,6 +284,7 @@
       "newJob.draftLabel": "ドラフトとして登録する (draft)",
       "newJob.advanced": "詳細設定（worktree_spec / target_ref）",
 
+      "job.workspaceConflict": "ワークスペース競合（{host} · {workdir} · {branch}）／所有ジョブ #{jobID} ／保持 ID {holdID} ／開始 {since}",
       "held.title": "保持中ジョブ",
       "held.fetchFailed": "保持中ジョブの取得に失敗しました",
       "held.noMatch": "該当する保持ジョブはありません。",
@@ -677,6 +678,7 @@
       "newJob.draftLabel": "Create as a draft (draft)",
       "newJob.advanced": "Advanced settings (worktree_spec / target_ref)",
 
+      "job.workspaceConflict": "Workspace conflict ({host} · {workdir} · {branch}) · job #{jobID} · hold {holdID} · since {since}",
       "held.title": "Held jobs",
       "held.fetchFailed": "Failed to fetch held jobs",
       "held.noMatch": "No matching held jobs.",

@@ -594,44 +594,9 @@ func isWindowsHost(host config.HostConfig) bool {
 	return strings.EqualFold(strings.TrimSpace(host.OS), "windows")
 }
 
-func normalizeWindowsPath(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return ""
-	}
-	p = strings.ReplaceAll(p, "/", `\`)
-	isUNC := strings.HasPrefix(p, `\\`)
-	for strings.Contains(p, `\\`) {
-		if isUNC {
-			p = `\\` + strings.ReplaceAll(p[2:], `\\`, `\`)
-			if !strings.Contains(p[2:], `\\`) {
-				break
-			}
-		} else {
-			p = strings.ReplaceAll(p, `\\`, `\`)
-		}
-	}
-	// Preserve drive root trailing backslash (e.g. C:\), trim trailing backslash elsewhere.
-	if len(p) > 3 || (len(p) == 3 && !isASCIILetter(p[0])) {
-		p = strings.TrimRight(p, `\`)
-	}
-	return p
-}
+func normalizeWindowsPath(p string) string { return config.NormalizeWindowsPath(p) }
 
-func joinWindowsPath(base, elem string) string {
-	base = normalizeWindowsPath(base)
-	elem = strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(elem), "/", `\`), `\`)
-	if base == "" {
-		return elem
-	}
-	if elem == "" {
-		return base
-	}
-	if strings.HasSuffix(base, `\`) {
-		return base + elem
-	}
-	return base + `\` + elem
-}
+func joinWindowsPath(base, elem string) string { return config.JoinWindowsPath(base, elem) }
 
 func windowsDir(p string) string {
 	norm := normalizeWindowsPath(p)
