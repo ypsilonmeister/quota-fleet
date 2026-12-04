@@ -32,10 +32,10 @@ func (h *HeldJob) AgentTarget() AgentTarget {
 	return AgentTarget{Agent: h.Payload.Agent, Model: h.Payload.Model, Pool: h.Pool, AltPools: h.AltPools, Effort: h.Payload.Effort}
 }
 
-// CanReassignAgent identifies queued jobs that have never executed.
+// CanReassignAgent identifies queued jobs with no execution state on the row. A job requeued
+// automatically after a rate limit qualifies, since the requeue gives its attempt back (Issue #144).
 func (j *Job) CanReassignAgent() bool {
-	return j.Status == StatusQueued && j.RateLimitRetries == 0 && j.RetryAfter == nil &&
-		j.Attempts == 0 && j.ClaimedAt == nil && j.LaunchedModel == ""
+	return j.Status == StatusQueued && j.Attempts == 0 && j.ClaimedAt == nil && j.LaunchedModel == ""
 }
 
 type AgentChange struct {
@@ -191,7 +191,7 @@ func (s *Store) ReassignQueuedJob(ctx context.Context, expected *Job, change Age
 		var requeued bool
 		if err := conn.QueryRowContext(ctx, `
 			SELECT EXISTS (SELECT 1 FROM signal_outbox WHERE job_id = ?
-				AND src IN ('requeue', 'rate_limit_requeue', 'reset'))
+				AND src IN ('requeue', 'reset'))
 		`, current.ID).Scan(&requeued); err != nil {
 			return err
 		}
@@ -238,9 +238,12 @@ func (s *Store) ReassignQueuedJob(ctx context.Context, expected *Job, change Age
 		if err != nil {
 			return err
 		}
+		// retry_after and the rate limit last_error describe the wait on the old target.
+		// rate_limit_retries stays: it is the per-job total and keeps the claim-time Gate on.
 		res, err := conn.ExecContext(ctx, `
 			UPDATE jobs SET agent = ?, model = ?, pool = ?, alt_pools = ?, effort = ?,
-				retry_after = NULL, updated_at = ?
+				retry_after = NULL, last_error = CASE WHEN rate_limit_retries > 0 THEN '' ELSE last_error END,
+				updated_at = ?
 			WHERE id = ? AND status = 'queued'
 		`, target.Agent, target.Model, target.Pool, altJSON, target.Effort, nowStr, current.ID)
 		if err := requireAgentChangeRow(res, err); err != nil {
