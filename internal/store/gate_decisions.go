@@ -15,87 +15,99 @@ func (s *Store) RecordGateDecision(ctx context.Context, d GateDecision) (*GateDe
 	if d.JobID < 0 || (d.JobID == 0 && heldID == "") {
 		return nil, fmt.Errorf("%w: job_id must be > 0 or held_id must be set", ErrInvalidInput)
 	}
-	switch d.Decision {
-	case "would_pass", "would_hold", "unknown":
-	default:
-		return nil, fmt.Errorf("%w: invalid gate decision %q", ErrInvalidInput, d.Decision)
-	}
-
-	mode := strings.TrimSpace(d.Mode)
-	if mode == "" {
-		mode = "dry-run"
-	}
-	decidedAt := d.DecidedAt.UTC()
-	if decidedAt.IsZero() {
-		decidedAt = time.Now().UTC()
-	}
-	altPoolsJSON, err := encodeAltPools(d.AltPools)
+	altJSON, err := prepareGateDecision(&d)
 	if err != nil {
-		return nil, fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, err)
+		return nil, err
+	}
+	if d.MeasuredAt == nil || d.MeasuredAt.IsZero() {
+		d.MeasuredAt = nil
+	} else {
+		measuredAt := d.MeasuredAt.UTC()
+		d.MeasuredAt = &measuredAt
 	}
 
-	var measuredArg any
-	var measuredCopy *time.Time
-	if d.MeasuredAt != nil && !d.MeasuredAt.IsZero() {
-		t := d.MeasuredAt.UTC()
-		measuredCopy = &t
-		measuredArg = formatTime(t)
-	}
-
-	var jobIDArg any
-	if d.JobID > 0 {
-		jobIDArg = d.JobID
-	}
-
-	bypassedInt := 0
-	if d.Bypassed {
-		bypassedInt = 1
-	}
-	heldInt := 0
-	if d.Held {
-		heldInt = 1
-	}
-
-	var insertedID int64
 	err = s.withImmediateTx(ctx, func(conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx, `
-			INSERT INTO gate_decisions (
-				job_id, held_id, held, mode, requested_pool, alt_pools, decision,
-				blocked_by, selected_pool, bypassed, reason, measured_at, decided_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`,
-			jobIDArg, heldID, heldInt, mode, strings.TrimSpace(d.RequestedPool), altPoolsJSON, d.Decision,
-			strings.TrimSpace(d.BlockedBy), strings.TrimSpace(d.SelectedPool), bypassedInt,
-			strings.TrimSpace(d.Reason), measuredArg, formatTime(decidedAt),
-		)
-		if err != nil {
-			return err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		insertedID = id
-		return nil
+		var err error
+		d.ID, err = insertPreparedGateDecision(ctx, conn, d, altJSON)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	out := d
-	out.ID = insertedID
-	out.HeldID = heldID
-	out.Mode = mode
-	out.RequestedPool = strings.TrimSpace(d.RequestedPool)
-	out.BlockedBy = strings.TrimSpace(d.BlockedBy)
-	out.SelectedPool = strings.TrimSpace(d.SelectedPool)
-	out.Reason = strings.TrimSpace(d.Reason)
-	out.MeasuredAt = measuredCopy
-	out.DecidedAt = decidedAt
 	if len(d.AltPools) > 0 {
-		out.AltPools = append([]string(nil), d.AltPools...)
+		d.AltPools = append([]string(nil), d.AltPools...)
 	}
-	return &out, nil
+	return &d, nil
+}
+
+// insertGateDecisionTx inserts a gate_decisions row inside an open transaction.
+func insertGateDecisionTx(ctx context.Context, conn *sql.Conn, d GateDecision) error {
+	_, err := insertGateDecisionRow(ctx, conn, d)
+	return err
+}
+
+func insertGateDecisionRow(ctx context.Context, conn *sql.Conn, d GateDecision) (int64, error) {
+	altJSON, err := prepareGateDecision(&d)
+	if err != nil {
+		return 0, err
+	}
+	return insertPreparedGateDecision(ctx, conn, d, altJSON)
+}
+
+func prepareGateDecision(d *GateDecision) (string, error) {
+	switch d.Decision {
+	case "would_pass", "would_hold", "unknown":
+	default:
+		return "", fmt.Errorf("%w: invalid gate decision %q", ErrInvalidInput, d.Decision)
+	}
+	d.Mode = strings.TrimSpace(d.Mode)
+	if d.Mode == "" {
+		d.Mode = "dry-run"
+	}
+	d.DecidedAt = d.DecidedAt.UTC()
+	if d.DecidedAt.IsZero() {
+		d.DecidedAt = time.Now().UTC()
+	}
+	altJSON, err := encodeAltPools(d.AltPools)
+	if err != nil {
+		return "", fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, err)
+	}
+	d.HeldID = strings.TrimSpace(d.HeldID)
+	d.RequestedPool = strings.TrimSpace(d.RequestedPool)
+	d.BlockedBy = strings.TrimSpace(d.BlockedBy)
+	d.SelectedPool = strings.TrimSpace(d.SelectedPool)
+	d.Reason = strings.TrimSpace(d.Reason)
+	return altJSON, nil
+}
+
+func insertPreparedGateDecision(ctx context.Context, conn *sql.Conn, d GateDecision, altJSON string) (int64, error) {
+	var measured any
+	if d.MeasuredAt != nil && !d.MeasuredAt.IsZero() {
+		measured = formatTime(*d.MeasuredAt)
+	}
+	var jobArg any
+	if d.JobID > 0 {
+		jobArg = d.JobID
+	}
+	res, err := conn.ExecContext(ctx, `
+		INSERT INTO gate_decisions (
+			job_id, held_id, held, mode, requested_pool, alt_pools, decision,
+			blocked_by, selected_pool, bypassed, reason, measured_at, decided_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, jobArg, d.HeldID, boolInt(d.Held), d.Mode, d.RequestedPool, altJSON, d.Decision,
+		d.BlockedBy, d.SelectedPool, boolInt(d.Bypassed),
+		d.Reason, measured, formatTime(d.DecidedAt))
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // ListGateDecisions returns recorded gate decisions ordered newest-first (id DESC).

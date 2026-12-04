@@ -123,7 +123,7 @@ func TestReassignQueuedRejectsStalePatchAndRecordsAudit(t *testing.T) {
 		Reason: "  " + strings.Repeat("a", 2047) + "枠  ",
 	}
 	out, err := st.ReassignQueuedJob(ctx, before, change)
-	if err != nil || out.Job.ID != before.ID || out.ChangeID == 0 {
+	if err != nil || out.Job.ID != before.ID || out.ChangeID == 0 || out.Gate != nil {
 		t.Fatalf("first PATCH: %+v, %v", out, err)
 	}
 	stale := second.AgentTarget()
