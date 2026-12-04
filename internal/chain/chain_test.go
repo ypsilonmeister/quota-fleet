@@ -368,3 +368,47 @@ func TestStepOnRateLimit(t *testing.T) {
 		t.Fatalf("invalid on_rate_limit: %v", err)
 	}
 }
+
+func TestDesignFixDefinition(t *testing.T) {
+	for _, tc := range []struct {
+		name, start, instructions, wantError string
+	}{
+		{"common variables", "design", "{{run.id}} {{step.seq}} {{round}} {{prev.round}} {{prev.job_id}}", ""},
+		{"implementation start", "implement", "revise", "design steps require start: design"},
+		{"verdict placeholder", "design", "{{verdict.path}}", "verdict.path"},
+		{"publish placeholder", "design", "{{publish.pr}}", "publish.pr"},
+		{"publish target placeholder", "design", "{{publish_target.path}}", "publish_target.path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := parse(t, func(m map[string]any) {
+				m["definition_version"] = 2
+				m["publish_repo"] = "owner/repo"
+				m["start"] = tc.start
+				steps := m["steps"].(map[string]any)
+				steps["implement"].(map[string]any)["instructions"] = "{{publish_target.path}} {{publish_target.nonce}}"
+				steps["review"].(map[string]any)["instructions"] = "{{verdict.path}} {{verdict.nonce}} {{publish.repo}} {{publish.pr}}"
+				steps["publish"] = map[string]any{"action": "gh_pr_ready"}
+				if tc.start == "design" {
+					steps["design"] = map[string]any{"title": "design", "agent": "codex", "instructions": "design"}
+					steps["design_review"] = map[string]any{"title": "review design", "agent": "codex", "instructions": "{{verdict.path}} {{verdict.nonce}}"}
+				}
+				steps["design_fix"] = map[string]any{"title": "revise design", "agent": "codex", "instructions": tc.instructions}
+			})
+			if tc.wantError != "" {
+				if !errors.Is(err, ErrInvalidDefinition) || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("err = %v, want invalid definition mentioning %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			params, err := BuildStepParams(d, StepInput{
+				Run: &store.ChainRun{ID: tRun}, Step: store.ChainStepDesignFix, Seq: 3, Round: 1, PrevJobID: 8,
+			})
+			if err != nil || params.Instructions != tRun+" 3 1 0 8" {
+				t.Fatalf("instructions = %q, err = %v", params.Instructions, err)
+			}
+		})
+	}
+}

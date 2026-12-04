@@ -43,7 +43,7 @@ def main():
         parser.error(str(exc))
     job_steps = set(steps) - {"publish"}
     if not isinstance(settings, dict) or settings.keys() != job_steps:
-        parser.error("step-settings must contain design, design_review, implement, review and fix")
+        parser.error(f"step-settings must contain exactly: {', '.join(sorted(job_steps))}")
     for name in sorted(job_steps):
         step = steps[name]
         config = settings[name]

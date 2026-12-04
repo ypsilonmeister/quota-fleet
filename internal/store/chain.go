@@ -24,7 +24,7 @@ var ErrChainManaged = errors.New("chain-managed job; register a new chain run")
 const chainStepsDDL = `CREATE TABLE IF NOT EXISTS chain_steps (
     run_id TEXT NOT NULL REFERENCES chain_runs(id),
     seq INTEGER NOT NULL,
-    step TEXT NOT NULL CHECK(step IN ('design','design_review','implement','review','fix','publish')),
+    step TEXT NOT NULL CHECK(step IN ('design','design_review','design_fix','implement','review','fix','publish')),
     round INTEGER NOT NULL,
     request_id TEXT NOT NULL UNIQUE,
     job_id INTEGER NULL REFERENCES jobs(id),

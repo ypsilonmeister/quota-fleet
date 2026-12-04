@@ -60,6 +60,7 @@ type StepTemplate struct {
 type Steps struct {
 	Design       *StepTemplate `json:"design,omitempty"`
 	DesignReview *StepTemplate `json:"design_review,omitempty"`
+	DesignFix    *StepTemplate `json:"design_fix,omitempty"`
 	Implement    *StepTemplate `json:"implement"`
 	Review       *StepTemplate `json:"review"`
 	Fix          *StepTemplate `json:"fix"`
@@ -95,6 +96,8 @@ func (d *Definition) Step(name string) *StepTemplate {
 		return d.Steps.Design
 	case store.ChainStepDesignReview:
 		return d.Steps.DesignReview
+	case store.ChainStepDesignFix:
+		return d.Steps.DesignFix
 	case store.ChainStepImplement:
 		return d.Steps.Implement
 	case store.ChainStepReview:
@@ -195,7 +198,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	}
 	switch d.Start {
 	case StartImplement:
-		if d.Steps.Design != nil || d.Steps.DesignReview != nil {
+		if d.Steps.Design != nil || d.Steps.DesignReview != nil || d.Steps.DesignFix != nil {
 			return fmt.Errorf("%w: design steps require start: design", ErrInvalidDefinition)
 		}
 	case store.ChainStepDesign:
@@ -231,6 +234,9 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	names := []string{store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish}
 	if d.Start == store.ChainStepDesign {
 		names = append(names, store.ChainStepDesign, store.ChainStepDesignReview)
+		if d.Steps.DesignFix != nil {
+			names = append(names, store.ChainStepDesignFix)
+		}
 	}
 	for _, name := range names {
 		if name == store.ChainStepPublish && d.Version == 2 {
@@ -296,13 +302,20 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	return nil
 }
 
-// ValidateReviewLineage checks an explicit pair before admitting a new run.
+// ValidateReviewLineage checks explicit pairs before admitting a new run.
 func (d *Definition) ValidateReviewLineage() error {
 	if err := validateReviewPair(d.Steps.Implement, d.Steps.Review); err != nil {
-		return err
+		return fmt.Errorf("implement → review: %w", err)
 	}
 	if d.Start == store.ChainStepDesign {
-		return validateReviewPair(d.Steps.Design, d.Steps.DesignReview)
+		if err := validateReviewPair(d.Steps.Design, d.Steps.DesignReview); err != nil {
+			return fmt.Errorf("design → design_review: %w", err)
+		}
+		if d.Steps.DesignFix != nil {
+			if err := validateReviewPair(d.Steps.DesignFix, d.Steps.DesignReview); err != nil {
+				return fmt.Errorf("design_fix → design_review: %w", err)
+			}
+		}
 	}
 	return nil
 }
@@ -333,6 +346,9 @@ func MaxSteps(maxRounds int) int { return 2*maxRounds + 1 }
 func (d Definition) StepBudget() int {
 	budget := MaxSteps(d.MaxRounds)
 	if d.Start == store.ChainStepDesign {
+		if d.Steps.DesignFix != nil {
+			return budget + 2*d.MaxRounds
+		}
 		budget += 2
 	}
 	return budget

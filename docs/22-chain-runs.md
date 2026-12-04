@@ -46,8 +46,8 @@ steps:
 
 ### レビューの系統照合（Issue #61）
 
-- 新規登録時、implement と review の両方に `model` が明示されていれば系統を照合する。同系統、または系統を解決できない組は HTTP 400。既存の `request_id` の再送は従来どおり処理する。
-- Driver は review の生成時に、直前に完了した implement または fix のジョブと、Selector 補完後の review の実効割当を照合する。Selector の off / record / apply のすべてで照合する。違反時はレビューのジョブも保持も作らず、`admission_rejected` と詳細を記録して停止する。
+- 新規登録時、implement → review、design → design_review、design_fix → design_review の各組について、両方に `model` が明示されていれば系統を照合する。同系統、または系統を解決できない組は HTTP 400。既存の `request_id` の再送は従来どおり処理する。
+- Driver はレビューの生成時に、直前に完了したジョブと、Selector 補完後のレビューの実効割当を照合する。実装レビューの親は implement または fix、設計レビューの親は design または design_fix。Selector の off / record / apply のすべてで照合する。違反時はレビューのジョブも保持も作らず、`admission_rejected` と詳細を記録して停止する。
 - モデル ID は大文字・小文字を区別せず、Gemini / Claude / GPT の接頭辞で判定する。レビューの系列表では `gpt-6.2-sol` と `gpt-6.2-astra` を別系統として扱う。系列表にない GPT モデルは GPT 全体に属し、両系列と重なる。クォータの分類は既存のモデルファミリーを使う。
 - モデル未割当（空）や、`agy` の判別不能なモデル ID は系統不明として拒否する。モデル ID が判別不能な場合に既定系統へフォールバックするのは単一系統エージェント（codex → GPT、claude → Claude）に限る。既定系統も判別できなければ独立性を確認できないため拒否する。ホスト上の CLI の既定モデルは取得しない。
 - レビュー生成には、モデルを CLI 引数（`--model {model}` または `-m {model}`）で渡せる起動テンプレート（セッション再開でないこと）が必要。直前の完了済みジョブについては現在の設定ではなく起動時に記録したモデル指定の根拠（`launched_model`）で照合し、記録がない場合は系統不明として拒否する。
@@ -113,6 +113,11 @@ Driver は 1 run について:
 | T1 | 終端の run の保持が `held` のまま | `cancelled`（`chain <status>`） |
 | T2 | 未送信の通知 | 送る（§8） |
 
+v2 の設計開始では、design の完了で round 0 の design_review を作る。設計レビューの
+`approved` で implement に進む。`changes_needed` は定義と残りラウンドに応じて
+design_fix を作るか停止する（§14）。design_fix の完了で同じ round の design_review
+を作る。設計レビューの判定が欠損・不正なら `verdict_unavailable` で停止する。
+
 スイープの最後に `meta.chain_driver_last_sweep_at` を書く。`GET /status` の `chains` に run の件数・最終スイープ時刻・`driver_stale`（`3 × sweep_interval` 超）・未送信通知の件数と最古を出す。Reconciler は running の run があるのに最終スイープが `3 × sweep_interval` より古ければ `chain_driver_stale` を報告する（最終スイープ値ごとに 1 回）。
 
 所属検証（`ChainSnapshot.OwnershipProblem`）は分岐関数・R10 の書き込み・取消が共有する。工程の保持自体が `chain_run_id`・`chain_seq` でこの run・seq に属すること（`HeldOwnershipProblem`、保持の状態によらず最初に確認する。別 run の未解放保持を正常な待機として扱わず、別 run の解放済み保持を経由した R10 の紐付けもしない）。工程のジョブは `chain_run_id`・`chain_seq` がこの run・seq であること。job_id と held_id を両方持つ工程（通常の解放後）は、保持が存在し `released` で `released_job_id` が工程のジョブと一致すること。R10 は上の表のとおり。
@@ -137,7 +142,7 @@ Driver は 1 run について:
 - スイープ（T2）が `Notifier` の `Report` に `event_id = chain:<run_id>:<revision>:<kind>`、`chain_run_id`、`payload` を付けて送り、**送信が成功してから** `sent_at` をコミットする。送信後・コミット前に止まれば次のスイープで再送する（at-least-once、重複は `event_id` で除く）。
 - 送信の成否を返すため `CheckedReporter`（`ReportChecked`）を追加した。`WebhookNotifier.Report` は従来どおり失敗を飲み込むが、`ReportChecked` はリトライ後の最終エラーを返す。失敗は `attempts`・`last_error`・`next_attempt_at`（指数、上限 1 時間）に記録する。
 - `RecordReconcilerDedup` は使わない。
-- 停止理由: `verdict_unavailable`、`step_failed`、`step_cancelled`、`max_rounds_exceeded`、`step_budget_exceeded`、`release_failed`、`admission_rejected`、`internal_inconsistency`。取消は `cancelled` で区別する。
+- 停止理由: `verdict_unavailable`、`design_changes_needed`、`step_failed`、`step_cancelled`、`max_rounds_exceeded`、`step_budget_exceeded`、`release_failed`、`admission_rejected`、`internal_inconsistency`。取消は `cancelled` で区別する。
 
 ## 9. API・CLI・設定
 
@@ -225,18 +230,20 @@ serve の専用 UID だけが鍵を読めるようにし、ワーカーから鍵
 ## 14. コーディネーター向け標準 v2 登録
 
 新規チェーンは `scripts/register_chain_v2.py` から登録する。登録先の serve は
-`start: design` に対応した版へ更新し、§13 の公開先とトークンを設定しておく。
+`steps.design_fix` に対応した版へ更新し、§13 の公開先とトークンを設定しておく。
 スクリプトは Python 3 と `quota-fleet` CLI を使う。トークンは
 `QUOTA_FLEET_TOKEN`、接続先は `QUOTA_FLEET_API_URL` または `--url` で渡す。
 
 `steps.json` に工程ごとのエージェントとモデルを指定する。実装とレビュー、
-設計と設計レビューはそれぞれ独立したモデルを選ぶ。個別の
+設計および設計改訂と設計レビューは独立した系統のモデルを選ぶ。既存の設定には
+`design_fix` の `agent` を追加し、必要に応じて `model` を指定する。個別の
 `acceptance_criteria` はテンプレートの条件に追加される。
 
 ```json
 {
   "design": {"agent": "codex", "model": "gpt-6.2-sol"},
   "design_review": {"agent": "codex", "model": "gpt-6.2-astra"},
+  "design_fix": {"agent": "codex", "model": "gpt-6.2-sol"},
   "implement": {"agent": "codex", "model": "gpt-6.2-sol"},
   "review": {"agent": "codex", "model": "gpt-6.2-astra"},
   "fix": {"agent": "codex", "model": "gpt-6.2-sol"}
@@ -253,11 +260,22 @@ scripts/register_chain_v2.py https://github.com/owner/repo/issues/42 \
 `--render-only` を外すと登録する。公開先は既定で Issue のリポジトリになり、
 `--publish-repo owner/repo` で指定できる。同じ引数で再送すると同じ
 `request_id` と定義を使う。定義を変えて同じ ID を送ると 409 になる。
-停止したチェーンをやり直す場合は試行番号、workdir、ブランチを変える。
+新テンプレートで既存の試行を再登録すると定義差分で 409 になる。新しい run を
+登録する場合は試行番号、workdir、ブランチを変える。
 
-- `start: design` は v2 専用で、`steps.design` と `steps.design_review` を両方指定する。設計と設計レビューは round 0 で動き、工程予算は `2 × max_rounds + 3`。既存の実装開始の定義は従来どおり登録できる。
-- 設計レビューは `{{verdict.path}}` に `qf.design-verdict/1` の JSON を書く。キーは `schema`、`run_id`、`seq`、`nonce`、`verdict`。確定した `approved` で実装に進む。`changes_needed` は `design_changes_needed`、判定の欠損や不正は `verdict_unavailable` で停止する。
-- v2 の `{{step.seq}}` は現在工程の番号を展開する。publish-target の `seq` は設計開始なら 3、実装開始なら 1。`{{prev.round}}` は直前工程の round で、fix はこの値で修正元のレビュー報告を参照できる。
+- `start: design` は v2 専用で、`steps.design` と `steps.design_review` を両方指定する。`steps.design_fix` は任意で、標準テンプレートでは指定する。初回の設計と設計レビューは round 0 で動く。
+- 設計レビューは毎回新しい seq と nonce を使い、`{{verdict.path}}` に `qf.design-verdict/1` の JSON を書く。キーは `schema`、`run_id`、`seq`、`nonce`、`verdict`。確定した `approved` で round 0 の実装に進み、実装レビューは round 1 から始まる。判定の欠損や不正は `verdict_unavailable` で停止する。
+- `changes_needed` のとき、`design_fix` が未指定なら `design_changes_needed` で停止する。指定済みなら次の round の design_fix に進み、改訂完了後に同じ round の design_review を作る。設計レビューと実装レビューにはそれぞれ独立に `max_rounds` を適用する。設計レビューは初回を含めて最大 `max_rounds` 回、改訂は最大 `max_rounds - 1` 回。最後の設計レビューが `changes_needed` なら `max_rounds_exceeded` で停止し、設計レビューの回数と上限を記録する。
+- design_fix は共有 workdir の `.qf-chain/{{run.id}}/design.md` と直近の `design-review.md` を読み、指摘に応えて `design.md` を上書きする。Issue URL と検証計画を残し、以前の判断を覆す場合は変更点と理由を記す。再レビューは改訂後の設計を審査して `design-review.md` を上書きする。運用ファイルは全工程でコミット対象から外す。
+- 登録時に保存する工程予算は以下のとおり。既存 run は保存済みの予算で続行する。
+
+  | 定義 | `max_steps` | implement の seq |
+  |---|---|---|
+  | 実装開始 | `2 × max_rounds + 1` | 1 |
+  | 設計開始、`design_fix` なし | `2 × max_rounds + 3` | 3 |
+  | 設計開始、`design_fix` あり | `4 × max_rounds + 1` | 3 から改訂 1 回ごとに 2 増える |
+
+- publish-target の JSON には現在工程の `{{step.seq}}` を使い、`{{publish_target.path}}` に書く。`{{prev.round}}` は直前工程の round で、fix はこの値で修正元のレビュー報告を参照できる。
 - 標準テンプレートは `reuse_verdict_on_same_head: true` を指定する。再レビューには `{{prev_review.verdict}}` と `{{prev_review.reviewed_commit}}` が渡る。初回は空欄。再レビューで同じ SHA なら前回の判定を今回の seq と nonce で書き直し、修正点も今回の報告へ引き継ぐ。前回の判定を照合できない場合や同じ SHA で判定を変更した場合は `verdict_unavailable` で停止する。
 - レビューが `ok_to_merge` なら fix を省略する。`changes_needed` なら上限まで fix と再レビューを繰り返す。Ready 化は §13 の `gh_pr_ready` が行う。
 
