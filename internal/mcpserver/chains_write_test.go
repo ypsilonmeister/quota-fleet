@@ -194,6 +194,7 @@ func TestChainMCPWritesUseAPIAuthorizationAndIdempotency(t *testing.T) {
 	create(pub, def, "HTTP 403")
 	args := map[string]any{"id": id, "reason": "reason", "last_error": "compatibility reason"}
 	callChainTool(t, pub, "get_chain", argsForChainID(id), "HTTP 403")
+	callChainTool(t, watch, "get_chain", argsForChainID("missing"), "HTTP 404")
 	callChainTool(t, watch, "cancel_chain", args, "HTTP 403")
 	detail := callChainTool(t, watch, "get_chain", argsForChainID(id), "")
 	if detail["run"].(map[string]any)["owner"] != "publisher" {

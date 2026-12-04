@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/api"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
@@ -263,6 +264,24 @@ func TestResumeFixToReady(t *testing.T) {
 		DefinitionHash: r.DefinitionHash, DefinitionVersion: r.DefinitionVersion, MaxRounds: 1, MaxSteps: 3,
 	}); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("shared request_id: %v", err)
+	}
+	session := connectChainMCP(t, e.ctx, e.url, "stdio", "registration-token")
+	detail := callChainMCP[api.ChainDetailResponse](t, e.ctx, session, "get_chain", map[string]string{"id": id})
+	source := callChainMCP[api.ChainDetailResponse](t, e.ctx, session, "get_chain", map[string]string{"id": src.ID})
+	if detail.ResumeProvenance == nil || detail.ResumeProvenance.VerifiedHeadSHA != pv.VerifiedHeadSHA ||
+		len(source.ResumedByRunIDs) != 1 || source.ResumedByRunIDs[0] != id {
+		t.Fatalf("MCP lost resume links: %+v / %+v", detail.ResumeProvenance, source.ResumedByRunIDs)
+	}
+	var definition map[string]any
+	if err := json.Unmarshal([]byte(r.DefinitionJSON), &definition); err != nil {
+		t.Fatal(err)
+	}
+	definition["request_id"] = r.RequestID
+	collision, err := session.CallTool(e.ctx, &mcp.CallToolParams{
+		Name: "create_chain", Arguments: map[string]any{"definition": definition},
+	})
+	if err != nil || !collision.IsError || !strings.Contains(collision.Content[0].(*mcp.TextContent).Text, "HTTP 409") {
+		t.Fatalf("MCP reused a resume request_id: %+v %v", collision, err)
 	}
 	if status, _ := e.call(http.MethodPost, "/jobs/"+strconv.FormatInt(*e.steps(id)[0].JobID, 10)+"/requeue", nil); status == http.StatusOK {
 		t.Fatal("requeue of a resumed chain job succeeded")

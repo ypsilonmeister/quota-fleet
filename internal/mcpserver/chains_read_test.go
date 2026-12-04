@@ -103,6 +103,19 @@ func TestChainListBudgetCursorMatchesAPI(t *testing.T) {
 	if !reflect.DeepEqual(gotIDs, ids) {
 		t.Fatalf("pagination yielded %v, want %v", gotIDs, ids)
 	}
+	query.Del("cursor")
+	query.Set("limit", "4")
+	client.maxResponseBytes = 30000
+	out, err := client.doBudgetedList(ctx, "/chains", query, "runs", listCursorChainCreatedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shrunk := out.(*ListChainsResult)
+	if len(shrunk.Runs) != 1 || !shrunk.HasMore || !shrunk.Truncated ||
+		shrunk.TruncatedReason != listHTTPTruncatedReason || shrunk.NextCursor != "2026-12-04T09:00:00Z|whole-b" {
+		t.Fatalf("unexpected upstream shrink result: %+v", shrunk)
+	}
+	client.maxResponseBytes = 0
 	client.maxMCPFrameBytes = 4096
 	query.Del("cursor")
 	if _, err := client.doBudgetedList(ctx, "/chains", query, "runs", listCursorChainCreatedID); err == nil ||
