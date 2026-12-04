@@ -18,7 +18,7 @@ type Options struct {
 	Version    string
 }
 
-// NewServer creates an MCP server wired to the quota-fleet HTTP API with the 14 tools defined in docs/07 §2-2.
+// NewServer creates an MCP server wired to the quota-fleet HTTP API with the 16 tools defined in docs/07 §2-2.
 func NewServer(opts Options) (*mcp.Server, error) {
 	client, err := NewClient(opts.APIURL, opts.Token, opts.HTTPClient)
 	if err != nil {
@@ -28,7 +28,7 @@ func NewServer(opts Options) (*mcp.Server, error) {
 }
 
 // newServerWithClient builds the MCP server for client. It is the single place the
-// 14 tools are registered, shared by the stdio and Streamable HTTP transports.
+// 16 tools are registered, shared by the stdio and Streamable HTTP transports.
 func newServerWithClient(client *Client, version string) *mcp.Server {
 	version = strings.TrimSpace(version)
 	if version == "" {
@@ -46,6 +46,7 @@ func newServerWithClient(client *Client, version string) *mcp.Server {
 
 func registerTools(srv *mcp.Server, client *Client) {
 	registerChainReadTools(srv, client)
+	registerChainWriteTools(srv, client)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "create_job",
 		Description: "Create a new job in quota-fleet (POST /jobs). If Quota Gate holds the job (HTTP 202), returns a normal result with held=true, held_id, and reason.",

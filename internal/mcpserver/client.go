@@ -877,8 +877,12 @@ func (c *Client) doJSON(
 	}
 
 	var reqBody io.Reader
-	if body != nil {
-		raw, err := json.Marshal(body)
+	switch payload := body.(type) {
+	case nil:
+	case json.RawMessage:
+		reqBody = bytes.NewReader(payload)
+	default:
+		raw, err := json.Marshal(payload)
 		if err != nil {
 			return fmt.Errorf("marshal request body: %w", err)
 		}

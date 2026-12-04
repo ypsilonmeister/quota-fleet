@@ -102,8 +102,10 @@ func TestToolsListSmoke(t *testing.T) {
 	}
 
 	wantTools := []string{
+		"cancel_chain",
 		"cancel_held",
 		"cancel_job",
+		"create_chain",
 		"create_job",
 		"fleet_status",
 		"gate_decisions",
@@ -322,6 +324,16 @@ func TestAllToolsHTTPMapping(t *testing.T) {
 	mux.HandleFunc("GET /chains", func(w http.ResponseWriter, r *http.Request) {
 		record(r)
 		_, _ = w.Write([]byte(`{"runs":[{"id":"chain-1","current_step":{"seq":1,"held_id":"held-1"}}],"has_more":false}`))
+	})
+
+	mux.HandleFunc("POST /chains", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"run":{"id":"chain-1"},"created":true}`))
+	})
+	mux.HandleFunc("POST /chains/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		_, _ = w.Write([]byte(`{"run":{"id":"chain-1","status":"cancelled"},"already_cancelled":false,"cancelled_job_ids":[]}`))
 	})
 
 	ts := httptest.NewServer(mux)
@@ -665,12 +677,42 @@ func TestAllToolsHTTPMapping(t *testing.T) {
 		t.Errorf("list_chains result = %+v", got)
 	}
 
-	// Verify every recorded HTTP request across all 14 tools sent the expected Bearer token.
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "create_chain", Arguments: map[string]any{
+		"definition": map[string]any{"definition_version": 2},
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("create_chain: %v, %v", res, err)
+	}
+	if lr := lastReq(); lr.Method != "POST" || lr.Path != "/chains" || lr.Query != "require_definition_version=2" ||
+		string(lr.Body) != `{"definition_version":2}` {
+		t.Errorf("create_chain HTTP req = %+v", lr)
+	}
+	if got = decodeToolResultJSON(t, res); got["created"] != true {
+		t.Errorf("create_chain result = %+v", got)
+	}
+
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "cancel_chain", Arguments: map[string]any{
+		"id": "chain-1", "reason": "cancel", "last_error": "legacy",
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("cancel_chain: %v, %v", res, err)
+	}
+	lr = lastReq()
+	var cancel map[string]string
+	if err := json.Unmarshal(lr.Body, &cancel); err != nil || lr.Method != "POST" || lr.Path != "/chains/chain-1/cancel" ||
+		cancel["reason"] != "cancel" || cancel["last_error"] != "legacy" {
+		t.Errorf("cancel_chain HTTP req = %+v", lr)
+	}
+	if got = decodeToolResultJSON(t, res); got["already_cancelled"] != false {
+		t.Errorf("cancel_chain result = %+v", got)
+	}
+
+	// Verify every recorded HTTP request across all 16 tools sent the expected Bearer token.
 	mu.Lock()
 	recorded := append([]recordedRequest(nil), reqs...)
 	mu.Unlock()
-	if len(recorded) < 14 {
-		t.Fatalf("expected at least 14 recorded HTTP requests, got %d", len(recorded))
+	if len(recorded) < 16 {
+		t.Fatalf("expected at least 16 recorded HTTP requests, got %d", len(recorded))
 	}
 	for i, req := range recorded {
 		if req.Auth != "Bearer "+testToken {

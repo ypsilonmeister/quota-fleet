@@ -185,11 +185,19 @@ func (s *Server) chainMaxRoundsCap() int {
 
 func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	versions, requireVersion := query["require_definition_version"]
-	if err != nil || (requireVersion && (len(versions) != 1 || versions[0] != "2")) {
-		writeError(w, http.StatusBadRequest, "require_definition_version must be specified once with value 2")
-		return
+	requireVersion := false
+	for field := range strings.SplitSeq(r.URL.RawQuery, "&") {
+		key, value, _ := strings.Cut(field, "=")
+		key, _ = url.QueryUnescape(key)
+		if key != "require_definition_version" {
+			continue
+		}
+		version, err := url.QueryUnescape(value)
+		if err != nil || requireVersion || version != "2" {
+			writeError(w, http.StatusBadRequest, "require_definition_version must be specified once with value 2")
+			return
+		}
+		requireVersion = true
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, chain.MaxDefinitionBytes+1))
 	if err != nil || len(body) > chain.MaxDefinitionBytes {

@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -86,7 +87,7 @@ func chainPath(id string) (string, error) {
 func (c *Client) chainObject(ctx context.Context, method, path string, query url.Values, body any) (json.RawMessage, error) {
 	var out map[string]json.RawMessage
 	err := c.doJSON(ctx, method, path, query, body, defaultMaxSingleResponseBytes, func(status int, r io.Reader) error {
-		if status != http.StatusOK {
+		if status != http.StatusOK && !(method == http.MethodPost && path == "/chains" && status == http.StatusCreated) {
 			return c.parseAPIError(status, nil)
 		}
 		return decodeJSONStream(r, &out)
@@ -105,4 +106,64 @@ func (c *Client) chainObject(ctx context.Context, method, path string, query url
 		return nil, fmt.Errorf("%w: chain response requires %d wire bytes (MCP budget %d)", errResponseTooLarge, size, limit)
 	}
 	return raw, nil
+}
+
+type cancelChainInput struct {
+	ID        string `json:"id" jsonschema:"Chain run ID"`
+	Reason    string `json:"reason,omitempty" jsonschema:"Reason for cancelling"`
+	LastError string `json:"last_error,omitempty" jsonschema:"Compatibility reason field, takes precedence over reason"`
+}
+
+func registerChainWriteTools(srv *mcp.Server, client *Client) {
+	// Forward the inner JSON value exactly as supplied. Typed tool schema processing
+	// can re-encode arguments before the API checks their byte size and version.
+	srv.AddTool(&mcp.Tool{
+		Name: "create_chain",
+		Description: "Register a v2 chain using the same definition as POST /chains. " +
+			"Reuse definition.request_id for resends. The first step may be queued or held.",
+		InputSchema: json.RawMessage(`{"type":"object","required":["definition"],"properties":{
+			"definition":{"type":"object","description":"The v2 JSON definition accepted by POST /chains"}
+		}}`),
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var in struct {
+			Definition json.RawMessage `json:"definition"`
+		}
+		res := &mcp.CallToolResult{}
+		if err := json.Unmarshal(req.Params.Arguments, &in); err != nil ||
+			!bytes.HasPrefix(bytes.TrimSpace(in.Definition), []byte("{")) {
+			res.SetError(errors.New("definition must be a JSON object"))
+			return res, nil
+		}
+		query := url.Values{"require_definition_version": {"2"}}
+		out, err := client.chainObject(ctx, http.MethodPost, "/chains", query, in.Definition)
+		if err != nil {
+			res.SetError(chainWriteError(err, "Retry with the same definition.request_id or check the run with read access"))
+			return res, nil
+		}
+		res.StructuredContent = out
+		res.Content = []mcp.Content{&mcp.TextContent{Text: string(out)}}
+		return res, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "cancel_chain",
+		Description: "Cancel a chain run as its registering token or with operate scope. " +
+			"The response reports any job still running or publish action that may continue.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in cancelChainInput) (*mcp.CallToolResult, any, error) {
+		path, err := chainPath(in.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		body := map[string]string{"reason": in.Reason, "last_error": in.LastError}
+		out, err := client.chainObject(ctx, http.MethodPost, path+"/cancel", nil, body)
+		return nil, out, chainWriteError(err, "Retry cancellation with the same id or use get_chain with read access")
+	})
+}
+
+func chainWriteError(err error, recovery string) error {
+	var apiErr *APIError
+	if err == nil || (errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500) {
+		return err
+	}
+	return fmt.Errorf("%w. The operation may have taken effect. %s", err, recovery)
 }

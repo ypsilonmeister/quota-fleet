@@ -66,6 +66,13 @@ func TestPublishRegistration(t *testing.T) {
 			}
 		})
 	}
+	t.Run("version constraint precedes publish authorization", func(t *testing.T) {
+		resp := doJSON(t, http.MethodPost, endpoint+"?require_definition_version=1", "register-token", body())
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid constraint with register-only token: HTTP %d", resp.StatusCode)
+		}
+	})
 	resp := doJSON(t, http.MethodPost, endpoint, "publish-token", body())
 	if resp.StatusCode != 201 {
 		t.Fatalf("allowed request: HTTP %d", resp.StatusCode)
