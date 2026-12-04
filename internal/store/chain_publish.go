@@ -90,12 +90,18 @@ type ChainPublishTarget struct {
 	Status    string
 	PR        int
 	RawSHA256 string
+	// Inherited* and Verified* are set on the target a resumed run inherits (Issue #104).
+	InheritedFromRunID string
+	InheritedFromSeq   int
+	VerifiedAt         string
+	VerifiedHeadSHA    string
 }
 
 func queryChainTarget(ctx context.Context, q queryRower, runID string) (*ChainPublishTarget, error) {
 	var t ChainPublishTarget
-	err := q.QueryRowContext(ctx, `SELECT seq,job_id,status,pr,raw_sha256 FROM chain_publish_targets WHERE run_id=?`, runID).
-		Scan(&t.Seq, &t.JobID, &t.Status, &t.PR, &t.RawSHA256)
+	err := q.QueryRowContext(ctx, `SELECT seq,job_id,status,pr,raw_sha256,inherited_from_run_id,inherited_from_seq,verified_at,verified_head_sha
+  FROM chain_publish_targets WHERE run_id=?`, runID).
+		Scan(&t.Seq, &t.JobID, &t.Status, &t.PR, &t.RawSHA256, &t.InheritedFromRunID, &t.InheritedFromSeq, &t.VerifiedAt, &t.VerifiedHeadSHA)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

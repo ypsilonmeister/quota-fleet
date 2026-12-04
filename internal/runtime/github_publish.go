@@ -95,6 +95,12 @@ func (c *githubPublishClient) post(ctx context.Context, path, token string, payl
 }
 
 func (c *githubPublishClient) installationToken(ctx context.Context, repo string) string {
+	return c.installationTokenWith(ctx, repo, map[string]string{"pull_requests": "write", "contents": "write"})
+}
+
+// installationTokenWith requests an installation token limited to permissions
+// (a resume reads with pull_requests/metadata read only).
+func (c *githubPublishClient) installationTokenWith(ctx context.Context, repo string, permissions map[string]string) string {
 	s := c.settings
 	if s.AppID <= 0 || s.InstallationID <= 0 || !filepath.IsAbs(s.PrivateKeyFile) {
 		return ""
@@ -137,7 +143,7 @@ func (c *githubPublishClient) installationToken(ctx context.Context, repo string
 	request := struct {
 		Repositories []string          `json:"repositories"`
 		Permissions  map[string]string `json:"permissions"`
-	}{[]string{name}, map[string]string{"pull_requests": "write", "contents": "write"}}
+	}{[]string{name}, permissions}
 	if c.post(ctx, path, jwt+"."+encode(sig), request, &response) != githubOK {
 		return ""
 	}

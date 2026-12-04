@@ -247,7 +247,8 @@ func (e *chainEnv) createDefinedRun(d *chain.Definition) *store.ChainRun {
 		RequestID: d.RequestID, Owner: "owner", Title: d.Title, Scope: d.Scope,
 		DefinitionJSON: js, DefinitionHash: hash, DefinitionVersion: d.EffectiveVersion(), PublishRepoID: repoID,
 		MaxRounds: d.MaxRounds, MaxSteps: d.StepBudget(), RunID: runID,
-		FirstStep: d.Start, First: first,
+		WorkspaceKey: store.ChainWorkspaceKey(d.Workspace.Host, d.Workspace.Workdir),
+		FirstStep:    d.Start, First: first,
 	})
 	if err != nil || !created {
 		e.t.Fatalf("CreateChainRun: created=%v err=%v", created, err)

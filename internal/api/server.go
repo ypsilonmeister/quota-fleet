@@ -19,6 +19,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/admission"
 	"github.com/ypsilonmeister/quota-fleet/internal/agentmodels"
 	"github.com/ypsilonmeister/quota-fleet/internal/agentver"
+	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/push"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
@@ -108,6 +109,11 @@ type Options struct {
 	SnapshotLoader func() (*quota.Snapshot, error)
 	// Chains configures the chain run endpoints (docs/22).
 	Chains ChainOptions
+	// PRReader reads pull requests (read only) for POST /chains/{id}/resume. Without it a
+	// resume that needs the PR answers 503.
+	PRReader chain.PRReader
+	// WorkdirAccess gives file access to a chain workspace for POST /chains/{id}/resume.
+	WorkdirAccess adapter.WorkdirFileAccessProvider
 }
 
 // ChainOptions configures the chain run endpoints and their GET /status section.
@@ -194,6 +200,8 @@ type Server struct {
 	handler          http.Handler
 	adm              *admission.Admission
 	chains           ChainOptions
+	prReader         chain.PRReader
+	workdirAccess    adapter.WorkdirFileAccessProvider
 }
 
 // NewServer constructs an HTTP API server backed by st.
@@ -297,6 +305,8 @@ func NewServer(st *store.Store, opts Options) *Server {
 		eventsHeartbeat:  eventsHeartbeat,
 		webPushPublicKey: opts.WebPushPublicKey,
 		chains:           opts.Chains,
+		prReader:         opts.PRReader,
+		workdirAccess:    opts.WorkdirAccess,
 	}
 	s.adm = admission.New(admission.Options{
 		CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(opts.Config, job) },
@@ -338,6 +348,8 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("GET /chains/{id}", s.requireScope(config.ScopeRead, s.handleGetChain))
 	// operate, or the token that registered the run (checked in the handler, docs/22 §9).
 	mux.HandleFunc("POST /chains/{id}/cancel", s.handleCancelChain)
+	// operate, or the token that registered the run, plus register+publish (Issue #104).
+	mux.HandleFunc("POST /chains/{id}/resume", s.handleResumeChain)
 	mux.HandleFunc("GET /status", s.requireScope(config.ScopeRead, s.handleStatus))
 	mux.HandleFunc("GET /meta", s.requireScope(config.ScopeRead, s.handleMeta))
 	mux.HandleFunc("GET /deliveries", s.requireScope(config.ScopeRead, s.handleDeliveries))

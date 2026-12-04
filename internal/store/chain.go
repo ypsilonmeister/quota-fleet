@@ -116,6 +116,9 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 	if err := migrateChainDesignSteps(ctx, db); err != nil {
 		return err
 	}
+	if err := migrateChainResume(ctx, db); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_jobs_chain_run ON jobs(chain_run_id, chain_seq)`); err != nil {
 		return err
 	}
@@ -148,7 +151,8 @@ func ensureHeldChainPrefixFree(ctx context.Context, db *sql.DB) error {
 const chainRunColumns = `
 	id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 	status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
-	next_check_at, check_failures, created_at, updated_at, publish_repo_id
+	next_check_at, check_failures, created_at, updated_at, publish_repo_id,
+	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key
 `
 
 const chainStepColumns = `
@@ -166,7 +170,8 @@ func scanChainRun(s rowScanner) (*ChainRun, error) {
 	)
 	if err := s.Scan(&r.ID, &r.RequestID, &r.Owner, &r.Title, &r.Scope, &r.DefinitionJSON, &r.DefinitionHash,
 		&r.DefinitionVersion, &status, &r.CurrentSeq, &r.Revision, &r.Round, &r.MaxRounds, &r.MaxSteps,
-		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt, &r.PublishRepoID); err != nil {
+		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt, &r.PublishRepoID,
+		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey); err != nil {
 		return nil, err
 	}
 	r.Status = ChainRunStatus(status)
@@ -283,10 +288,17 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 			return nil, err
 		}
 	}
-	if run.DefinitionVersion == 2 && (step.Step == ChainStepFix || (step.Step == ChainStepReview && step.Round > 1)) {
+	resumedFirstRound := run.ResumedFromRunID != "" && step.Round == 1
+	if run.DefinitionVersion == 2 && (step.Step == ChainStepFix || (step.Step == ChainStepReview && (step.Round > 1 || resumedFirstRound))) {
 		snap.PrevReview, err = loadPreviousReview(ctx, q, step)
 		if err != nil {
 			return nil, err
+		}
+		// The first round of a resumed run has no earlier review of its own.
+		if snap.PrevReview == nil && resumedFirstRound {
+			if snap.PrevReview, err = loadResumePriorReview(ctx, q, run.ID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if step.Kind == ChainKindPublish {
@@ -702,7 +714,8 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
 		existing, err := queryChainRunByRequestID(ctx, conn, reqID)
 		if err == nil {
-			if existing.DefinitionHash != p.DefinitionHash || existing.Owner != p.Owner || existing.DefinitionVersion != p.DefinitionVersion {
+			// A resumed run shares the request_id namespace but is never a resend of POST /chains.
+			if existing.ResumedFromRunID != "" || existing.DefinitionHash != p.DefinitionHash || existing.Owner != p.Owner || existing.DefinitionVersion != p.DefinitionVersion {
 				out = existing
 				return fmt.Errorf("%w: chain request_id %s already registered with a different definition or owner", ErrConflict, reqID)
 			}
@@ -713,6 +726,18 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 		if !errors.Is(err, ErrNotFound) {
 			return err
 		}
+		// The other half of CreateResumedChainRun's workspace check: a resumed run verified
+		// its checkout, so nothing else may start in it while it runs (docs/22 §15).
+		if p.WorkspaceKey != "" {
+			var active string
+			err := conn.QueryRowContext(ctx, `SELECT id FROM chain_runs WHERE workspace_key = ? AND status = 'running' AND resumed_from_run_id != '' LIMIT 1`, p.WorkspaceKey).Scan(&active)
+			if err == nil {
+				return fmt.Errorf("%w: workspace_in_use: resumed chain run %s is running in this workspace", ErrConflict, active)
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 
 		nowStr := formatTime(time.Now().UTC())
 		run := &ChainRun{ID: runID, DefinitionVersion: p.DefinitionVersion}
@@ -720,10 +745,10 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			INSERT INTO chain_runs (
 				id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 				status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
-				next_check_at, check_failures, created_at, updated_at, publish_repo_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, 0, ?, ?, '', '', NULL, 0, ?, ?, ?)
+				next_check_at, check_failures, created_at, updated_at, publish_repo_id, workspace_key
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, 0, ?, ?, '', '', NULL, 0, ?, ?, ?, ?)
 		`, runID, reqID, p.Owner, strings.TrimSpace(p.Title), strings.TrimSpace(p.Scope), p.DefinitionJSON,
-			p.DefinitionHash, p.DefinitionVersion, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID); err != nil {
+			p.DefinitionHash, p.DefinitionVersion, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID, p.WorkspaceKey); err != nil {
 			return err
 		}
 		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, 0, nil, nil, ChainBranchStart, p.First, nowStr); err != nil {
@@ -1242,26 +1267,25 @@ func (s *Store) CancelOrphanChainHolds(ctx context.Context) ([]string, error) {
 // CompleteWithArtifact is Complete plus the review verdict captured by Shepherd, written in
 // the same transaction (docs/22 §7.1 step 4). artifact may be nil (non-review jobs).
 func (s *Store) CompleteWithArtifact(ctx context.Context, jobID int64, claimToken, resultText string, artifact *ChainArtifact) (*CompleteResult, error) {
-	if artifact == nil {
-		return s.Complete(ctx, jobID, claimToken, resultText)
+	return s.CompleteWithEvidence(ctx, jobID, claimToken, resultText, artifact, nil)
+}
+
+func insertChainArtifactTx(ctx context.Context, conn *sql.Conn, jobID int64, artifact *ChainArtifact) error {
+	capturedAt := artifact.CapturedAt
+	if capturedAt.IsZero() {
+		capturedAt = time.Now().UTC()
 	}
-	return s.complete(ctx, jobID, claimToken, resultText, func(conn *sql.Conn) error {
-		capturedAt := artifact.CapturedAt
-		if capturedAt.IsZero() {
-			capturedAt = time.Now().UTC()
-		}
-		if artifact.PublishTarget {
-			_, err := conn.ExecContext(ctx, `INSERT INTO chain_publish_targets (run_id,seq,job_id,status,pr,raw_sha256) VALUES (?,?,?,?,?,?)`,
-				artifact.RunID, artifact.Seq, jobID, artifact.Status, artifact.PR, artifact.RawSHA256)
-			return err
-		}
-		_, err := conn.ExecContext(ctx, `
-			INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, jobID, artifact.RunID, artifact.Seq, artifact.Status, artifact.Verdict, artifact.ReviewedCommit,
-			artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR)
+	if artifact.PublishTarget {
+		_, err := conn.ExecContext(ctx, `INSERT INTO chain_publish_targets (run_id,seq,job_id,status,pr,raw_sha256) VALUES (?,?,?,?,?,?)`,
+			artifact.RunID, artifact.Seq, jobID, artifact.Status, artifact.PR, artifact.RawSHA256)
 		return err
-	})
+	}
+	_, err := conn.ExecContext(ctx, `
+		INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, jobID, artifact.RunID, artifact.Seq, artifact.Status, artifact.Verdict, artifact.ReviewedCommit,
+		artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR)
+	return err
 }
 
 // jobChainRunTerminal reports whether jobID is a step job of a chain run that is no longer

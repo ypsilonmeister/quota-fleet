@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -108,6 +110,55 @@ func (s *Shepherd) captureVerdict(ctx context.Context, job *store.Job) (*store.C
 	a.JobID = job.ID
 	a.CapturedAt = time.Now().UTC()
 	return &a, nil
+}
+
+// captureReports digests the report files of a completing chain job so that a later resume
+// can tell whether they are still the bytes this job left behind (docs/22 §15). A missing,
+// linked or oversized file gets no digest. A non-nil error is transient.
+func (s *Shepherd) captureReports(ctx context.Context, job *store.Job) ([]store.ChainReportDigest, error) {
+	if job.ChainRunID == "" {
+		return nil, nil
+	}
+	step, err := s.store.GetChainStep(ctx, job.ChainRunID, job.ChainSeq)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read chain step: %w", err)
+	}
+	run, err := s.store.GetChainRun(ctx, job.ChainRunID)
+	if err != nil {
+		return nil, err
+	}
+	provider, ok := s.adapter.(adapter.FileAccessProvider)
+	if !ok || run.DefinitionVersion != 2 {
+		return nil, nil
+	}
+	fa, err := provider.FileAccessFor(job)
+	if err != nil {
+		return nil, fmt.Errorf("resolve host file access: %w", err)
+	}
+	nf, ok := fa.(adapter.NoFollowReader)
+	if !ok {
+		return nil, nil
+	}
+	var out []store.ChainReportDigest
+	for _, name := range chain.ReportNames(step.Step, step.Round) {
+		path := chain.ReportPath(job.ChainRunID, name)
+		rd, err := nf.ReadFileNoFollow(ctx, path, chain.MaxReportBytes)
+		if errors.Is(err, adapter.ErrNotRelative) || errors.Is(err, adapter.ErrDeniedPath) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		if !rd.Exists || !rd.IsRegular || rd.Symlink || rd.Changed || rd.TooLarge || len(rd.Data) == 0 {
+			continue
+		}
+		sum := sha256.Sum256(rd.Data)
+		out = append(out, store.ChainReportDigest{Name: name, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(rd.Data))})
+	}
+	return out, nil
 }
 
 func (s *Shepherd) verdictArtifact(job *store.Job, status, reason string) *store.ChainArtifact {

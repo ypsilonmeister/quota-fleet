@@ -33,6 +33,8 @@ func runChain(args []string, stdout, stderr io.Writer) int {
 		return runChainShow(args[1:], stdout, stderr)
 	case "cancel":
 		return runChainCancel(args[1:], stdout, stderr)
+	case "resume":
+		return runChainResume(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printChainUsage(stdout)
 		return 0
@@ -49,6 +51,7 @@ func printChainUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet chain list [--status running|completed|stopped|cancelled] [--scope S] [--limit N] [--cursor C] [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet chain show <run_id> [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet chain cancel <run_id> [--reason ...] [--url URL]")
+	fmt.Fprintln(w, "  quota-fleet chain resume <source_run_id> --request-id KEY [--entry-step design_review|review|...] [--on-stale reject|reverify] [--max-rounds N] [--reason ...] [--url URL]")
 }
 
 type chainClient struct {
@@ -204,4 +207,28 @@ func runChainCancel(args []string, stdout, stderr io.Writer) int {
 	}
 	body, _ := json.Marshal(map[string]string{"reason": *reason})
 	return newChainClient(*apiURL).do(http.MethodPost, "/chains/"+id+"/cancel", body, stdout, stderr)
+}
+
+// runChainResume creates a new run from a stopped one (Issue #104). The same
+// --request-id can be sent again safely.
+func runChainResume(args []string, stdout, stderr io.Writer) int {
+	fs, apiURL := newChainFlagSet("chain resume", stderr)
+	requestID := fs.String("request-id", "", "idempotency key (required)")
+	entry := fs.String("entry-step", "", "earlier entry step instead of the default")
+	onStale := fs.String("on-stale", "", "reject (default) or reverify when the checkpoint is stale")
+	maxRounds := fs.Int("max-rounds", 0, "max_rounds of the new run (0 = same as the source)")
+	reason := fs.String("reason", "", "reason recorded in the resume provenance")
+	id, ok := chainIDArg(fs, args, stderr)
+	if !ok {
+		return 1
+	}
+	if strings.TrimSpace(*requestID) == "" {
+		fmt.Fprintln(stderr, "chain resume failed: --request-id is required")
+		return 1
+	}
+	body, _ := json.Marshal(map[string]any{
+		"request_id": strings.TrimSpace(*requestID), "entry_step": *entry, "on_stale_checkpoint": *onStale,
+		"max_rounds": *maxRounds, "reason": *reason,
+	})
+	return newChainClient(*apiURL).do(http.MethodPost, "/chains/"+id+"/resume", body, stdout, stderr)
 }

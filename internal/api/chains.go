@@ -37,6 +37,8 @@ type ChainRunDTO struct {
 	NextCheckAt       *time.Time `json:"next_check_at,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
+	ResumedFromRunID  string     `json:"resumed_from_run_id,omitempty"`
+	ResumedFromSeq    int        `json:"resumed_from_seq,omitempty"`
 }
 
 func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
@@ -49,6 +51,7 @@ func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
 		Status: string(r.Status), CurrentSeq: r.CurrentSeq, Revision: r.Revision, Round: r.Round,
 		MaxRounds: r.MaxRounds, MaxSteps: r.MaxSteps, StopReason: r.StopReason, StopDetail: r.StopDetail,
 		NextCheckAt: r.NextCheckAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		ResumedFromRunID: r.ResumedFromRunID, ResumedFromSeq: r.ResumedFromSeq,
 	}
 }
 
@@ -98,6 +101,10 @@ type ChainDetailResponse struct {
 	Steps         []ChainStepDTO         `json:"steps"`
 	Notifications []ChainNotificationDTO `json:"notifications"`
 	Created       *bool                  `json:"created,omitempty"`
+	// ResumeProvenance is set on a run created by POST /chains/{id}/resume.
+	ResumeProvenance *store.ChainResumeProvenance `json:"resume_provenance,omitempty"`
+	// ResumedByRunIDs lists the runs created from this run by a resume.
+	ResumedByRunIDs []string `json:"resumed_by_run_ids,omitempty"`
 }
 
 // ListChainsResponse is returned by GET /chains.
@@ -196,7 +203,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if existing, err := s.store.GetChainRunByRequestID(ctx, def.RequestID); err == nil {
-		if existing.DefinitionHash != defHash || existing.Owner != owner || existing.DefinitionVersion != def.EffectiveVersion() {
+		if existing.ResumedFromRunID != "" || existing.DefinitionHash != defHash || existing.Owner != owner || existing.DefinitionVersion != def.EffectiveVersion() {
 			writeError(w, http.StatusConflict, fmt.Sprintf("%v: chain request_id %s already registered with a different definition or owner", store.ErrConflict, def.RequestID))
 			return
 		}
@@ -244,6 +251,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		DefinitionHash:    defHash,
 		DefinitionVersion: def.EffectiveVersion(),
 		PublishRepoID:     repoID,
+		WorkspaceKey:      store.ChainWorkspaceKey(def.Workspace.Host, def.Workspace.Workdir),
 		MaxRounds:         def.MaxRounds,
 		MaxSteps:          def.StepBudget(),
 		RunID:             runID,
@@ -322,6 +330,17 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, run *s
 		return
 	}
 	out := ChainDetailResponse{Run: toChainRunDTO(run), Steps: []ChainStepDTO{}, Notifications: []ChainNotificationDTO{}, Created: created}
+	if run.ResumedFromRunID != "" {
+		if pv, err := s.store.GetChainResumeProvenance(ctx, run.ID); err == nil {
+			out.ResumeProvenance = pv
+		} else if !errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusInternalServerError, "could not read resume provenance")
+			return
+		}
+	}
+	if ids, err := s.store.ListResumedByRunIDs(ctx, run.ID); err == nil && len(ids) > 0 {
+		out.ResumedByRunIDs = ids
+	}
 	jobs := make([]*store.Job, 0, len(steps))
 	for _, st := range steps {
 		dto := ChainStepDTO{
