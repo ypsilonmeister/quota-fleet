@@ -50,6 +50,8 @@ func PlanStep(ctx context.Context, adm *admission.Admission, d *Definition, in S
 		role = "misc"
 	case store.ChainStepDesignReview:
 		role = "review"
+	case store.ChainStepDesignFix:
+		role = "fix"
 	}
 	dec := adm.Decide(ctx, admission.Request{Params: params, Role: role, ReviewOf: in.ReviewOf})
 	switch dec.Kind {

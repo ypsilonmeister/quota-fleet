@@ -36,7 +36,7 @@ func migrateChainDesignSteps(ctx context.Context, db *sql.DB) (err error) {
 	if err := conn.QueryRowContext(ctx, "SELECT sql FROM sqlite_schema WHERE name='chain_steps'").Scan(&ddl); err != nil {
 		return err
 	}
-	if !strings.Contains(ddl, "'design_review'") {
+	if !strings.Contains(ddl, "'design_fix'") {
 		if _, err := conn.ExecContext(ctx, strings.Replace(chainStepsDDL, "chain_steps", "chain_steps_new", 1)+
 			"INSERT INTO chain_steps_new ("+chainStepColumns+") SELECT "+chainStepColumns+" FROM chain_steps;"+
 			"DROP TABLE chain_steps; ALTER TABLE chain_steps_new RENAME TO chain_steps;"); err != nil {

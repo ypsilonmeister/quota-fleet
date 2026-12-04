@@ -99,6 +99,8 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 	switch st.Step {
 	case store.ChainStepDesign:
 		return advance(store.ChainStepDesignReview, 0, store.ChainBranchDone)
+	case store.ChainStepDesignFix:
+		return advance(store.ChainStepDesignReview, st.Round, store.ChainBranchDone)
 	case store.ChainStepDesignReview:
 		a := s.Artifact
 		if a == nil || a.Status != store.ChainArtifactCaptured || a.RunID != run.ID || a.Seq != st.Seq || a.JobID != s.Job.ID {
@@ -108,7 +110,18 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 		case store.ChainBranchApproved:
 			return advance(store.ChainStepImplement, 0, store.ChainBranchApproved)
 		case store.ChainBranchChangesNeeded:
-			return stop(store.ChainStopDesignChangesNeeded, "design review requested changes")
+			d, err := DecodeStored(run.DefinitionJSON)
+			if err != nil {
+				return stop(store.ChainStopInternalInconsistency, err.Error())
+			}
+			if d.Steps.DesignFix == nil {
+				return stop(store.ChainStopDesignChangesNeeded, "design review requested changes")
+			}
+			reviewCount := st.Round + 1
+			if reviewCount >= run.MaxRounds {
+				return stop(store.ChainStopMaxRoundsExceeded, fmt.Sprintf("design review count %d reached max_rounds %d", reviewCount, run.MaxRounds))
+			}
+			return advance(store.ChainStepDesignFix, reviewCount, store.ChainBranchChangesNeeded)
 		}
 		return stop(store.ChainStopVerdictUnavailable, "unknown design verdict")
 

@@ -37,6 +37,7 @@ const (
 	ChainKindPublish      = "gh_pr_ready"
 	ChainStepDesign       = "design"
 	ChainStepDesignReview = "design_review"
+	ChainStepDesignFix    = "design_fix"
 	ChainStepImplement    = "implement"
 	ChainStepReview       = "review"
 	ChainStepFix          = "fix"
