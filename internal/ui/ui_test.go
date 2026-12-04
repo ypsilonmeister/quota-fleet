@@ -1257,7 +1257,7 @@ func TestUIPoolBarSpecWithNode(t *testing.T) {
 	}
 	script := `
 const assert = require("node:assert/strict");
-const { buildPoolBarSpec, renderPoolBars } = require("./assets/app.js");
+const { buildPoolBarSpec, computePoolRatioPoints, renderPoolBars } = require("./assets/app.js");
 const codex = { pool: "codex", weekly_remaining_percent: 62, short_remaining_percent: 0 };
 assert.deepEqual(buildPoolBarSpec({ ...codex, short_weekly_ratio_percent: 15.5 }), {
   brand: "codex", weekly: 62, short: { percent: 0, window: "5h", segments: 5, ratio: 15.5 }
@@ -1280,6 +1280,21 @@ for (const [pool, provider, brand] of [
   assert.equal(buildPoolBarSpec({ ...codex, pool, provider }).brand, brand);
 }
 
+for (const [w, s, ratio, weekly, short, drop, start] of [
+  [62, 40, 15, 62, 40, 56, 71],
+  [62, 100, 15.5, 62, 100, 46.5, 62],
+  [62, 0, 15.5, 62, 0, 62, 77.5],
+  [5, 50, 20, 5, 50, 0, 15],
+  [90, 0, 90, 90, 0, 90, 100],
+  [0, 0, 15, 0, 0, 0, 15],
+  [100, 100, 100, 100, 100, 0, 100],
+  [120, -5, 15, 100, 0, 100, 100],
+  [30, 100, 15.1, 30, 100, 14.9, 30],
+  [62, 33.333333, 15.5, 62, 33.333333, 56.8333, 72.3333]
+]) {
+  assert.deepEqual(computePoolRatioPoints(w, s, ratio), { weekly, short, drop, start });
+}
+
 class Element {
   constructor(tag, namespace) {
     this.tag = tag;
@@ -1296,7 +1311,7 @@ global.document = {
   createElement: (tag) => new Element(tag),
   createElementNS: (namespace, tag) => new Element(tag, namespace)
 };
-const pool = { ...codex, pool: "agy-gemini", short_weekly_ratio_percent: 15.5, short_weekly_ratio_source: "measured" };
+const pool = { ...codex, pool: "agy-gemini", short_remaining_percent: 40, short_weekly_ratio_percent: 15.5, short_weekly_ratio_source: "measured" };
 const bars = renderPoolBars(pool, 0);
 const svgs = bars.children.map((part) => part.children[0]);
 assert.ok(svgs.every((svg) => svg.tag === "svg" && svg.namespace === "http://www.w3.org/2000/svg"));
@@ -1304,26 +1319,42 @@ const [weekly, connector, short] = svgs;
 assert.equal(weekly.children.filter((child) => child.tag === "line").length, 6);
 assert.equal(short.children.filter((child) => child.tag === "line").length, 4);
 assert.equal(connector.attributes.viewBox, "0 0 100 48");
-assert.deepEqual(connector.children.map(({ attributes: a }) => [a.x1, a.y1, a.x2, a.y2]), [
-  ["0", "0", "0", "48"], ["15.5", "0", "100", "48"]
-]);
+const coordinates = (svg) => svg.children.map(({ attributes: a }) => [a.x1, a.y1, a.x2, a.y2]);
+const classes = (svg) => svg.children.map(({ attributes }) => attributes.class);
 assert.ok(svgs.flatMap((svg) => svg.children).filter((child) => child.tag === "line")
   .every(({ attributes }) => !Object.hasOwn(attributes, "stroke-dasharray")));
 
-assert.equal(connector.children[1].attributes.class, "pool-ratio-line");
-assert.equal(connector.children[1].attributes["vector-effect"], "non-scaling-stroke");
-const [, dot, caption] = bars.children[1].children;
-assert.equal(dot.className, "pool-ratio-dot");
-assert.equal(dot.style.left, "15.5%");
-assert.equal(caption.attributes.title, "measured");
+for (const [remaining, ratio, expected, left] of [
+  [40, 15.5, [["71.3", "0", "100", "48"], ["55.8", "0", "0", "48"], ["62", "0", "40", "48"]], "55.8%"],
+  [40, 100, [["100", "0", "100", "48"], ["22", "0", "0", "48"], ["62", "0", "40", "48"]], "22%"],
+  [0, 15.5, [["77.5", "0", "100", "48"], ["62", "0", "0", "48"], ["62", "0", "0", "48"]], "62%"],
+  [100, 15.5, [["62", "0", "100", "48"], ["46.5", "0", "0", "48"], ["62", "0", "100", "48"]], "46.5%"]
+]) {
+  const input = { ...pool, short_remaining_percent: remaining, short_weekly_ratio_percent: ratio };
+  const [lines, dot, caption] = renderPoolBars(input, 0).children[1].children;
+  assert.deepEqual(classes(lines), ["pool-window-line", "pool-ratio-line", "pool-ratio-line"]);
+  assert.deepEqual(coordinates(lines), expected);
+  assert.ok(lines.children.every(({ attributes }) => attributes["vector-effect"] === "non-scaling-stroke"));
+  assert.equal(dot.className, "pool-ratio-dot");
+  assert.equal(dot.style.left, left);
+  assert.equal(caption.className, ratio > 20 ? "pool-ratio-caption pool-ratio-caption-left" : "pool-ratio-caption");
+  assert.equal(caption.attributes.title, "measured");
 
-const [noRatio] = renderPoolBars(codex, 0).children[1].children;
-assert.deepEqual(noRatio.children.map(({ attributes }) => attributes), [connector.children[0].attributes]);
-const [fullConnector, fullDot] = renderPoolBars({ ...pool, short_weekly_ratio_percent: 100 }, 0)
-  .children[1].children;
-const { x1, y1, x2, y2 } = fullConnector.children[1].attributes;
-assert.deepEqual([x1, y1, x2, y2], ["100", "0", "100", "48"]);
-assert.equal(fullDot.style.left, "100%");
+  const [configLines, configDot, configCaption] = renderPoolBars({
+    ...input, short_weekly_ratio_source: "config"
+  }, 0).children[1].children;
+  assert.deepEqual(configLines, lines);
+  assert.deepEqual(configDot, dot);
+  assert.equal(configCaption.className, caption.className);
+  assert.equal(configCaption.textContent, caption.textContent);
+  assert.deepEqual(configCaption.attributes, { ...caption.attributes, title: "config" });
+}
+
+const noRatioParts = renderPoolBars(codex, 0).children[1].children;
+assert.equal(noRatioParts.length, 1);
+const [noRatio] = noRatioParts;
+assert.deepEqual(classes(noRatio), ["pool-connector-line"]);
+assert.deepEqual(coordinates(noRatio), [["0", "0", "0", "48"]]);
 for (const single of [
   { short_window_disabled: true }, { short_applicable: false }, { short_remaining_percent: null }
 ]) {
@@ -1335,6 +1366,8 @@ assert.match(css, /\.pool-bar-connector\s*\{[^}]*height:\s*48px/);
 assert.match(css, /\.pool-bars\s*\{[^}]*--pool-track:\s*#555b66/);
 assert.match(css, /html\[data-direction="ledger"\] \.pool-bars\s*\{[^}]*--pool-track:\s*#dedad2/);
 assert.match(css, /\.pool-bar\s*\{[^}]*background:\s*var\(--pool-track\)/);
+assert.match(css, /\.pool-window-line\s*\{[^}]*stroke-width:\s*1;/);
+assert.match(css, /\.pool-window-line\s*\{[^}]*stroke-dasharray:\s*4 3;/);
 assert.match(css, /\.pool-ratio-line\s*\{[^}]*stroke-width:\s*2;/);
 
 const second = renderPoolBars({ ...pool, pool: "agy-3p" }, 1);
