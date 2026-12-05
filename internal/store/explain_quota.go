@@ -19,9 +19,9 @@ func (r explainRead) poolEvidence(pool, source string, at *time.Time) ExplainEvi
 }
 
 func (r explainRead) cooldownReason(d *ExplainSubject, stage string, b cooldownBlock, applied bool) {
-	dst := &d.Observations
+	dst, action := &d.Observations, "none"
 	if applied {
-		dst = &d.Blockers
+		dst, action = &d.Blockers, "wait_dependency"
 	}
 	c := b.state
 	e := r.poolEvidence(c.Pool, "pool_cooldowns", explainTime(c.TriggeredAt))
@@ -30,7 +30,7 @@ func (r explainRead) cooldownReason(d *ExplainSubject, stage string, b cooldownB
 		code = "quota_cooldown"
 		e.NotBefore = explainTime(c.ActiveUntil)
 	}
-	addExplain(dst, stage, code, "wait_dependency", e)
+	addExplain(dst, stage, code, action, e)
 	if b.active {
 		r.snapshotRecovery(d, stage, c)
 	}
@@ -41,11 +41,11 @@ func (r explainRead) snapshotRecovery(d *ExplainSubject, stage string, c quota.C
 	opts.Cooldowns = nil
 	ev := quota.EvaluatePool(c.Pool, r.opts.Snapshot, opts)
 	if quota.SnapshotRecovered(ev, r.opts.Snapshot, c) {
-		var at *time.Time
-		if ev.Snapshot != nil {
-			at = explainTime(ev.Snapshot.MeasuredAt)
+		measured := r.opts.Snapshot.MeasuredAt
+		if ev.Snapshot != nil && !ev.Snapshot.MeasuredAt.IsZero() {
+			measured = ev.Snapshot.MeasuredAt
 		}
-		e := r.poolEvidence(c.Pool, "usage_snapshot", at)
+		e := r.poolEvidence(c.Pool, "usage_snapshot", explainTime(measured))
 		addExplain(&d.Observations, stage, "quota_snapshot_recovered", "none", e)
 	}
 }
@@ -93,13 +93,14 @@ func (r explainRead) quotaGate(d *ExplainSubject, pool string, alts []string, re
 		}
 		switch ev.Status {
 		case quota.PoolUnknown:
+			unknownDst := dst
 			if applied && !reject {
-				dst = &d.Unknowns
+				unknownDst = &d.Unknowns
 			}
 			if e.Classification == "" {
 				e.Classification = r.quotaReason(ev.Reason)
 			}
-			addExplain(dst, stage, "quota_unknown", "unknown", e)
+			addExplain(unknownDst, stage, "quota_unknown", "unknown", e)
 		case quota.PoolExhausted:
 			e.Classification = explainQuotaWindow(ev.BlockedBy)
 			if ev.Snapshot != nil && e.Classification == "" {
@@ -132,10 +133,11 @@ func (r explainRead) quotaGate(d *ExplainSubject, pool string, alts []string, re
 			addExplain(&d.Observations, stage, "quota_unmeasured", "none", e)
 		}
 		if ev.Cooldown != nil {
-			e.Source, e.ObservedAt = "pool_cooldowns", explainTime(ev.Cooldown.TriggeredAt)
-			e.NotBefore = explainTime(ev.Cooldown.ActiveUntil)
-			e.Classification, e.State = "", string(quota.PoolCooldown)
-			addExplain(dst, stage, "quota_cooldown", action, e)
+			cooldown := r.poolEvidence(ev.Pool, "pool_cooldowns", explainTime(ev.Cooldown.TriggeredAt))
+			cooldown.CandidateIndex = &i
+			cooldown.NotBefore = explainTime(ev.Cooldown.ActiveUntil)
+			cooldown.State = string(quota.PoolCooldown)
+			addExplain(dst, stage, "quota_cooldown", action, cooldown)
 		}
 	}
 	if eval.Bypassed {

@@ -625,3 +625,135 @@ func TestExplainCancelledHeldAndMissingReleasedJob(t *testing.T) {
 	}
 	expectExplainCodes(t, out.Unknowns, "released_job_unknown")
 }
+
+func TestExplainWaitingParent(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		status                          Status
+		blocker, unknown, action, state string
+	}{
+		{"pending", StatusQueued, "parent_waiting", "", "wait_dependency", "queued"},
+		{"done", StatusDone, "", "parent_unknown", "operator_review", "done"},
+		{"failed", StatusFailed, "parent_terminal", "", "operator_review", "failed"},
+		{"cancelled", StatusCancelled, "parent_terminal", "", "operator_review", "cancelled"},
+		{"missing", "", "", "parent_unknown", "unknown", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := Open(context.Background(), ":memory:", Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			parent := hostGateJob(t, st, "parent", "", nil)
+			child := hostGateJob(t, st, "child", "", &parent.ID)
+			parentID := parent.ID
+			now := time.Now().UTC()
+			if tc.status == "" {
+				parentID += 200
+				execExplainFixture(t, st, "PRAGMA foreign_keys = OFF")
+				execExplainFixture(t, st, "UPDATE jobs SET parent_id=? WHERE id=?", parentID, child.ID)
+				execExplainFixture(t, st, "PRAGMA foreign_keys = ON")
+			} else {
+				execExplainFixture(t, st, "UPDATE jobs SET status=?, updated_at=? WHERE id=?", tc.status, formatTime(now), parentID)
+			}
+			out := readExplainFixture(t, st, child.ID, "", ExplainOptions{MaxClaimed: 10, Quota: quota.EvalOptions{Now: now}})
+			if out.Target.State != "waiting" {
+				t.Fatalf("state=%q, want waiting", out.Target.State)
+			}
+			reasons := out.Blockers
+			if tc.blocker != "" {
+				expectExplainCodes(t, out.Blockers, tc.blocker)
+				expectExplainCodes(t, out.Unknowns)
+			} else {
+				expectExplainCodes(t, out.Blockers)
+				expectExplainCodes(t, out.Unknowns, tc.unknown)
+				reasons = out.Unknowns
+			}
+			expectExplainCodes(t, out.Observations)
+			reason := reasons[0]
+			e := reason.Evidence[0]
+			wantAt := explainTime(now)
+			if tc.status == "" {
+				wantAt = nil
+			}
+			if reason.Stage != "lifecycle" || reason.NextAction != tc.action || e.Source != "jobs" ||
+				e.JobID == nil || *e.JobID != parentID || e.State != tc.state || !reflect.DeepEqual(e.ObservedAt, wantAt) {
+				t.Fatalf("unexpected parent reason: %+v", reason)
+			}
+		})
+	}
+}
+
+func TestExplainUnknownPoolWithSavedCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		configured, pass bool
+	}{
+		{"configured failover", true, true},
+		{"removed failover", false, true},
+		{"removed rejected", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			now := time.Now().UTC()
+			then, later := now.Add(-time.Minute), now.Add(time.Minute)
+			yes, no := true, false
+			pools := map[string]config.PoolConfig{"q": {ShortWindow: &no}}
+			if tc.configured {
+				pools["p"] = config.PoolConfig{ShortWindow: &no}
+			}
+			// Keep the saved row enabled in the store while varying the Explain pool definitions.
+			cfg := &config.Config{Quota: config.QuotaConfig{GateMode: config.GateModeEnforce, Cooldown: config.CooldownConfig{Enabled: &yes}},
+				Pools: map[string]config.PoolConfig{"p": {ShortWindow: &no}, "q": {ShortWindow: &no}}}
+			st, err := Open(ctx, ":memory:", Options{Config: cfg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			h, _, err := st.HoldJob(ctx, HoldJobParams{RequestID: "held", Pool: "p", AltPools: []string{"q"},
+				Payload: CreateJobParams{Title: "held", Pool: "p"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			execExplainFixture(t, st, "INSERT INTO pool_cooldowns(pool,active_until,triggered_at,updated_at) VALUES ('p',?,?,?)", formatTime(later), formatTime(then), formatTime(then))
+			snap := &quota.Snapshot{Format: quota.FormatV1, GeneratedAt: now, MeasuredAt: now}
+			if tc.pass {
+				snap.Pools = map[string]quota.PoolSnapshot{"q": {MeasuredAt: now, WeeklyRemainingPercent: 90, ShortApplicable: &no}}
+			}
+			out := readExplainFixture(t, st, 0, h.ID, ExplainOptions{Quota: quota.EvalOptions{Now: now, Format: quota.FormatV1, Pools: pools},
+				Snapshot: snap, GateMode: "enforce", AutoRelease: "enabled", MaxClaimed: 10})
+			reasons, action := out.Observations, "none"
+			if tc.pass {
+				expectExplainCodes(t, out.Blockers)
+				expectExplainCodes(t, out.Unknowns, "quota_unknown")
+				expectExplainCodes(t, out.Observations, "held_release_pending", "quota_cooldown", "quota_selected")
+			} else {
+				expectExplainCodes(t, out.Unknowns)
+				expectExplainCodes(t, out.Observations)
+				expectExplainCodes(t, out.Blockers, "quota_cooldown", "quota_unknown")
+				if len(out.Blockers[1].Evidence) != 2 {
+					t.Fatalf("expected unknown evidence for both candidates: %+v", out.Blockers[1])
+				}
+				reasons, action = out.Blockers, "wait_dependency"
+			}
+			for _, reason := range reasons {
+				if reason.Code != "quota_cooldown" {
+					continue
+				}
+				e := reason.Evidence[0]
+				if reason.NextAction != action || e.Source != "pool_cooldowns" || e.State != string(quota.PoolCooldown) ||
+					e.CandidateIndex == nil || *e.CandidateIndex != 0 || !reflect.DeepEqual(e.ObservedAt, explainTime(then)) ||
+					!reflect.DeepEqual(e.NotBefore, explainTime(later)) {
+					t.Fatalf("unexpected cooldown reason: %+v", reason)
+				}
+				if tc.configured {
+					if e.Label == nil || *e.Label != "p" || e.Classification != "" {
+						t.Fatalf("unexpected configured pool evidence: %+v", e)
+					}
+				} else if e.Label != nil || e.Classification != "pool_not_configured" {
+					t.Fatalf("unexpected removed pool evidence: %+v", e)
+				}
+			}
+		})
+	}
+}

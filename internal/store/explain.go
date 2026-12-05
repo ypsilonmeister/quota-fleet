@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"slices"
 	"sort"
@@ -252,11 +251,7 @@ func (r explainRead) parent(d *ExplainSubject, id *int64, release bool) error {
 	}
 	switch status {
 	case StatusFailed, StatusCancelled:
-		dst := &d.Unknowns
-		if release {
-			dst = &d.Blockers
-		}
-		addExplain(dst, stage, "parent_terminal", "operator_review", e)
+		addExplain(&d.Blockers, stage, "parent_terminal", "operator_review", e)
 	case StatusDone:
 		if !release {
 			addExplain(&d.Unknowns, stage, "parent_unknown", "operator_review", e)
@@ -479,8 +474,8 @@ func (r explainRead) history(d *ExplainSubject, jobID int64, heldID string) erro
 			}
 			record.MeasuredAt = explainTime(t)
 		}
-		var alternates []string
-		if err := json.Unmarshal([]byte(alts), &alternates); err != nil {
+		alternates, err := decodeAltPools(alts)
+		if err != nil {
 			return err
 		}
 		record.Pools = []ExplainEvidence{}

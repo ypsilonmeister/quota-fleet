@@ -113,8 +113,21 @@ func TestExplainMCPTransportsAndScopes(t *testing.T) {
 			} {
 				got, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "explain_job", Arguments: tc.args})
 				if tc.code == "" {
-					if err == nil && !got.IsError {
-						t.Fatalf("invalid call succeeded: %+v", got)
+					if err != nil {
+						if strings.Contains(err.Error(), "private-sentinel") {
+							t.Fatal("invalid call error exposed a private argument")
+						}
+					} else {
+						if !got.IsError {
+							t.Fatalf("invalid call succeeded: %+v", got)
+						}
+						raw, marshalErr := json.Marshal(got)
+						if marshalErr != nil {
+							t.Fatal(marshalErr)
+						}
+						if strings.Contains(string(raw), "private-sentinel") {
+							t.Fatal("invalid call result exposed a private argument")
+						}
 					}
 				} else {
 					if err != nil || got.IsError {
