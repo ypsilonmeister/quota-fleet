@@ -66,3 +66,59 @@ evaluator:
 		t.Fatalf("invalid CLI argument leaked into output: stdout=%q stderr=%q", badOut.String(), badErr.String())
 	}
 }
+
+func TestRunDoctorCLIUnvalidatedEvaluatorModeAndTZNoLeakInJSONAndHuman(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "fleet.yaml")
+	const (
+		synthEvalMode = "dummy-cli-invalid-eval-mode-99999"
+		synthTZ       = "Invalid/Synthetic-CLI-TZ-99999"
+	)
+	yamlText := `instance_id: "cli-test-1"
+state_dir: "` + filepath.Join(dir, "state") + `"
+evaluator:
+  mode: "` + synthEvalMode + `"
+`
+	if err := os.WriteFile(cfgPath, []byte(yamlText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TZ", synthTZ)
+
+	var jsonOut, jsonErr bytes.Buffer
+	codeJSON := run([]string{"doctor", "--config", cfgPath, "--json"}, &jsonOut, &jsonErr)
+	if codeJSON != 1 {
+		t.Fatalf("expected JSON exit 1, got %d stderr=%s", codeJSON, jsonErr.String())
+	}
+	var rep doctor.Report
+	if err := json.Unmarshal(jsonOut.Bytes(), &rep); err != nil {
+		t.Fatalf("invalid JSON output: %v\n%s", err, jsonOut.String())
+	}
+	var evalCheck, tzCheck *doctor.Check
+	for i := range rep.Checks {
+		switch rep.Checks[i].ID {
+		case "optional.evaluator":
+			evalCheck = &rep.Checks[i]
+		case "clock.timezone":
+			tzCheck = &rep.Checks[i]
+		}
+	}
+	if evalCheck == nil || evalCheck.Status != doctor.StatusFail || evalCheck.ReasonCode != doctor.ReasonConfigValidationError {
+		t.Fatalf("expected optional.evaluator FAIL config_validation_error, got %+v", evalCheck)
+	}
+	if tzCheck == nil || tzCheck.Status != doctor.StatusWarn || tzCheck.ReasonCode != doctor.ReasonTimezoneInvalidOrMissingTZData {
+		t.Fatalf("expected clock.timezone WARN timezone_invalid_or_missing_tzdata, got %+v", tzCheck)
+	}
+
+	var humanOut, humanErr bytes.Buffer
+	codeHuman := run([]string{"doctor", "--config", cfgPath}, &humanOut, &humanErr)
+	if codeHuman != 1 {
+		t.Fatalf("expected human exit 1, got %d stderr=%s", codeHuman, humanErr.String())
+	}
+
+	combined := jsonOut.String() + jsonErr.String() + humanOut.String() + humanErr.String()
+	for _, needle := range []string{synthEvalMode, synthTZ} {
+		if strings.Contains(combined, needle) {
+			t.Fatalf("unvalidated value %q leaked into CLI output:\nJSON=%s\nHUMAN=%s", needle, jsonOut.String(), humanOut.String())
+		}
+	}
+}

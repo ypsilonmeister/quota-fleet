@@ -1357,3 +1357,119 @@ func TestNonLoopbackPlainHTTPAuthSkipped(t *testing.T) {
 		t.Fatalf("expected api_probe_auth_skipped_insecure_url, got %+v", c)
 	}
 }
+
+func TestInvalidEnumModesAndInvalidTZDoNotLeakUnvalidatedValues(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "invalid-modes.yaml")
+	const (
+		synthEvalMode     = "dummy-invalid-eval-mode-99999"
+		synthEvalKeyEnv   = "DUMMY_INVALID_KEY_ENV_99999"
+		synthSelectorMode = "dummy-invalid-selector-mode-99999"
+		synthAdapter      = "dummy-invalid-adapter-99999"
+		synthGateMode     = "dummy-invalid-gate-mode-99999"
+		synthTZ           = "Invalid/Synthetic-TZ-99999"
+	)
+	yamlText := fmt.Sprintf(`instance_id: "test-invalid-modes"
+state_dir: %q
+runtime:
+  adapter: %q
+quota:
+  gate_mode: %q
+evaluator:
+  mode: %q
+  api_key_env: %q
+selector:
+  mode: %q
+`, filepath.Join(dir, "state"), synthAdapter, synthGateMode, synthEvalMode, synthEvalKeyEnv, synthSelectorMode)
+	writeFileMode(t, cfgPath, []byte(yamlText), 0o600)
+
+	rep := Run(context.Background(), Options{
+		ConfigPath: cfgPath,
+		Statfs:     healthyStatfs,
+		Getenv: func(k string) string {
+			if k == "TZ" {
+				return synthTZ
+			}
+			return ""
+		},
+	})
+	if rep.Summary.ExitCode != 1 {
+		t.Fatalf("expected exit 1, got %d", rep.Summary.ExitCode)
+	}
+
+	// Verify fixed reason codes on all invalid enum checks and invalid TZ.
+	if c, ok := findCheck(rep, "config.validate"); !ok || c.Status != StatusFail || c.ReasonCode != ReasonConfigValidationError {
+		t.Fatalf("expected config.validate FAIL config_validation_error, got %+v", c)
+	}
+	if c, ok := findCheck(rep, "optional.evaluator"); !ok || c.Status != StatusFail || c.ReasonCode != ReasonConfigValidationError {
+		t.Fatalf("expected optional.evaluator FAIL config_validation_error, got %+v", c)
+	} else if c.Detail != nil {
+		t.Fatalf("expected optional.evaluator detail to be empty on invalid mode, got %+v", c.Detail)
+	}
+	if c, ok := findCheck(rep, "optional.selector"); !ok || c.Status != StatusFail || c.ReasonCode != ReasonConfigValidationError {
+		t.Fatalf("expected optional.selector FAIL config_validation_error, got %+v", c)
+	}
+	if c, ok := findCheck(rep, "hosts.adapter"); !ok || c.Status != StatusFail || c.ReasonCode != ReasonConfigValidationError {
+		t.Fatalf("expected hosts.adapter FAIL config_validation_error, got %+v", c)
+	}
+	if c, ok := findCheck(rep, "quota.gate"); !ok || c.Status != StatusFail || c.ReasonCode != ReasonConfigValidationError {
+		t.Fatalf("expected quota.gate FAIL config_validation_error, got %+v", c)
+	}
+	if c, ok := findCheck(rep, "clock.timezone"); !ok || c.Status != StatusWarn || c.ReasonCode != ReasonTimezoneInvalidOrMissingTZData {
+		t.Fatalf("expected clock.timezone WARN timezone_invalid_or_missing_tzdata, got %+v", c)
+	} else if _, hasTZEnv := c.Detail["tz_env"]; hasTZEnv {
+		t.Fatalf("expected invalid TZ to be excluded from detail.tz_env, got %+v", c.Detail)
+	}
+
+	rawJSON := mustReportJSON(t, rep)
+	for _, needle := range []string{synthEvalMode, synthEvalKeyEnv, synthSelectorMode, synthAdapter, synthGateMode, synthTZ} {
+		if strings.Contains(rawJSON, needle) {
+			t.Fatalf("unvalidated value %q leaked into JSON report: %s", needle, rawJSON)
+		}
+	}
+
+	// Valid TZ is still recorded in detail.tz_env.
+	repValidTZ := Run(context.Background(), Options{
+		ConfigPath: cfgPath,
+		Statfs:     healthyStatfs,
+		Getenv: func(k string) string {
+			if k == "TZ" {
+				return "UTC"
+			}
+			return ""
+		},
+	})
+	if c, ok := findCheck(repValidTZ, "clock.timezone"); !ok || c.Status != StatusPass || c.Detail["tz_env"] != "UTC" {
+		t.Fatalf("expected valid TZ=UTC to pass with detail.tz_env=UTC, got %+v", c)
+	}
+}
+
+func TestQuotaSnapshotRejectsDirectoryBeforeValidation(t *testing.T) {
+	dir := t.TempDir()
+	snapDir := filepath.Join(dir, "usage-dir")
+	if err := os.MkdirAll(snapDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "fleet-dir-snap.yaml")
+	yamlText := fmt.Sprintf(`instance_id: "test-dir-snap"
+state_dir: %q
+evaluator:
+  mode: typed-only
+quota:
+  gate_mode: enforce
+  usage_file: %q
+`, filepath.Join(dir, "state"), snapDir)
+	writeFileMode(t, cfgPath, []byte(yamlText), 0o600)
+
+	rep := Run(context.Background(), Options{
+		ConfigPath: cfgPath,
+		Statfs:     healthyStatfs,
+		Getenv:     func(string) string { return "" },
+	})
+	if rep.Summary.ExitCode != 1 {
+		t.Fatalf("expected exit 1 for directory snapshot path, got %d", rep.Summary.ExitCode)
+	}
+	if c, ok := findCheck(rep, "quota.snapshot"); !ok || c.Status != StatusFail || c.ReasonCode != ReasonQuotaSnapshotNotRegularFile {
+		t.Fatalf("expected quota.snapshot FAIL quota_snapshot_not_regular_file, got %+v", c)
+	}
+}

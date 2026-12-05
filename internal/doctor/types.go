@@ -119,6 +119,7 @@ const (
 	// Quota
 	ReasonQuotaGateDisabled              = "quota_gate_disabled"
 	ReasonQuotaSnapshotNotReqUnmeasured  = "quota_snapshot_not_required_unmeasured"
+	ReasonQuotaSnapshotNotRegularFile    = "quota_snapshot_not_regular_file"
 	ReasonQuotaUnmappedAgents            = "quota_unmapped_agents"
 	ReasonQuotaUnknownDiagnosticSeverity = "quota_unknown_diagnostic_severity"
 	ReasonQuotaCooldownsAPIUnavailable   = "quota_cooldowns_api_unavailable"

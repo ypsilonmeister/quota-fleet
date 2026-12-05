@@ -773,8 +773,8 @@ func checkHosts(
 	var clockChecks []Check
 
 	adapterName := cfg.Runtime.EffectiveAdapter()
-	switch {
-	case adapterName == config.DefaultRuntimeAdapter:
+	switch adapterName {
+	case config.DefaultRuntimeAdapter:
 		checks = append(checks, Check{
 			ID:         "hosts.adapter",
 			Category:   "hosts",
@@ -784,24 +784,35 @@ func checkHosts(
 			Hint:       "Set runtime.adapter: ssh to run real worker jobs",
 			Detail:     map[string]any{"adapter": adapterName},
 		})
-	case adapterName == config.RuntimeAdapterSSH && len(cfg.Hosts) == 0:
-		checks = append(checks, Check{
-			ID:         "hosts.adapter",
-			Category:   "hosts",
-			Status:     StatusFail,
-			ReasonCode: ReasonNoHostsConfigured,
-			Message:    "runtime.adapter is ssh but no hosts are configured",
-			Hint:       "Define at least one worker host under hosts in fleet.yaml",
-			Detail:     map[string]any{"adapter": adapterName},
-		})
+	case config.RuntimeAdapterSSH:
+		if len(cfg.Hosts) == 0 {
+			checks = append(checks, Check{
+				ID:         "hosts.adapter",
+				Category:   "hosts",
+				Status:     StatusFail,
+				ReasonCode: ReasonNoHostsConfigured,
+				Message:    "runtime.adapter is ssh but no hosts are configured",
+				Hint:       "Define at least one worker host under hosts in fleet.yaml",
+				Detail:     map[string]any{"adapter": adapterName},
+			})
+		} else {
+			checks = append(checks, Check{
+				ID:         "hosts.adapter",
+				Category:   "hosts",
+				Status:     StatusPass,
+				ReasonCode: ReasonOK,
+				Message:    "runtime adapter and host definitions are configured",
+				Detail:     map[string]any{"adapter": adapterName, "host_count": len(cfg.Hosts)},
+			})
+		}
 	default:
 		checks = append(checks, Check{
 			ID:         "hosts.adapter",
 			Category:   "hosts",
-			Status:     StatusPass,
-			ReasonCode: ReasonOK,
-			Message:    "runtime adapter and host definitions are configured",
-			Detail:     map[string]any{"adapter": adapterName, "host_count": len(cfg.Hosts)},
+			Status:     StatusFail,
+			ReasonCode: ReasonConfigValidationError,
+			Message:    "runtime.adapter is not a supported value",
+			Hint:       "Set runtime.adapter to ssh or mock in fleet.yaml",
 		})
 	}
 
@@ -1264,6 +1275,10 @@ func probeHost(
 		}
 		var checks []Check
 		if effOS != hostOS {
+			detail := map[string]any{"actual_os": hostOS}
+			if isKnownHostOS(effOS) {
+				detail["configured_os"] = effOS
+			}
 			checks = append(checks, Check{
 				ID:         probeID,
 				Category:   "hosts",
@@ -1271,7 +1286,7 @@ func probeHost(
 				Status:     StatusFail,
 				ReasonCode: ReasonHostOSMismatch,
 				Message:    "configured host OS does not match local OS",
-				Detail:     map[string]any{"configured_os": effOS, "actual_os": hostOS},
+				Detail:     detail,
 			})
 		} else {
 			checks = append(checks, Check{
@@ -1394,6 +1409,10 @@ func runVerifiedRemoteHostProbe(
 	osMatches := (effOS == "linux" && strings.Contains(remoteOSOut, "linux")) ||
 		(effOS == "windows" && strings.Contains(remoteOSOut, "windows"))
 	if !osMatches {
+		var detail map[string]any
+		if isKnownHostOS(effOS) {
+			detail = map[string]any{"configured_os": effOS}
+		}
 		checks = append(checks, Check{
 			ID:         probeID,
 			Category:   "hosts",
@@ -1401,7 +1420,7 @@ func runVerifiedRemoteHostProbe(
 			Status:     StatusFail,
 			ReasonCode: ReasonHostOSMismatch,
 			Message:    "remote host OS does not match configured hosts.<name>.os",
-			Detail:     map[string]any{"configured_os": effOS},
+			Detail:     detail,
 		})
 	} else {
 		checks = append(checks, Check{
@@ -2233,6 +2252,18 @@ func checkQuota(
 	usageFile := strings.TrimSpace(cfg.Quota.UsageFile)
 	hasMeasured := cfg.HasMeasuredPools()
 
+	if !isKnownQuotaGateMode(gateMode) {
+		checks = append(checks, Check{
+			ID:         "quota.gate",
+			Category:   "quota",
+			Status:     StatusFail,
+			ReasonCode: ReasonConfigValidationError,
+			Message:    "quota.gate_mode is not a supported value",
+			Hint:       "Set quota.gate_mode to off, dry-run, or enforce in fleet.yaml",
+		})
+		gateMode = ""
+	}
+
 	if gateMode == config.GateModeOff && usageFile == "" && !hasMeasured {
 		checks = append(checks, Check{
 			ID:         "quota.gate",
@@ -2263,6 +2294,18 @@ func checkQuota(
 				Detail:     map[string]any{"unmapped_agents": unmapped},
 			})
 		}
+	} else if usageFile != "" && isNonRegularExistingFile(expandHomeTilde(usageFile)) {
+		// Reject directories, FIFOs, sockets, and device nodes BEFORE calling quota.ValidateUsageFile
+		// so os.ReadFile never blocks on a FIFO with no writer.
+		checks = append(checks, Check{
+			ID:         "quota.snapshot",
+			Category:   "quota",
+			Target:     usageFile,
+			Status:     StatusFail,
+			ReasonCode: ReasonQuotaSnapshotNotRegularFile,
+			Message:    "usage snapshot path is not a regular file",
+			Hint:       "Point quota.usage_file to a regular JSON file (not a directory, FIFO, socket, or device)",
+		})
 	} else {
 		// Reuse quota.ValidateUsageFile; NEVER copy d.Message, res.LegacyDiffs, or unverified keys (§4.6 / §5.1).
 		valRes := quota.ValidateUsageFile(quota.ValidateOptions{
@@ -2309,8 +2352,10 @@ func mapQuotaValidationResult(cfg *config.Config, res quota.ValidationResult, ga
 		}
 
 		detail := map[string]any{
-			"gate_mode":      gateMode,
 			"pool_in_config": poolInConfig,
+		}
+		if isKnownQuotaGateMode(gateMode) {
+			detail["gate_mode"] = gateMode
 		}
 		if format != "" {
 			detail["format"] = format
@@ -2358,8 +2403,9 @@ func mapQuotaValidationResult(cfg *config.Config, res quota.ValidationResult, ga
 	}
 
 	if len(checks) == 0 {
-		detail := map[string]any{
-			"gate_mode": gateMode,
+		detail := map[string]any{}
+		if isKnownQuotaGateMode(gateMode) {
+			detail["gate_mode"] = gateMode
 		}
 		if format != "" {
 			detail["format"] = format
@@ -2715,7 +2761,7 @@ func checkNotifierAndOptional(cfg *config.Config, stateDir string, getenv func(s
 			Hint:       "Use typed-only or typed+decision in production",
 			Detail:     map[string]any{"mode": evalMode},
 		})
-	default:
+	case config.EvaluatorModeTypedDecision:
 		key := cfg.Evaluator.ResolveAPIKey(getenv)
 		if key == "" {
 			checks = append(checks, Check{
@@ -2725,7 +2771,7 @@ func checkNotifierAndOptional(cfg *config.Config, stateDir string, getenv func(s
 				ReasonCode: ReasonEvaluatorAPIKeyMissing,
 				Message:    "evaluator mode typed+decision has no Gemini API key configured",
 				Hint:       "Set GEMINI_API_KEY (or evaluator.api_key_env) or switch evaluator.mode to typed-only",
-				Detail:     map[string]any{"mode": evalMode, "api_key_env": cfg.Evaluator.EffectiveAPIKeyEnv()},
+				Detail:     map[string]any{"mode": evalMode},
 			})
 		} else {
 			checks = append(checks, Check{
@@ -2743,6 +2789,15 @@ func checkNotifierAndOptional(cfg *config.Config, stateDir string, getenv func(s
 			Status:     StatusSkip,
 			ReasonCode: ReasonEvaluatorAPIProbeSkipped,
 			Message:    "live Gemini Decision API probe is prohibited in read-only mode",
+		})
+	default:
+		checks = append(checks, Check{
+			ID:         "optional.evaluator",
+			Category:   "optional",
+			Status:     StatusFail,
+			ReasonCode: ReasonConfigValidationError,
+			Message:    "evaluator.mode is not a supported value",
+			Hint:       "Set evaluator.mode to typed-only, typed+decision, or always-pass in fleet.yaml",
 		})
 	}
 
@@ -2787,7 +2842,8 @@ func checkNotifierAndOptional(cfg *config.Config, stateDir string, getenv func(s
 
 	// selector
 	selMode := cfg.Selector.EffectiveMode()
-	if selMode == config.SelectorModeOff {
+	switch selMode {
+	case config.SelectorModeOff:
 		checks = append(checks, Check{
 			ID:         "optional.selector",
 			Category:   "optional",
@@ -2795,24 +2851,35 @@ func checkNotifierAndOptional(cfg *config.Config, stateDir string, getenv func(s
 			ReasonCode: ReasonFeatureDisabled,
 			Message:    "automatic selector is disabled",
 		})
-	} else if len(cfg.Pools) == 0 || len(cfg.UnmappedAgents()) > 0 {
+	case config.SelectorModeRecord, config.SelectorModeApply:
+		if len(cfg.Pools) == 0 || len(cfg.UnmappedAgents()) > 0 {
+			checks = append(checks, Check{
+				ID:         "optional.selector",
+				Category:   "optional",
+				Status:     StatusWarn,
+				ReasonCode: ReasonSelectorUnmappedConfig,
+				Message:    "selector is enabled but some agents or pools are unmapped",
+				Hint:       "Ensure pools and applies_to cover all configured agents",
+				Detail:     map[string]any{"mode": selMode, "unmapped_agents": cfg.UnmappedAgents()},
+			})
+		} else {
+			checks = append(checks, Check{
+				ID:         "optional.selector",
+				Category:   "optional",
+				Status:     StatusPass,
+				ReasonCode: ReasonOK,
+				Message:    "selector configuration is valid",
+				Detail:     map[string]any{"mode": selMode},
+			})
+		}
+	default:
 		checks = append(checks, Check{
 			ID:         "optional.selector",
 			Category:   "optional",
-			Status:     StatusWarn,
-			ReasonCode: ReasonSelectorUnmappedConfig,
-			Message:    "selector is enabled but some agents or pools are unmapped",
-			Hint:       "Ensure pools and applies_to cover all configured agents",
-			Detail:     map[string]any{"mode": selMode, "unmapped_agents": cfg.UnmappedAgents()},
-		})
-	} else {
-		checks = append(checks, Check{
-			ID:         "optional.selector",
-			Category:   "optional",
-			Status:     StatusPass,
-			ReasonCode: ReasonOK,
-			Message:    "selector configuration is valid",
-			Detail:     map[string]any{"mode": selMode},
+			Status:     StatusFail,
+			ReasonCode: ReasonConfigValidationError,
+			Message:    "selector.mode is not a supported value",
+			Hint:       "Set selector.mode to off, record, or apply in fleet.yaml",
 		})
 	}
 
@@ -2972,8 +3039,7 @@ func checkClock(
 		"offset_seconds": offsetSec,
 	}
 	if tzEnv != "" {
-		tzDetail["tz_env"] = tzEnv
-		if _, err := time.LoadLocation(tzEnv); err != nil {
+		if loc, err := time.LoadLocation(tzEnv); err != nil {
 			checks = append(checks, Check{
 				ID:         "clock.timezone",
 				Category:   "clock",
@@ -2984,6 +3050,7 @@ func checkClock(
 				Detail:     tzDetail,
 			})
 		} else {
+			tzDetail["tz_env"] = loc.String()
 			checks = append(checks, Check{
 				ID:         "clock.timezone",
 				Category:   "clock",
@@ -3184,6 +3251,35 @@ func expandHomeTilde(p string) string {
 		}
 	}
 	return p
+}
+
+func isNonRegularExistingFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return !info.Mode().IsRegular()
+}
+
+func isKnownHostOS(osName string) bool {
+	switch osName {
+	case "linux", "darwin", "windows":
+		return true
+	default:
+		return false
+	}
+}
+
+func isKnownQuotaGateMode(mode string) bool {
+	switch mode {
+	case config.GateModeOff, config.GateModeDryRun, config.GateModeEnforce:
+		return true
+	default:
+		return false
+	}
 }
 
 func sortChecks(checks []Check) {
