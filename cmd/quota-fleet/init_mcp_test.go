@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,11 +16,14 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/ypsilonmeister/quota-fleet/internal/api"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
 func TestCLIInitCreatesMinimalSecureConfigAndGuardsOverwrite(t *testing.T) {
@@ -292,8 +297,8 @@ func TestCLIMCPServeContextToolsListAndStatus(t *testing.T) {
 		cancel()
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(listRes.Tools) != 16 {
-		t.Errorf("ListTools count = %d, want 16", len(listRes.Tools))
+	if len(listRes.Tools) != 17 {
+		t.Errorf("ListTools count = %d, want 17", len(listRes.Tools))
 	}
 
 	callRes, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -446,5 +451,187 @@ func TestCLIMCPConfigHTTPSnippetNoTokenLeak(t *testing.T) {
 	}
 	if strings.Contains(out.String(), secretToken) {
 		t.Fatalf("http snippet leaked token value")
+	}
+}
+
+func TestCLIMCPServeContextURLValidationAndNoLeak(t *testing.T) {
+	// 1. Startup-rejected URLs must exit 1 with a fixed stderr error and never echo the URL or secrets (DR-12).
+	for _, tc := range []struct {
+		name    string
+		rawURL  string
+		secret  string
+		wantMsg string
+	}{
+		{
+			name:    "invalid_escape_fragment",
+			rawURL:  "http://127.0.0.1:8737/meta#sk-startup-secret%ZZ",
+			secret:  "sk-startup-secret",
+			wantMsg: "invalid QUOTA_FLEET_API_URL: failed to parse URL",
+		},
+		{
+			name:    "invalid_scheme",
+			rawURL:  "ftp://127.0.0.1:8737?secret=sk-scheme-secret",
+			secret:  "sk-scheme-secret",
+			wantMsg: "invalid QUOTA_FLEET_API_URL: must include http(s) scheme and host",
+		},
+	} {
+		t.Run("startup_"+tc.name, func(t *testing.T) {
+			t.Setenv("QUOTA_FLEET_API_URL", tc.rawURL)
+			t.Setenv("QUOTA_FLEET_TOKEN", "tok-read")
+			_, st := mcp.NewInMemoryTransports()
+			var errBuf bytes.Buffer
+			code := runMCPServeContext(context.Background(), st, &errBuf)
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1 (stderr=%q)", code, errBuf.String())
+			}
+			stderr := errBuf.String()
+			if !strings.Contains(stderr, tc.wantMsg) {
+				t.Errorf("stderr %q missing %q", stderr, tc.wantMsg)
+			}
+			if strings.Contains(stderr, tc.secret) || strings.Contains(stderr, tc.rawURL) {
+				t.Errorf("stderr leaked configured URL/secret: %q", stderr)
+			}
+		})
+	}
+
+	// 2. Startup-accepted ambiguous URLs (query/fragment) must be rejected before sending by get_meta,
+	// with 0 hits to /meta, no DB mutation, and no URL/secret leak in MCP response or stderr (DR-10 / DR-12).
+	ctx := context.Background()
+	enabled := true
+	dir := t.TempDir()
+	usagePath := filepath.Join(dir, "usage.json")
+	cfg := &config.Config{
+		Pools: map[string]config.PoolConfig{"codex": {Provider: "codex-usage"}},
+		Quota: config.QuotaConfig{
+			GateMode: config.GateModeEnforce,
+			Cooldown: config.CooldownConfig{Enabled: &enabled},
+			Requeue:  config.RequeueConfig{Enabled: &enabled},
+		},
+	}
+	st, err := store.Open(ctx, filepath.Join(dir, "fleet.db"), store.Options{InstanceID: "cli-mcp-url-test", Config: cfg})
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	job, _, err := st.CreateJob(ctx, store.CreateJobParams{
+		RequestID:   "req-cli-cd",
+		Title:       "job with retry_after",
+		Pool:        "codex",
+		OnRateLimit: "requeue",
+	})
+	if err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+	claimed, ok, err := st.Claim(ctx, 1)
+	if err != nil || !ok {
+		t.Fatalf("Claim: ok=%t err=%v", ok, err)
+	}
+	if _, err := st.RequeueOnRateLimit(ctx, claimed.ID, claimed.ClaimedBy, "usage limit", "failed", "codex:quota_limit"); err != nil {
+		t.Fatalf("RequeueOnRateLimit: %v", err)
+	}
+	cds, err := st.ListCooldowns(ctx)
+	if err != nil || len(cds) != 1 {
+		t.Fatalf("ListCooldowns: len=%d err=%v", len(cds), err)
+	}
+	fixedNow := cds[0].TriggeredAt.Add(2 * time.Minute)
+	freshTS := cds[0].TriggeredAt.Add(30 * time.Second).UTC().Format(time.RFC3339Nano)
+	v1 := fmt.Sprintf(`{"schema_version":1,"generated_at":%q,"pools":{"codex":{"status":"ok","measured_at":%q,"weekly":{"remaining_percent":85},"short":{"remaining_percent":90,"window":"5h"}}}}`, freshTS, freshTS)
+	if err := os.WriteFile(usagePath, []byte(v1), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	beforeJob, err := st.GetJob(ctx, job.ID)
+	if err != nil || beforeJob.RetryAfter == nil {
+		t.Fatalf("GetJob before: job=%+v err=%v", beforeJob, err)
+	}
+
+	apiSrv := api.NewServer(st, api.Options{
+		InstanceID:       "cli-mcp-url-test",
+		GateMode:         config.GateModeEnforce,
+		QuotaUsageFile:   usagePath,
+		QuotaUsageFormat: config.UsageFormatV1,
+		QuotaStaleAfter:  30 * time.Minute,
+		Pools:            cfg.Pools,
+		Config:           cfg,
+		Logger:           log.New(io.Discard, "", 0),
+		Tokens: []config.APITokenConfig{
+			{Name: "viewer", Token: "tok-read", Scopes: []string{config.ScopeRead}},
+		},
+		Now: func() time.Time { return fixedNow },
+	})
+	var hits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		apiSrv.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	for _, tc := range []struct {
+		name   string
+		rawURL string
+		secret string
+	}{
+		{"query", ts.URL + "/meta?secret=sk-query-secret", "sk-query-secret"},
+		{"empty_query", ts.URL + "/meta?", "/meta?"},
+		{"fragment", ts.URL + "/meta#sk-frag-secret", "sk-frag-secret"},
+	} {
+		t.Run("runtime_"+tc.name, func(t *testing.T) {
+			t.Setenv("QUOTA_FLEET_API_URL", tc.rawURL)
+			t.Setenv("QUOTA_FLEET_TOKEN", "tok-read")
+
+			ct, serverTransport := mcp.NewInMemoryTransports()
+			runCtx, cancel := context.WithCancel(context.Background())
+			var errBuf bytes.Buffer
+			doneCh := make(chan int, 1)
+			go func() {
+				doneCh <- runMCPServeContext(runCtx, serverTransport, &errBuf)
+			}()
+
+			client := mcp.NewClient(&mcp.Implementation{Name: "cli-url-test", Version: "0.0.1"}, nil)
+			session, err := client.Connect(runCtx, ct, nil)
+			if err != nil {
+				cancel()
+				t.Fatalf("client.Connect: %v (stderr=%q)", err, errBuf.String())
+			}
+
+			res, err := session.CallTool(runCtx, &mcp.CallToolParams{
+				Name:      "get_meta",
+				Arguments: map[string]any{},
+			})
+			_ = session.Close()
+			cancel()
+			code := <-doneCh
+			if code != 0 {
+				t.Fatalf("runMCPServeContext exit=%d stderr=%q", code, errBuf.String())
+			}
+			if err != nil {
+				t.Fatalf("CallTool: %v", err)
+			}
+			if !res.IsError || len(res.Content) == 0 {
+				t.Fatalf("expected tool error, got %+v", res)
+			}
+			tcText := res.Content[0].(*mcp.TextContent).Text
+			if tcText != "invalid base URL for read-only meta endpoint" {
+				t.Errorf("tool error=%q, want fixed message", tcText)
+			}
+			if strings.Contains(tcText, tc.secret) || strings.Contains(tcText, tc.rawURL) {
+				t.Errorf("tool error leaked URL/secret: %q", tcText)
+			}
+			if strings.Contains(errBuf.String(), tc.secret) || strings.Contains(errBuf.String(), tc.rawURL) {
+				t.Errorf("stderr leaked URL/secret: %q", errBuf.String())
+			}
+		})
+	}
+
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP requests for ambiguous URLs, got %d", hits.Load())
+	}
+	afterCDs, err := st.ListCooldowns(ctx)
+	if err != nil || len(afterCDs) != 1 || afterCDs[0].ClearedAt != nil || afterCDs[0].ClearedReason != "" {
+		t.Fatalf("cooldown mutated: %+v err=%v", afterCDs, err)
+	}
+	afterJob, err := st.GetJob(ctx, job.ID)
+	if err != nil || afterJob.RetryAfter == nil || !afterJob.RetryAfter.Equal(*beforeJob.RetryAfter) {
+		t.Fatalf("job retry_after mutated: before=%v after=%v err=%v", beforeJob.RetryAfter, afterJob.RetryAfter, err)
 	}
 }

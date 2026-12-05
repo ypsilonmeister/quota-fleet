@@ -111,6 +111,7 @@ func TestToolsListSmoke(t *testing.T) {
 		"gate_decisions",
 		"get_chain",
 		"get_job",
+		"get_meta",
 		"list_chains",
 		"list_deliveries",
 		"list_held",
@@ -136,6 +137,10 @@ func TestToolsListSmoke(t *testing.T) {
 
 	if !reflect.DeepEqual(gotTools, wantTools) {
 		t.Fatalf("tools/list mismatch:\n got: %v\nwant: %v", gotTools, wantTools)
+	}
+
+	if gm := byName["get_meta"]; gm == nil || gm.Annotations == nil || !gm.Annotations.ReadOnlyHint {
+		t.Errorf("get_meta must declare annotations.readOnlyHint=true, got %+v", gm)
 	}
 
 	// docs/21: create_job exposes the optional effort field.
@@ -315,6 +320,12 @@ func TestAllToolsHTTPMapping(t *testing.T) {
 		record(r)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"instance_id":"fleet-test","counts":{"queued":2,"done":5},"total":7}`))
+	})
+
+	mux.HandleFunc("GET /meta/readonly", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"hosts":["local"],"agents":["codex"],"pools":["codex"],"gate_mode":"enforce","scopes":["read"]}`))
 	})
 
 	mux.HandleFunc("GET /chains/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -707,12 +718,29 @@ func TestAllToolsHTTPMapping(t *testing.T) {
 		t.Errorf("cancel_chain result = %+v", got)
 	}
 
-	// Verify every recorded HTTP request across all 16 tools sent the expected Bearer token.
+	// 17. get_meta
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_meta",
+		Arguments: map[string]any{},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("get_meta failed: err=%v res=%+v", err, res)
+	}
+	lr = lastReq()
+	if lr.Method != http.MethodGet || lr.Path != "/meta/readonly" {
+		t.Errorf("get_meta HTTP req = %+v", lr)
+	}
+	got = decodeToolResultJSON(t, res)
+	if got["gate_mode"] != "enforce" {
+		t.Errorf("get_meta result = %+v", got)
+	}
+
+	// Verify every recorded HTTP request across all 17 tools sent the expected Bearer token.
 	mu.Lock()
 	recorded := append([]recordedRequest(nil), reqs...)
 	mu.Unlock()
-	if len(recorded) < 16 {
-		t.Fatalf("expected at least 16 recorded HTTP requests, got %d", len(recorded))
+	if len(recorded) < 17 {
+		t.Fatalf("expected at least 17 recorded HTTP requests, got %d", len(recorded))
 	}
 	for i, req := range recorded {
 		if req.Auth != "Bearer "+testToken {

@@ -44,6 +44,7 @@ func newMCPHTTPFixture(t *testing.T, withMCP bool) (*httptest.Server, *store.Sto
 			{Name: "watch", Token: "tok-watch", Scopes: []string{"read"}},
 			{Name: "registrar", Token: "tok-registrar", Scopes: []string{"read", "register"}},
 			{Name: "other-registrar", Token: "tok-other", Scopes: []string{"read", "register"}},
+			{Name: "worker", Token: "tok-worker", Scopes: []string{"worker"}},
 		},
 	}
 	if withMCP {
@@ -78,18 +79,21 @@ func TestMCPHTTPInitializeAndListTools(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 	want := []string{"create_job", "list_jobs", "get_job", "cancel_job", "requeue_job", "mark_delivered",
-		"list_held", "release_held", "cancel_held", "gate_decisions", "list_deliveries", "fleet_status", "get_chain", "list_chains", "create_chain", "cancel_chain"}
+		"list_held", "release_held", "cancel_held", "gate_decisions", "list_deliveries", "fleet_status", "get_meta", "get_chain", "list_chains", "create_chain", "cancel_chain"}
 	if len(res.Tools) != len(want) {
 		t.Fatalf("got %d tools, want %d", len(res.Tools), len(want))
 	}
-	got := map[string]bool{}
+	got := map[string]*mcp.Tool{}
 	for _, tl := range res.Tools {
-		got[tl.Name] = true
+		got[tl.Name] = tl
 	}
 	for _, w := range want {
-		if !got[w] {
+		if got[w] == nil {
 			t.Errorf("missing tool %q", w)
 		}
+	}
+	if gm := got["get_meta"]; gm == nil || gm.Annotations == nil || !gm.Annotations.ReadOnlyHint {
+		t.Errorf("get_meta must expose annotations.readOnlyHint=true over Streamable HTTP, got %+v", gm)
 	}
 }
 
@@ -298,4 +302,60 @@ func queuedJobs(t *testing.T, st *store.Store) []*store.Job {
 		t.Fatalf("ListJobs: %v", err)
 	}
 	return page.Jobs
+}
+
+func TestMCPHTTPGetMetaScopesAndAuth(t *testing.T) {
+	ts, _ := newMCPHTTPFixture(t, true)
+
+	// 1. read-only token succeeds.
+	sessRead := connectHTTP(t, ts, "tok-watch")
+	res, err := sessRead.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "get_meta",
+		Arguments: map[string]any{},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("get_meta with read token failed: err=%v res=%+v", err, res)
+	}
+	got := decodeToolResultJSON(t, res)
+	scopes, ok := got["scopes"].([]any)
+	if !ok || len(scopes) != 1 || scopes[0] != "read" {
+		t.Errorf("get_meta scopes=%v, want [read]", got["scopes"])
+	}
+	if res.StructuredContent == nil {
+		t.Errorf("expected structuredContent on get_meta HTTP result")
+	}
+
+	// 2. Unauthenticated / invalid token returns HTTP 401 at transport layer before MCP execution.
+	const callGetMeta = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_meta","arguments":{}}}`
+	for _, auth := range []string{"", "Bearer invalid-tok"} {
+		h := http.Header{}
+		if auth != "" {
+			h.Set("Authorization", auth)
+		}
+		if status := postMCP(t, ts, "/mcp", callGetMeta, h); status != http.StatusUnauthorized {
+			t.Errorf("auth=%q status=%d, want 401", auth, status)
+		}
+	}
+
+	// 3. Valid non-read token (worker scope) returns MCP tool error from GET /meta/readonly 403.
+	sessWorker := connectHTTP(t, ts, "tok-worker")
+	resWorker, err := sessWorker.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "get_meta",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(worker): %v", err)
+	}
+	if !resWorker.IsError || len(resWorker.Content) != 1 {
+		t.Fatalf("expected tool error for non-read token, got %+v", resWorker)
+	}
+	tc, ok := resWorker.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("content type = %T, want *mcp.TextContent", resWorker.Content[0])
+	}
+	for _, want := range []string{"HTTP 403", `missing required scope "read"`} {
+		if !strings.Contains(tc.Text, want) {
+			t.Errorf("tool error %q missing %q", tc.Text, want)
+		}
+	}
 }

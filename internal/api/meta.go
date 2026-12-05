@@ -11,6 +11,14 @@ import (
 )
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
+	s.serveMeta(w, r, false)
+}
+
+func (s *Server) handleMetaReadOnly(w http.ResponseWriter, r *http.Request) {
+	s.serveMeta(w, r, true)
+}
+
+func (s *Server) serveMeta(w http.ResponseWriter, r *http.Request, readOnly bool) {
 	poolNames := make([]string, 0, len(s.pools))
 	for name := range s.pools {
 		if trimmed := strings.TrimSpace(name); trimmed != "" {
@@ -24,10 +32,22 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		snap = s.loadSnapshotForMeta()
 	}
 
-	evalOpts, err := s.cooldownEvaluation(r.Context(), snap)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+	var (
+		evalOpts quota.EvalOptions
+		err      error
+	)
+	if readOnly {
+		evalOpts, err = s.cooldownEvaluationReadOnly(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load meta")
+			return
+		}
+	} else {
+		evalOpts, err = s.cooldownEvaluation(r.Context(), snap)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 	summaries := make([]PoolSummaryDTO, 0, len(poolNames))
 	for _, name := range poolNames {

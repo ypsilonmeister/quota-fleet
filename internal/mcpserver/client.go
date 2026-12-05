@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -99,10 +100,10 @@ func NewClient(baseURL, token string, httpClient *http.Client) (*Client, error) 
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return nil, fmt.Errorf("invalid QUOTA_FLEET_API_URL %q: %w", trimmed, err)
+		return nil, errors.New("invalid QUOTA_FLEET_API_URL: failed to parse URL")
 	}
 	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return nil, fmt.Errorf("invalid QUOTA_FLEET_API_URL %q: must include http(s) scheme and host", trimmed)
+		return nil, errors.New("invalid QUOTA_FLEET_API_URL: must include http(s) scheme and host")
 	}
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
@@ -1375,6 +1376,97 @@ type FleetStatusInput struct{}
 
 func (c *Client) FleetStatus(ctx context.Context) (map[string]any, error) {
 	return c.doJSONObject(ctx, http.MethodGet, "/status", nil, nil, defaultMaxSingleResponseBytes)
+}
+
+// GetMetaInput is the empty input schema for the get_meta MCP tool.
+type GetMetaInput struct{}
+
+// GetMeta fetches read-only fleet metadata from GET /meta/readonly without
+// following redirects, falling back to GET /meta, or echoing raw upstream
+// bodies/URLs on error.
+func (c *Client) GetMeta(ctx context.Context) (json.RawMessage, error) {
+	u, err := url.Parse(c.baseURL)
+	if err != nil ||
+		(u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" ||
+		u.Opaque != "" ||
+		u.RawQuery != "" ||
+		u.ForceQuery ||
+		u.Fragment != "" ||
+		u.RawFragment != "" {
+		return nil, errors.New("invalid base URL for read-only meta endpoint")
+	}
+
+	targetURL := u.JoinPath("meta", "readonly")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL.String(), nil)
+	if err != nil {
+		return nil, errors.New("build request for GET /meta/readonly failed")
+	}
+	req.Header.Set("Accept", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	var noRedirectClient http.Client
+	if c.httpClient != nil {
+		noRedirectClient = *c.httpClient
+	} else {
+		noRedirectClient = http.Client{Timeout: defaultHTTPTimeout}
+	}
+	noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, errors.New("request GET /meta/readonly canceled")
+		}
+		var netErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return nil, errors.New("request GET /meta/readonly timed out")
+		}
+		return nil, errors.New("request GET /meta/readonly failed")
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, &APIError{StatusCode: resp.StatusCode, Message: "redirect not allowed for read-only meta endpoint"}
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorResponseBytes))
+		if err != nil {
+			return nil, errors.New("read response from GET /meta/readonly failed")
+		}
+		return nil, c.parseAPIError(resp.StatusCode, respBytes)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, &APIError{StatusCode: http.StatusNotFound, Message: "read-only meta endpoint not supported by server"}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, &APIError{StatusCode: resp.StatusCode, Message: safeStatusMessage(resp.StatusCode)}
+	}
+
+	limit := c.effectiveResponseLimit(defaultMaxSingleResponseBytes)
+	mr := &maxBytesReader{r: resp.Body, remain: limit}
+	var out map[string]json.RawMessage
+	if err := decodeJSONStream(mr, &out); err != nil {
+		if mr.exceeded || errors.Is(err, errResponseTooLarge) {
+			return nil, &responseTooLargeError{method: http.MethodGet, path: "/meta/readonly", limit: limit}
+		}
+		return nil, errors.New("decode response from GET /meta/readonly failed")
+	}
+	if out == nil {
+		return nil, errors.New("decode response from GET /meta/readonly failed: expected JSON object")
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return nil, errors.New("decode response from GET /meta/readonly failed")
+	}
+	if size, frameLimit := mcpWireFrameBytes(raw), c.effectiveMCPFrameBudget(); size > frameLimit {
+		return nil, fmt.Errorf("%w: meta response requires %d wire bytes (MCP budget %d)", errResponseTooLarge, size, frameLimit)
+	}
+	return raw, nil
 }
 
 func generateMCPRequestID() (string, error) {

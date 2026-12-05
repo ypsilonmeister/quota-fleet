@@ -98,7 +98,7 @@ func TestChainMCPDrivesV2Runs(t *testing.T) {
 			token := cfg.API.Tokens[0].Token
 			session := connectChainMCP(t, e.ctx, ts.URL, transport, token)
 			tools, err := session.ListTools(e.ctx, nil)
-			if err != nil || len(tools.Tools) != 16 {
+			if err != nil || len(tools.Tools) != 17 {
 				t.Fatalf("tools/list failed: %v, %v", tools, err)
 			}
 
