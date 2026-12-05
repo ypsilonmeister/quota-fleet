@@ -18,7 +18,7 @@ type Options struct {
 	Version    string
 }
 
-// NewServer creates an MCP server wired to the quota-fleet HTTP API with the 16 tools defined in docs/07 §2-2.
+// NewServer creates an MCP server wired to the quota-fleet HTTP API with the 17 tools defined in docs/07 §2-2.
 func NewServer(opts Options) (*mcp.Server, error) {
 	client, err := NewClient(opts.APIURL, opts.Token, opts.HTTPClient)
 	if err != nil {
@@ -28,7 +28,7 @@ func NewServer(opts Options) (*mcp.Server, error) {
 }
 
 // newServerWithClient builds the MCP server for client. It is the single place the
-// 16 tools are registered, shared by the stdio and Streamable HTTP transports.
+// 17 tools are registered, shared by the stdio and Streamable HTTP transports.
 func newServerWithClient(client *Client, version string) *mcp.Server {
 	version = strings.TrimSpace(version)
 	if version == "" {
@@ -173,6 +173,22 @@ func registerTools(srv *mcp.Server, client *Client) {
 		Description: "Get fleet summary including instance_id, per-status job counts, and total job count (GET /status).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ FleetStatusInput) (*mcp.CallToolResult, any, error) {
 		out, err := client.FleetStatus(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, out, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "get_meta",
+		Description: "Get read-only fleet metadata from GET /meta/readonly (sharing GET /meta metadata generation without persisting cooldown recovery to the database): " +
+			"configured hosts, agents, per-host models, pools, pool_rules, per-pool quota summaries (status, remaining percentages, reset times including *_approx flags, measured_at, unmeasured, service_stale, short_applicable, short_window_disabled, active cooldown), " +
+			"gate_mode, selector_mode, evaluator_mode, review_gate, and caller scopes. " +
+			"Do not treat missing fields, null, unknown, unmeasured, service_stale, or short_applicable=false as healthy or 100% remaining. " +
+			"Because this read-only endpoint does not persist cooldown recovery, an in-window cooldown may reappear on a subsequent read if the snapshot becomes stale or missing before another path persists recovery.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ GetMetaInput) (*mcp.CallToolResult, any, error) {
+		out, err := client.GetMeta(ctx)
 		if err != nil {
 			return nil, nil, err
 		}

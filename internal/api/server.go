@@ -358,6 +358,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /chains/{id}/resume", s.handleResumeChain)
 	mux.HandleFunc("GET /status", s.requireScope(config.ScopeRead, s.handleStatus))
 	mux.HandleFunc("GET /meta", s.requireScope(config.ScopeRead, s.handleMeta))
+	mux.HandleFunc("GET /meta/readonly", s.requireScope(config.ScopeRead, s.handleMetaReadOnly))
 	mux.HandleFunc("GET /deliveries", s.requireScope(config.ScopeRead, s.handleDeliveries))
 	mux.HandleFunc("GET /host-gate", s.requireScope(config.ScopeRead, s.handleHostGate))
 	mux.HandleFunc("PUT /host-gate/{host}/pause", s.requireScope(config.ScopeOperate, s.handlePauseHost))
@@ -1805,6 +1806,12 @@ func cooldownSummary(c quota.CooldownState, now time.Time) CooldownSummaryDTO {
 func (s *Server) cooldownEvaluation(ctx context.Context, snap *quota.Snapshot) (quota.EvalOptions, error) {
 	opts := quota.EvalOptions{Now: s.nowFn(), StaleAfter: s.quotaStaleAfter, Pools: s.pools, Format: s.quotaUsageFormat}
 	err := s.store.LoadCooldowns(ctx, snap, &opts)
+	return opts, err
+}
+
+func (s *Server) cooldownEvaluationReadOnly(ctx context.Context) (quota.EvalOptions, error) {
+	opts := quota.EvalOptions{Now: s.nowFn(), StaleAfter: s.quotaStaleAfter, Pools: s.pools, Format: s.quotaUsageFormat}
+	err := s.store.ReadCooldowns(ctx, &opts)
 	return opts, err
 }
 

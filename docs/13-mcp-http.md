@@ -31,7 +31,13 @@
 
 ## 5. ツール面
 
-- stdio 版と同じ 16 ツールを使える。チェーン用の `create_chain`、`get_chain`、`list_chains`、`cancel_chain` を含む。ツール一覧は [docs/07 §2-2](07-ui-and-mcp.md#2-2-ツール) を参照。
+- stdio 版と同じ 17 ツールを使える。読み取り専用のメタデータ取得 `get_meta`（`GET /meta/readonly`、`read` スコープのみ、`readOnlyHint: true`）およびチェーン用の `create_chain`、`get_chain`、`list_chains`、`cancel_chain` を含む。ツール一覧は [docs/07 §2-2](07-ui-and-mcp.md#2-2-ツール) を参照。
+- **ChatGPT 側のツール定義再同期（更新）手順**: サーバー側でツールを追加・更新した後は、既存の ChatGPT MCP コネクタ／アプリにキャッシュされたツール一覧が古いままになる場合がある。ChatGPT の設定（アプリ／コネクタ管理画面）から対象の quota-fleet コネクタを開き、ツール一覧の「更新 / Refresh（再同期）」を実行（または一度接続を再読み込み）して `get_meta` が 17 ツールとして認識されることを確認する。
+- **`get_meta` / `GET /meta/readonly` の仕様上の注意**:
+  - 現行の `/meta`・`/meta/readonly` には各プールの `reserve` / `floor` しきい値は未収録であり、将来の別件で扱う。
+  - `GET /meta/readonly` は `GET /meta` と同一のメタデータ生成処理を共有するが、DB へのクールダウン回復永続化を行わない。そのため、回復を観測した後に別経路（既存 `GET /meta`・`GET /status`・ワーカー等）で回復が永続化される前にスナップショットが stale または欠損へ変化した場合、期限内のクールダウンが再表示され得る。また `GET /meta/readonly` 自身の取得失敗時は内部エラー詳細を含めない固定文言の HTTP 500 を返す。
+  - stdio 経由の `QUOTA_FLEET_API_URL` について、起動時に拒否される不正 URL（パース不能・`http`/`https` 以外のスキーム・空ホスト）は URL や生の解析エラーを含まない固定起動エラーを `stderr` へ出力して終了する。起動を通過するクエリ・フラグメント付きの曖昧な URL は `get_meta` が送信前に固定文言ツールエラーで拒否する（リバースプロキシ等のパス接頭辞は `<prefix>/meta/readonly` として維持する）。
+  - `/meta/readonly` 未対応の旧 API サーバーからの 404 や 3xx リダイレクト応答を受けた場合、`get_meta` は `GET /meta` へのフォールバックやリダイレクト追従を一切行わず固定文言エラーを返し、DB 書き込みを発生させない。
 
 ## 6. テストと受け入れ
 
