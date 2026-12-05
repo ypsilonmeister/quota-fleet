@@ -1428,10 +1428,11 @@ selector:
 		}
 	}
 
-	// Valid TZ is still recorded in detail.tz_env.
+	// Valid TZ matching active runtime location is recorded in detail.tz_env.
 	repValidTZ := Run(context.Background(), Options{
 		ConfigPath: cfgPath,
 		Statfs:     healthyStatfs,
+		Now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) },
 		Getenv: func(k string) string {
 			if k == "TZ" {
 				return "UTC"
@@ -1578,6 +1579,54 @@ evaluator:
 	} else {
 		if c.Detail["location"] != "Asia/Tokyo" || c.Detail["tz_env"] != "Asia/Tokyo" {
 			t.Fatalf("expected location and tz_env to be Asia/Tokyo, got %+v", c.Detail)
+		}
+	}
+
+	// 4. Whitespace-padded or whitespace-only TZ must WARN without trimming or leaking raw TZ.
+	for _, rawTZ := range []string{" Asia/Tokyo ", "   "} {
+		repPadded := Run(context.Background(), Options{
+			ConfigPath: cfgPath,
+			Statfs:     healthyStatfs,
+			Now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) },
+			Getenv: func(k string) string {
+				if k == "TZ" {
+					return rawTZ
+				}
+				return ""
+			},
+		})
+		if c, ok := findCheck(repPadded, "clock.timezone"); !ok || c.Status != StatusWarn || c.ReasonCode != ReasonTimezoneInvalidOrMissingTZData {
+			t.Fatalf("TZ=%q: expected clock.timezone WARN %s, got %+v", rawTZ, ReasonTimezoneInvalidOrMissingTZData, c)
+		} else {
+			if c.Detail["location"] != "UTC" {
+				t.Fatalf("TZ=%q: expected detail.location=UTC, got %+v", rawTZ, c.Detail)
+			}
+			if _, hasTZEnv := c.Detail["tz_env"]; hasTZEnv {
+				t.Fatalf("TZ=%q: expected detail.tz_env omitted, got %+v", rawTZ, c.Detail)
+			}
+		}
+		if raw := mustReportJSON(t, repPadded); strings.Contains(raw, rawTZ) || strings.Contains(raw, "Asia/Tokyo") {
+			t.Fatalf("TZ=%q: raw/trimmed TZ leaked into JSON report: %s", rawTZ, raw)
+		}
+	}
+
+	// 5. Valid TZ that was not applied to runtime local time must WARN with timezone_runtime_mismatch.
+	repMismatch := Run(context.Background(), Options{
+		ConfigPath: cfgPath,
+		Statfs:     healthyStatfs,
+		Now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) },
+		Getenv: func(k string) string {
+			if k == "TZ" {
+				return "Asia/Tokyo"
+			}
+			return ""
+		},
+	})
+	if c, ok := findCheck(repMismatch, "clock.timezone"); !ok || c.Status != StatusWarn || c.ReasonCode != ReasonTimezoneRuntimeMismatch {
+		t.Fatalf("expected runtime TZ mismatch to WARN %s, got %+v", ReasonTimezoneRuntimeMismatch, c)
+	} else {
+		if c.Detail["location"] != "UTC" || c.Detail["tz_env"] != "Asia/Tokyo" {
+			t.Fatalf("expected location=UTC and tz_env=Asia/Tokyo on mismatch, got %+v", c.Detail)
 		}
 	}
 }

@@ -3032,16 +3032,17 @@ func checkClock(
 	var checks []Check
 
 	// 1. Timezone / tzdata (§4.8.1)
-	tzEnv := strings.TrimSpace(getenv("TZ"))
-	_, offsetSec := nowLocal.Zone()
+	rawTZ := getenv("TZ")
+	localZone, offsetSec := nowLocal.Zone()
+	localLocName := nowLocal.Location().String()
 	tzDetail := map[string]any{
 		"offset_seconds": offsetSec,
 	}
-	if locName := nowLocal.Location().String(); isAllowedLocationDetail(locName) {
-		tzDetail["location"] = locName
+	if isAllowedLocationDetail(localLocName) {
+		tzDetail["location"] = localLocName
 	}
-	if tzEnv != "" {
-		if !isKnownIANATimezone(tzEnv) {
+	if rawTZ != "" {
+		if !isKnownIANATimezone(rawTZ) {
 			checks = append(checks, Check{
 				ID:         "clock.timezone",
 				Category:   "clock",
@@ -3051,7 +3052,7 @@ func checkClock(
 				Hint:       "Set a valid IANA timezone in TZ and ensure tzdata is installed",
 				Detail:     tzDetail,
 			})
-		} else if loc, err := time.LoadLocation(tzEnv); err != nil {
+		} else if loc, err := time.LoadLocation(rawTZ); err != nil {
 			checks = append(checks, Check{
 				ID:         "clock.timezone",
 				Category:   "clock",
@@ -3062,17 +3063,31 @@ func checkClock(
 				Detail:     tzDetail,
 			})
 		} else {
-			if locName := loc.String(); isKnownIANATimezone(locName) {
-				tzDetail["tz_env"] = locName
+			expectedLocName := loc.String()
+			if isKnownIANATimezone(expectedLocName) {
+				tzDetail["tz_env"] = expectedLocName
 			}
-			checks = append(checks, Check{
-				ID:         "clock.timezone",
-				Category:   "clock",
-				Status:     StatusPass,
-				ReasonCode: ReasonOK,
-				Message:    "timezone configuration is valid",
-				Detail:     tzDetail,
-			})
+			expectedZone, expectedOffset := nowLocal.In(loc).Zone()
+			if localLocName != expectedLocName || localZone != expectedZone || offsetSec != expectedOffset {
+				checks = append(checks, Check{
+					ID:         "clock.timezone",
+					Category:   "clock",
+					Status:     StatusWarn,
+					ReasonCode: ReasonTimezoneRuntimeMismatch,
+					Message:    "TZ environment variable does not match active runtime local timezone",
+					Hint:       "Ensure TZ is set to a valid IANA timezone before process startup and tzdata is installed",
+					Detail:     tzDetail,
+				})
+			} else {
+				checks = append(checks, Check{
+					ID:         "clock.timezone",
+					Category:   "clock",
+					Status:     StatusPass,
+					ReasonCode: ReasonOK,
+					Message:    "timezone configuration is valid",
+					Detail:     tzDetail,
+				})
+			}
 		}
 	} else {
 		checks = append(checks, Check{

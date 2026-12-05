@@ -185,6 +185,65 @@ evaluator:
 		}
 	})
 
+	t.Run("whitespace_padded_TZ_warns_without_leaking_raw_value", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			tz         string
+			forbidList []string
+		}{
+			{
+				name:       "leading_trailing_spaces",
+				tz:         " Asia/Tokyo ",
+				forbidList: []string{" Asia/Tokyo ", "Asia/Tokyo"},
+			},
+			{
+				name:       "whitespace_only",
+				tz:         "   ",
+				forbidList: []string{`"tz_env"`},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				env := []string{
+					"TZ=" + tc.tz,
+					"QF_EXPECT_LOCAL_LOC=UTC",
+				}
+				codeJSON, jsonOut, jsonErr := runDoctorInSubprocess(t, env, "doctor", "--config", cfgPath, "--json")
+				if codeJSON != 0 {
+					t.Fatalf("TZ=%q: expected exit 0 (WARN only), got %d stderr=%s", tc.tz, codeJSON, jsonErr)
+				}
+				c := findTZCheck(t, jsonOut)
+				if c.Status != doctor.StatusWarn || c.ReasonCode != doctor.ReasonTimezoneInvalidOrMissingTZData {
+					t.Fatalf("TZ=%q: expected clock.timezone WARN %s, got %+v", tc.tz, doctor.ReasonTimezoneInvalidOrMissingTZData, c)
+				}
+				if c.Detail["location"] != "UTC" {
+					t.Fatalf("TZ=%q: expected detail.location=UTC, got %+v", tc.tz, c.Detail)
+				}
+				if gotOff, ok := c.Detail["offset_seconds"].(float64); !ok || gotOff != 0 {
+					t.Fatalf("TZ=%q: expected detail.offset_seconds=0, got %+v", tc.tz, c.Detail)
+				}
+				if _, hasTZEnv := c.Detail["tz_env"]; hasTZEnv {
+					t.Fatalf("TZ=%q: expected detail.tz_env omitted, got %+v", tc.tz, c.Detail)
+				}
+
+				codeStrict, _, strictErr := runDoctorInSubprocess(t, env, "doctor", "--config", cfgPath, "--json", "--strict")
+				if codeStrict != 2 {
+					t.Fatalf("TZ=%q: expected --strict exit 2 for WARN, got %d stderr=%s", tc.tz, codeStrict, strictErr)
+				}
+
+				codeHuman, humanOut, humanErr := runDoctorInSubprocess(t, env, "doctor", "--config", cfgPath)
+				if codeHuman != 0 {
+					t.Fatalf("TZ=%q: expected human exit 0, got %d stderr=%s", tc.tz, codeHuman, humanErr)
+				}
+				combined := jsonOut + jsonErr + humanOut + humanErr
+				for _, needle := range tc.forbidList {
+					if strings.Contains(combined, needle) {
+						t.Fatalf("TZ=%q: forbidden string %q leaked into subprocess output:\nJSON=%s\nHUMAN=%s", tc.tz, needle, jsonOut, humanOut)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("valid_IANA_TZ_passes_with_location_and_tz_env", func(t *testing.T) {
 		for _, tz := range []string{"UTC", "Asia/Tokyo"} {
 			env := []string{

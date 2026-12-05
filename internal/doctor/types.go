@@ -144,6 +144,7 @@ const (
 
 	// Clock
 	ReasonTimezoneInvalidOrMissingTZData = "timezone_invalid_or_missing_tzdata"
+	ReasonTimezoneRuntimeMismatch        = "timezone_runtime_mismatch"
 	ReasonClockUnsyncedEpoch             = "clock_unsynced_epoch"
 	ReasonClockBuildTimeUnavailable      = "clock_build_time_unavailable"
 	ReasonDBNotInitForClockCheck         = "db_not_initialized_for_clock_check"
