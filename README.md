@@ -22,6 +22,19 @@ operating rules for an implement → review → fix pipeline.
 `runtime.adapter: mock` (no agent is launched), made-up jobs and hosts, and a
 synthetic usage snapshot.</sub>
 
+In one night, in the private deployment that preceded this
+implementation, two chains stalled when a provider's short quota window
+emptied mid-run — the coordinator had to move the remaining links to a
+different agent family by hand. quota-fleet's answer is the Quota Gate:
+when a pool is measured exhausted, new jobs are **held**, not failed, and
+released automatically when the pool recovers.
+
+**Who this is for:** you run coding agents on several flat-rate plans at
+once; you have lost overnight runs to a quota window emptying; or you want
+a mechanism — not a babysitting human, and not another AI manager — to
+absorb quota shocks. If you mostly work interactively on a single plan,
+you probably do not need it.
+
 <details>
 <summary>Jobs page, chain view (same sample data)</summary>
 
@@ -93,6 +106,22 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
 
 ## Status
 
+**Implemented and running in the maintainer's own deployment:** the
+core runtime (job store,
+Quota Gate hold/release, self-driving chain runs, web UI, MCP server,
+scoped tokens) — the folded list below has the details. **In observation:**
+pace-based pool ranking runs in shadow mode only; it has not diverged from
+the current heuristic in measurement, and promotion is deferred until
+cases with several simultaneously healthy pools accumulate
+([#57](https://github.com/ypsilonmeister/quota-fleet/issues/57)).
+**Not yet implemented:** enforcing that a chain's review step uses a
+different model family than its implement step
+([#61](https://github.com/ypsilonmeister/quota-fleet/issues/61)),
+Selector stage S3, and superseding held jobs.
+
+<details>
+<summary>Full status</summary>
+
 > Status: **active implementation**.
 >
 > Implemented:
@@ -158,11 +187,14 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
 >
 > - Selector stage S3, assigning agents across a whole chain
 >   ([docs/10](docs/10-selector.md), [docs/19](docs/19-selector.md)).
-> - Chain Driver follow-ups: session resume, MCP tools, UI view for chain runs,
->   and Web Push for chain notifications ([docs/22](docs/22-chain-runs.md)).
+> - Chain Driver follow-ups: UI view for chain runs and Web Push for chain
+>   notifications ([docs/22](docs/22-chain-runs.md)). (Session resume and
+>   MCP chain operations have since shipped.)
 > - Superseding held jobs (docs/20): not implemented on `main`; tracked in the
 >   unmerged [PR #24](https://github.com/ypsilonmeister/quota-fleet/pull/24).
 > - Burn-down research jobs ([docs/03](docs/03-quota-gate.md)): design only.
+
+</details>
 
 ## Quickstart
 
@@ -365,6 +397,26 @@ OS can do.
    > data for **smoke-testing and configuration verification only**. Never use it
    > as operational input for `gate_mode: enforce`.
 
+   #### See hold → release under `enforce` (synthetic data)
+
+   The smoke test above stops at `dry-run`. To watch the Gate actually hold
+   a job and release it on recovery, run the scripted demo from a
+   repository clone (the binary must be in the current directory, or pass
+   its path as an argument). It uses the mock runtime adapter — no agent
+   CLI is launched — and a synthetic snapshot that first reports the pool
+   at 0% and then at 80%/60%:
+
+   ```bash
+   examples/enforce-demo/run_demo.sh ./quota-fleet
+   ```
+
+   The script registers a job while the pool is exhausted and shows it
+   held (`job held by Quota Gate`, `reason: exhausted:weekly,5h`), then
+   regenerates the snapshot with a healthy pool and shows the held list
+   emptying and the released job completing. All usage data in the demo is
+   fabricated — never point `gate_mode: enforce` at a synthetic snapshot
+   outside this demo.
+
    **Connecting real collection & public scope**:
    - Deploy snapshots from your collector host using exclusive locking and
      generation protection (`flock` + `quota-fleet usage validate --format v1 --check-deploy --reject-older-than "$DEST"` + atomic `mv`; see [`examples/usage-generator/atomic_deploy.sh`](examples/usage-generator/atomic_deploy.sh) and [docs/23-usage-snapshot.md](docs/23-usage-snapshot.md)).
@@ -549,6 +601,7 @@ the missing control plane around them.
 
 - `cmd/quota-fleet/` — CLI entrypoint (`init`, `serve`, `job`, `gate`, `usage validate`, `agents`, `chain`, `mcp`, `mcp config`, `config check`, `status`, `version`)
 - `examples/usage-generator/` — smoke-test Schema v1 snapshot generator (non-operational) and `flock` atomic deploy helper
+- `examples/enforce-demo/` — scripted hold → release demonstration under `gate_mode: enforce` (synthetic data, mock adapter)
 - `internal/` — store, config, API server, runtime, SSH/local adapter, quota gate, Selector, admission (Selector → gate), chain definitions and branching, evaluator, web UI, MCP server, Web Push, agent version and model probes
 - `docs/01-architecture.md` — components and how they interact
 - `docs/02-job-model.md` — job states, claims, chains, failure semantics
