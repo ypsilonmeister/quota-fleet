@@ -1473,3 +1473,111 @@ quota:
 		t.Fatalf("expected quota.snapshot FAIL quota_snapshot_not_regular_file, got %+v", c)
 	}
 }
+
+func TestClockTimezoneRejectsUnvalidatedLocationAndZoneinfoSyntheticTZ(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "fleet-tz.yaml")
+	yamlText := fmt.Sprintf(`instance_id: "test-tz-validation"
+state_dir: %q
+evaluator:
+  mode: typed-only
+`, filepath.Join(dir, "state"))
+	writeFileMode(t, cfgPath, []byte(yamlText), 0o600)
+
+	// 1. Absolute path in TZ that Go initLocal() adopted as nowLocal.Location().
+	const synthAbsPath = "/tmp/synthetic-tz-abs-99999"
+	synthLoc := time.FixedZone(synthAbsPath, 0)
+	repAbs := Run(context.Background(), Options{
+		ConfigPath: cfgPath,
+		Statfs:     healthyStatfs,
+		Now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, synthLoc) },
+		Getenv: func(k string) string {
+			if k == "TZ" {
+				return synthAbsPath
+			}
+			return ""
+		},
+	})
+	if c, ok := findCheck(repAbs, "clock.timezone"); !ok || c.Status != StatusWarn || c.ReasonCode != ReasonTimezoneInvalidOrMissingTZData {
+		t.Fatalf("expected clock.timezone WARN timezone_invalid_or_missing_tzdata, got %+v", c)
+	} else {
+		if _, hasLoc := c.Detail["location"]; hasLoc {
+			t.Fatalf("expected unvalidated location to be excluded from detail.location, got %+v", c.Detail)
+		}
+		if _, hasTZEnv := c.Detail["tz_env"]; hasTZEnv {
+			t.Fatalf("expected unvalidated TZ to be excluded from detail.tz_env, got %+v", c.Detail)
+		}
+	}
+	if raw := mustReportJSON(t, repAbs); strings.Contains(raw, synthAbsPath) {
+		t.Fatalf("synthetic TZ absolute path leaked into JSON report: %s", raw)
+	}
+
+	// 2. Synthetic TZ name loadable via ZONEINFO must still be rejected as non-IANA.
+	utcBytes, err := os.ReadFile("/usr/share/zoneinfo/UTC")
+	if err != nil {
+		utcBytes, err = os.ReadFile("/usr/share/zoneinfo/Etc/UTC")
+	}
+	if err == nil {
+		const synthZoneName = "SyntheticTZ99999"
+		zoneDir := filepath.Join(dir, "zoneinfo-custom")
+		if mkErr := os.MkdirAll(zoneDir, 0o700); mkErr != nil {
+			t.Fatal(mkErr)
+		}
+		if wrErr := os.WriteFile(filepath.Join(zoneDir, synthZoneName), utcBytes, 0o600); wrErr != nil {
+			t.Fatal(wrErr)
+		}
+		t.Setenv("ZONEINFO", zoneDir)
+		loadedLoc, loadErr := time.LoadLocation(synthZoneName)
+		if loadErr != nil {
+			t.Fatalf("expected time.LoadLocation(%q) to succeed via ZONEINFO, got %v", synthZoneName, loadErr)
+		}
+		repZoneinfo := Run(context.Background(), Options{
+			ConfigPath: cfgPath,
+			Statfs:     healthyStatfs,
+			Now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, loadedLoc) },
+			Getenv: func(k string) string {
+				if k == "TZ" {
+					return synthZoneName
+				}
+				return ""
+			},
+		})
+		if c, ok := findCheck(repZoneinfo, "clock.timezone"); !ok || c.Status != StatusWarn || c.ReasonCode != ReasonTimezoneInvalidOrMissingTZData {
+			t.Fatalf("expected ZONEINFO synthetic TZ to WARN timezone_invalid_or_missing_tzdata, got %+v", c)
+		} else {
+			if _, hasLoc := c.Detail["location"]; hasLoc {
+				t.Fatalf("expected synthetic ZONEINFO location to be excluded from detail.location, got %+v", c.Detail)
+			}
+			if _, hasTZEnv := c.Detail["tz_env"]; hasTZEnv {
+				t.Fatalf("expected synthetic ZONEINFO TZ to be excluded from detail.tz_env, got %+v", c.Detail)
+			}
+		}
+		if raw := mustReportJSON(t, repZoneinfo); strings.Contains(raw, synthZoneName) || strings.Contains(raw, "zoneinfo-custom") {
+			t.Fatalf("synthetic ZONEINFO TZ leaked into JSON report: %s", raw)
+		}
+	}
+
+	// 3. Valid IANA timezone (Asia/Tokyo) passes and records both location and tz_env.
+	tokyoLoc, err := time.LoadLocation("Asia/Tokyo")
+	if err != nil {
+		t.Fatalf("LoadLocation(Asia/Tokyo): %v", err)
+	}
+	repTokyo := Run(context.Background(), Options{
+		ConfigPath: cfgPath,
+		Statfs:     healthyStatfs,
+		Now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, tokyoLoc) },
+		Getenv: func(k string) string {
+			if k == "TZ" {
+				return "Asia/Tokyo"
+			}
+			return ""
+		},
+	})
+	if c, ok := findCheck(repTokyo, "clock.timezone"); !ok || c.Status != StatusPass || c.ReasonCode != ReasonOK {
+		t.Fatalf("expected valid TZ=Asia/Tokyo to PASS ok, got %+v", c)
+	} else {
+		if c.Detail["location"] != "Asia/Tokyo" || c.Detail["tz_env"] != "Asia/Tokyo" {
+			t.Fatalf("expected location and tz_env to be Asia/Tokyo, got %+v", c.Detail)
+		}
+	}
+}

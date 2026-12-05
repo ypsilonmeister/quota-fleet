@@ -3035,11 +3035,23 @@ func checkClock(
 	tzEnv := strings.TrimSpace(getenv("TZ"))
 	_, offsetSec := nowLocal.Zone()
 	tzDetail := map[string]any{
-		"location":       nowLocal.Location().String(),
 		"offset_seconds": offsetSec,
 	}
+	if locName := nowLocal.Location().String(); isAllowedLocationDetail(locName) {
+		tzDetail["location"] = locName
+	}
 	if tzEnv != "" {
-		if loc, err := time.LoadLocation(tzEnv); err != nil {
+		if !isKnownIANATimezone(tzEnv) {
+			checks = append(checks, Check{
+				ID:         "clock.timezone",
+				Category:   "clock",
+				Status:     StatusWarn,
+				ReasonCode: ReasonTimezoneInvalidOrMissingTZData,
+				Message:    "TZ environment variable is invalid or tzdata is missing",
+				Hint:       "Set a valid IANA timezone in TZ and ensure tzdata is installed",
+				Detail:     tzDetail,
+			})
+		} else if loc, err := time.LoadLocation(tzEnv); err != nil {
 			checks = append(checks, Check{
 				ID:         "clock.timezone",
 				Category:   "clock",
@@ -3050,7 +3062,9 @@ func checkClock(
 				Detail:     tzDetail,
 			})
 		} else {
-			tzDetail["tz_env"] = loc.String()
+			if locName := loc.String(); isKnownIANATimezone(locName) {
+				tzDetail["tz_env"] = locName
+			}
 			checks = append(checks, Check{
 				ID:         "clock.timezone",
 				Category:   "clock",
