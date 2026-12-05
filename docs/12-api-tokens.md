@@ -35,7 +35,7 @@ api:
 
 | スコープ | 対象 |
 |---|---|
-| read | すべての GET（/jobs、/jobs/{id}、/status、/meta、/deliveries、/gate/held、/gate/decisions、/agents、/agents/events） |
+| read | すべての GET（/jobs、/jobs/{id}、/jobs/{id}/explain、/gate/held/{held_id}/explain、/status、/meta、/deliveries、/gate/held、/gate/decisions、/agents、/agents/events） |
 | register | POST /jobs |
 | operate | POST /jobs/{id}/cancel、/requeue、/reset、/deliver、PATCH /jobs/{id}/agent、PATCH /gate/held/{id}/agent、POST /gate/held/{id}/release、DELETE /gate/held/{id}、DELETE /gate/cooldowns/{pool}、POST /agents/check、POST /decision/review-verdict（[docs/18](18-review-gate.md)） |
 | worker | POST /jobs/{id}/claim、/complete、/fail、/cancel-claimed、/reject-invalid（実行系の内部用。MCP には公開しない） |

@@ -297,8 +297,8 @@ func TestCLIMCPServeContextToolsListAndStatus(t *testing.T) {
 		cancel()
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(listRes.Tools) != 17 {
-		t.Errorf("ListTools count = %d, want 17", len(listRes.Tools))
+	if len(listRes.Tools) != 18 {
+		t.Errorf("ListTools count = %d, want 18", len(listRes.Tools))
 	}
 
 	callRes, err := session.CallTool(ctx, &mcp.CallToolParams{

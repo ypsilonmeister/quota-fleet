@@ -45,7 +45,11 @@ func scanCooldown(row interface{ Scan(...any) error }) (quota.CooldownState, err
 }
 
 func (s *Store) ListCooldowns(ctx context.Context) ([]quota.CooldownState, error) {
-	rows, err := s.readDB.QueryContext(ctx, "SELECT "+cooldownColumns+" FROM pool_cooldowns ORDER BY pool")
+	return listCooldowns(ctx, s.readDB)
+}
+
+func listCooldowns(ctx context.Context, db hostGateReader) ([]quota.CooldownState, error) {
+	rows, err := db.QueryContext(ctx, "SELECT "+cooldownColumns+" FROM pool_cooldowns ORDER BY pool")
 	if err != nil {
 		return nil, err
 	}
@@ -117,10 +121,14 @@ func (s *Store) enforceCooldown() bool {
 
 // ReadCooldowns populates evaluation options without changing persisted state.
 func (s *Store) ReadCooldowns(ctx context.Context, opts *quota.EvalOptions) error {
+	return s.readCooldowns(ctx, s.readDB, opts)
+}
+
+func (s *Store) readCooldowns(ctx context.Context, db hostGateReader, opts *quota.EvalOptions) error {
 	if !s.CooldownsEnabled() {
 		return nil
 	}
-	rows, err := s.ListCooldowns(ctx)
+	rows, err := listCooldowns(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -228,9 +236,34 @@ func (s *Store) recordCooldown(ctx context.Context, conn *sql.Conn, job *Job, pa
 	return &c, true, err
 }
 
+type cooldownBlock struct {
+	state  quota.CooldownState
+	active bool
+}
+
+func (b cooldownBlock) message(now time.Time) string {
+	if b.active {
+		return fmt.Sprintf("pool %s is in cooldown until %s (remaining %s); clear cooldown to force release", b.state.Pool, formatTime(b.state.ActiveUntil), b.state.ActiveUntil.Sub(now).Round(time.Second))
+	}
+	return fmt.Sprintf("pool %s is waiting for its cooldown probe", b.state.Pool)
+}
+
+func claimPoolConstraints(pool, selected string, waitingRetry bool, blocked map[string]cooldownBlock) (bool, cooldownBlock, bool) {
+	target := pool
+	if selected != "" {
+		target = selected
+	}
+	b, blockedPool := blocked[target]
+	return target == pool && waitingRetry, b, blockedPool
+}
+
+func (s *Store) ungatedRequeueEnforce(gated bool) bool {
+	return !gated && s.config != nil && s.config.Quota.EffectiveGateMode() == config.GateModeEnforce
+}
+
 // blockedCooldownPools runs under the same write transaction as claim or release.
 // A released job remains queued until it can take the probe slot.
-func (s *Store) blockedCooldownPools(ctx context.Context, conn *sql.Conn, now time.Time, release bool) (map[string]string, error) {
+func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, now time.Time, release bool) (map[string]cooldownBlock, error) {
 	if !s.enforceCooldown() {
 		return nil, nil
 	}
@@ -238,7 +271,7 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn *sql.Conn, now ti
 	if err != nil {
 		return nil, err
 	}
-	blocked := make(map[string]string)
+	blocked := make(map[string]cooldownBlock)
 	probes := make(map[string]quota.CooldownState)
 	for rows.Next() {
 		c, err := scanCooldown(rows)
@@ -250,7 +283,7 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn *sql.Conn, now ti
 			continue
 		}
 		if c.Active(now) {
-			blocked[c.Pool] = fmt.Sprintf("pool %s is in cooldown until %s (remaining %s); clear cooldown to force release", c.Pool, formatTime(c.ActiveUntil), c.ActiveUntil.Sub(now).Round(time.Second))
+			blocked[c.Pool] = cooldownBlock{state: c, active: true}
 		} else if c.ConsecutiveHits > 0 {
 			probes[c.Pool] = c
 		}
@@ -295,7 +328,7 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn *sql.Conn, now ti
 				continue
 			}
 		}
-		blocked[pool] = fmt.Sprintf("pool %s is waiting for its cooldown probe", pool)
+		blocked[pool] = cooldownBlock{state: c}
 	}
 	return blocked, rows.Err()
 }
@@ -311,7 +344,7 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 	gated := s.requeueGate.Load() != nil
 	// Under enforce a requeued job must pass the Gate (snapshot + cooldowns) before it is
 	// claimed again; without an installed Gate it stays queued (fail-closed, Issue #56 §3.2).
-	ungatedEnforce := !gated && s.config != nil && s.config.Quota.EffectiveGateMode() == config.GateModeEnforce
+	ungatedEnforce := s.ungatedRequeueEnforce(gated)
 	// retry_after is compared in Go (RFC3339Nano text does not sort reliably), so LIMIT 1
 	// is only safe when no queued job carries one; otherwise a waiting job at the head
 	// would shadow a claimable one.
@@ -381,16 +414,13 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 			if v.SelectedPool != "" {
 				target = v.SelectedPool
 			}
-			if target == pool && waitingRetry {
-				continue
-			}
-			if blocked[target] != "" {
+			if retry, _, cooldown := claimPoolConstraints(pool, target, waitingRetry, blocked); retry || cooldown {
 				continue
 			}
 			if target != pool {
 				verdict = &v
 			}
-		} else if waitingRetry || blocked[pool] != "" {
+		} else if retry, _, cooldown := claimPoolConstraints(pool, "", waitingRetry, blocked); retry || cooldown {
 			continue
 		}
 		if workspace != nil {
