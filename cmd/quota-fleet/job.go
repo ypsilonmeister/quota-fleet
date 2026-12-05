@@ -33,6 +33,8 @@ func runJob(args []string, stdout, stderr io.Writer) int {
 		return runJobCreate(args[1:], stdout, stderr)
 	case "list":
 		return runJobList(args[1:], stdout, stderr)
+	case "explain":
+		return runJobExplain(args[1:], stdout, stderr)
 	case "get":
 		return runJobGet(args[1:], stdout, stderr)
 	case "cancel":
@@ -55,6 +57,7 @@ func printJobUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  quota-fleet job create --title <title> [--agent ...] [--host ...] [--workdir ...] [--instructions ...] [--acceptance ...] [--request-id ...] [--parent <id>] [--target-ref ...] [--model ...] [--pool ...] [--draft] [--url URL] [--config fleet.yaml] [--direct [--db path]]")
 	fmt.Fprintln(w, "  quota-fleet job list --status <status> [--limit N] [--cursor ID] [--db path] [--config fleet.yaml]")
+	fmt.Fprintln(w, "  quota-fleet job explain <id> | --held-id <held_id> [--json] [--url URL] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job get <id> [--db path] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job cancel <id> [--reason ...] [--db path] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job requeue <id> [--db path] [--config fleet.yaml]")
@@ -291,10 +294,10 @@ func jobConfigExplicit(fs *flag.FlagSet) bool {
 	return explicit
 }
 
-func postJobJSON(ctx context.Context, cfgPath string, explicitConfig bool, apiURL, path string, payload any) (*http.Response, error) {
+func jobAPIConnection(cfgPath string, explicitConfig bool, apiURL string) (string, string, error) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil && (explicitConfig || !errors.Is(err, os.ErrNotExist)) {
-		return nil, err
+		return "", "", err
 	}
 	apiURL = strings.TrimSpace(apiURL)
 	if apiURL == "" {
@@ -315,6 +318,15 @@ func postJobJSON(ctx context.Context, cfgPath string, explicitConfig bool, apiUR
 	}
 	if apiURL == "" {
 		apiURL = "http://" + config.DefaultAPIListen
+	}
+
+	return apiURL, token, nil
+}
+
+func postJobJSON(ctx context.Context, cfgPath string, explicitConfig bool, apiURL, path string, payload any) (*http.Response, error) {
+	apiURL, token, err := jobAPIConnection(cfgPath, explicitConfig, apiURL)
+	if err != nil {
+		return nil, err
 	}
 
 	body, err := json.Marshal(payload)

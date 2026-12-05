@@ -98,6 +98,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 | `list_deliveries` | GET /deliveries | status フィルタ可 |
 | `fleet_status` | GET /status | |
 | `get_meta` | GET /meta/readonly | 読み取り専用（`readOnlyHint: true`、`read` スコープのみ）。`GET /meta` と同一メタデータ生成からホスト・エージェント・ホスト別モデル・プール/`pool_rules`・各プール残量/リセット時刻/状態・Gate/Selector/Evaluator/ReviewGate・呼び出し元スコープを返す。DB へのクールダウン回復永続化を行わないため、別経路で永続化される前にスナップショットが stale / 欠損した場合は DB 上のクールダウンが再表示され得る。`GET /meta/readonly` 自身の取得失敗時は内部エラー詳細を含めない固定文言の HTTP 500 を返す。現行 `/meta`・`/meta/readonly` には各プールの `reserve` / `floor` しきい値は未収録 |
+| `explain_job` | GET /jobs/{id}/explain または GET /gate/held/{held_id}/explain | `readOnlyHint: true`、`read` スコープ。正の整数 `job_id` または `held_id` の一方を指定。[診断の契約](26-job-explain.md) |
 | `create_chain` | POST /chains?require_definition_version=2 | `definition` に v2 定義を渡す。再送は同じ `request_id` を使う |
 | `get_chain` | GET /chains/{id} | run、全工程、通知、再開情報。サイズ上限を超える場合は JSON API から取得する |
 | `list_chains` | GET /chains?include_current_step=true | 現在工程付き。status・scope・cursor・limit で絞り込み、`has_more` が true なら `next_cursor` で続ける |

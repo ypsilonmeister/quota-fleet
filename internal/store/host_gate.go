@@ -132,6 +132,26 @@ func (h HostGateState) recovered(now time.Time) bool {
 }
 
 func (s *Store) hostGateReason(h HostGateState, failures int, repair bool, now time.Time, report bool) (string, int64) {
+	if reason, at := s.prepareGateReason(h, failures, repair, now); reason != "" {
+		return reason, at
+	}
+	if h.Host == "" || (!report && s.HostGateMode() != "enforce") {
+		return "", 0
+	}
+	switch {
+	case h.PausedAt != 0:
+		return "paused", h.PausedAt
+	}
+	if reason, at := hostReachabilityReason(h, now); reason != "" {
+		return reason, at
+	}
+	if h.Claimed >= h.Limit {
+		return "host_capacity", 0
+	}
+	return "", 0
+}
+
+func (s *Store) prepareGateReason(h HostGateState, failures int, repair bool, now time.Time) (string, int64) {
 	if s.PrepareRetryEnabled() {
 		switch {
 		case repair || failures >= config.HostGatePrepareLimit:
@@ -140,12 +160,11 @@ func (s *Store) hostGateReason(h HostGateState, failures int, repair bool, now t
 			return "prepare_backoff", h.BackoffAt
 		}
 	}
-	if h.Host == "" || (!report && s.HostGateMode() != "enforce") {
-		return "", 0
-	}
+	return "", 0
+}
+
+func hostReachabilityReason(h HostGateState, now time.Time) (string, int64) {
 	switch {
-	case h.PausedAt != 0:
-		return "paused", h.PausedAt
 	case h.Probed && !h.fresh(now):
 		if h.ObservedAt == 0 {
 			return "observation_stale", 0
@@ -159,8 +178,6 @@ func (s *Store) hostGateReason(h HostGateState, failures int, repair bool, now t
 		return "recovering", h.IncidentAt
 	case h.Isolated:
 		return "reconciling", h.IncidentAt
-	case h.Claimed >= h.Limit:
-		return "host_capacity", 0
 	default:
 		return "", 0
 	}
@@ -221,7 +238,7 @@ func (s *Store) PauseHost(ctx context.Context, host string, pause bool) error {
 	})
 }
 
-func (s *Store) hostGateClaimed(ctx context.Context, conn *sql.Conn, hosts map[string]HostGateState) (int, error) {
+func (s *Store) hostGateClaimed(ctx context.Context, conn queryRower, hosts map[string]HostGateState) (int, error) {
 	var n int
 	err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE status='claimed'`).Scan(&n)
 	if err == nil && s.HostGateMode() == "enforce" {

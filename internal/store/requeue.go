@@ -316,10 +316,7 @@ func (s *Store) requeueVerdicts(ctx context.Context, jobID int64) (map[int64]Req
 	out := make(map[int64]RequeueGateVerdict, len(jobs))
 	for _, j := range jobs {
 		pool := s.cooldownPool(j.Pool, j.Agent, j.Model)
-		failover := true
-		if s.config != nil {
-			failover = s.config.RequeueFor(pool).FailoverAltPools
-		}
+		failover := s.requeueFailover(pool)
 		v := (*fnp)(ctx, j, pool, failover)
 		if v.SelectedPool == pool {
 			v.SelectedPool = ""
@@ -368,4 +365,8 @@ func (s *Store) applyRequeueFailover(ctx context.Context, conn *sql.Conn, jobID 
 		}
 	}
 	return nil
+}
+
+func (s *Store) requeueFailover(pool string) bool {
+	return s.config == nil || s.config.RequeueFor(pool).FailoverAltPools
 }

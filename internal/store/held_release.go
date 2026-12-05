@@ -111,12 +111,13 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 		if p.ExpectedVersion != held.Version {
 			return fmt.Errorf("%w: held job %s changed during gate evaluation", ErrConflict, held.ID)
 		}
-		blocked, err := s.blockedCooldownPools(ctx, conn, time.Now().UTC(), true)
+		now := time.Now().UTC()
+		blocked, err := s.blockedCooldownPools(ctx, conn, now, true)
 		if err != nil {
 			return err
 		}
-		if reason := blocked[strings.TrimSpace(p.SelectedPool)]; reason != "" {
-			return fmt.Errorf("%w: %s", ErrCooldownBlocked, reason)
+		if block, ok := blocked[strings.TrimSpace(p.SelectedPool)]; ok {
+			return fmt.Errorf("%w: %s", ErrCooldownBlocked, block.message(now))
 		}
 		nowStr := formatTime(time.Now().UTC())
 
@@ -137,7 +138,7 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 				out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
 				return err
 			}
-			if snap.Run.CurrentSeq != held.ChainSeq || snap.Step == nil || snap.Step.HeldID != held.ID {
+			if !chainOwnsHeld(snap, held) {
 				return fmt.Errorf("%w: held job %s is not the current step of chain run %s", ErrConflict, held.ID, held.ChainRunID)
 			}
 		}
@@ -171,19 +172,9 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 		}
 		// A job from an interrupted pre-§5.1 release already exists: adopt it.
 	case errors.Is(err, ErrNotFound):
-		altJSON, aerr := encodeAltPools(params.AltPools)
-		if aerr != nil {
-			err = fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, aerr)
-			break
-		}
-		wtJSON, werr := encodeWorktreeSpec(params.WorktreeSpec)
-		if werr != nil {
-			err = fmt.Errorf("%w: encode worktree_spec: %v", ErrInvalidInput, werr)
-			break
-		}
-		effort := strings.TrimSpace(params.Effort)
-		if verr := ValidateEffort(params.Agent, effort); verr != nil {
-			err = verr
+		altJSON, wtJSON, effort, validationErr := heldInsertInputs(params)
+		if validationErr != nil {
+			err = validationErr
 			break
 		}
 		job, err = s.insertJobTx(ctx, conn, changes, params, altJSON, wtJSON, effort, held.ChainRunID, held.ChainSeq)
@@ -251,4 +242,21 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 	out.Released = true
 	out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
 	return err
+}
+
+func chainOwnsHeld(snap *ChainSnapshot, held *HeldJob) bool {
+	return snap.Run.CurrentSeq == held.ChainSeq && snap.Step != nil && snap.Step.HeldID == held.ID
+}
+
+func heldInsertInputs(params CreateJobParams) (string, string, string, error) {
+	altJSON, err := encodeAltPools(params.AltPools)
+	if err != nil {
+		return "", "", "", fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, err)
+	}
+	wtJSON, err := encodeWorktreeSpec(params.WorktreeSpec)
+	if err != nil {
+		return "", "", "", fmt.Errorf("%w: encode worktree_spec: %v", ErrInvalidInput, err)
+	}
+	effort := strings.TrimSpace(params.Effort)
+	return altJSON, wtJSON, effort, ValidateEffort(params.Agent, effort)
 }

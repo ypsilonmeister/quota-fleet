@@ -442,14 +442,12 @@ func (a *Admission) EvaluateAgentChange(ctx context.Context, primary string, alt
 }
 
 func (a *Admission) evaluateGate(primaryPool string, altPools []string, usage *Usage, held, reassign bool) (quota.GateEvaluation, error) {
-	opts := quota.EvalOptions{
-		Now:             a.now(),
-		StaleAfter:      a.staleAfter,
-		Pools:           a.pools,
-		Format:          a.usageFormat,
-		CheckPoolConfig: a.usageFormat == config.UsageFormatV1,
-		HeldRelease:     held && a.usageFormat == config.UsageFormatV1,
-	}
+	opts := (quota.EvalOptions{
+		Now:        a.now(),
+		StaleAfter: a.staleAfter,
+		Pools:      a.pools,
+		Format:     a.usageFormat,
+	}).ForGate(held)
 	primaryPool = strings.TrimSpace(primaryPool)
 	stateUnavailable := quota.GateEvaluation{Format: a.usageFormat, RequestedPool: primaryPool, AltPools: altPools,
 		Decision: quota.DecisionWouldHold, Reason: "cooldown_state_unavailable", DecidedAt: opts.Now}

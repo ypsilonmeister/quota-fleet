@@ -243,6 +243,8 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		PRReader:      runtime.NewResumePRReader(cfg),
 		WorkdirAccess: workdirAccess,
 		JobLogReader:  jobLogReader,
+
+		ExplainAutoRelease: rt.GateChecker.ExplainAutoRelease,
 	})
 
 	httpSrv := &http.Server{

@@ -89,6 +89,8 @@ type Options struct {
 	EventsHeartbeat time.Duration
 	// GateReleaser handles POST /gate/held/{id}/release via immediate quota re-evaluation.
 	GateReleaser GateReleaser
+	// ExplainAutoRelease reports whether the periodic release loop is active.
+	ExplainAutoRelease func() string
 	// AgentChecker handles POST /agents/check via immediate host×agent version probing.
 	AgentChecker AgentChecker
 	// HostAccess runs commands on configured hosts. When set, POST /jobs with an effort asks the
@@ -205,6 +207,8 @@ type Server struct {
 	prReader         chain.PRReader
 	workdirAccess    adapter.WorkdirFileAccessProvider
 	jobLogs          jobLogReads
+
+	explainAutoRelease func() string
 }
 
 // NewServer constructs an HTTP API server backed by st.
@@ -311,6 +315,8 @@ func NewServer(st *store.Store, opts Options) *Server {
 		prReader:         opts.PRReader,
 		workdirAccess:    opts.WorkdirAccess,
 		jobLogs:          jobLogReads{reader: opts.JobLogReader, timeout: opts.JobLogReadTimeout},
+
+		explainAutoRelease: opts.ExplainAutoRelease,
 	}
 	s.adm = admission.New(admission.Options{
 		CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(opts.Config, job) },
@@ -388,7 +394,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 	rootMux.Handle("/ui/", uiHandler)
 	// All JSON API endpoints remain protected by authMiddleware.
 	if opts.MCPHandler != nil {
-		mcpHandler := s.requireTokenAuth(opts.MCPHandler(apiHandler))
+		mcpHandler := s.requireTokenAuth(opts.MCPHandler(s.explainRoutes(apiHandler)))
 		rootMux.Handle("/mcp", mcpHandler)
 		rootMux.Handle("/mcp/", mcpHandler)
 	}
@@ -410,7 +416,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 	}
 	rootMux.Handle("/", apiHandler)
 
-	s.handler = rootMux
+	s.handler = s.explainRoutes(rootMux)
 	return s
 }
 
@@ -1559,21 +1565,21 @@ func (s *Server) resolveModelCatalog(agent string, probed []store.AgentModelItem
 }
 
 func (s *Server) loadSnapshotForMeta() *quota.Snapshot {
-	if s.snapshotLoader != nil {
-		snap, err := s.snapshotLoader()
-		if err != nil {
-			return nil
-		}
-		return snap
-	}
-	if s.quotaUsageFile == "" {
-		return nil
-	}
-	snap, err := quota.LoadUsageFileWithFormat(s.quotaUsageFile, s.quotaUsageFormat)
+	snap, err := s.loadUsageSnapshot()
 	if err != nil {
 		return nil
 	}
 	return snap
+}
+
+func (s *Server) loadUsageSnapshot() (*quota.Snapshot, error) {
+	if s.snapshotLoader != nil {
+		return s.snapshotLoader()
+	}
+	if s.quotaUsageFile == "" {
+		return nil, nil
+	}
+	return quota.LoadUsageFileWithFormat(s.quotaUsageFile, s.quotaUsageFormat)
 }
 
 func normalizeSortedNames(names []string) []string {

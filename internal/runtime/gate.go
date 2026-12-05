@@ -7,6 +7,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
@@ -60,6 +61,7 @@ type GateChecker struct {
 	logger         *log.Logger
 	snapshotLoader func() (*quota.Snapshot, error)
 
+	running  atomic.Bool
 	warnMu   sync.Mutex
 	lastWarn map[string]string
 }
@@ -112,11 +114,24 @@ func (g *GateChecker) Enabled() bool {
 	return g != nil && g.gateMode == config.GateModeEnforce
 }
 
+// ExplainAutoRelease reports the current periodic release loop state.
+func (g *GateChecker) ExplainAutoRelease() string {
+	if !g.Enabled() {
+		return "disabled"
+	}
+	if !g.running.Load() {
+		return "unknown"
+	}
+	return "enabled"
+}
+
 // Run periodically executes CheckOnce until ctx is cancelled.
 func (g *GateChecker) Run(ctx context.Context) error {
 	if !g.Enabled() {
 		return nil
 	}
+	g.running.Store(true)
+	defer g.running.Store(false)
 	ticker := time.NewTicker(g.interval)
 	defer ticker.Stop()
 
@@ -320,14 +335,12 @@ func (g *GateChecker) tryReleaseHeld(
 	periodic bool,
 	paceLoad map[string]int,
 ) (*ReleaseResult, error) {
-	opts := quota.EvalOptions{
-		Now:             g.now(),
-		StaleAfter:      g.staleAfter,
-		Pools:           g.pools,
-		Format:          g.usageFormat,
-		CheckPoolConfig: g.usageFormat == config.UsageFormatV1,
-		HeldRelease:     g.usageFormat == config.UsageFormatV1,
-	}
+	opts := (quota.EvalOptions{
+		Now:        g.now(),
+		StaleAfter: g.staleAfter,
+		Pools:      g.pools,
+		Format:     g.usageFormat,
+	}).ForGate(true)
 	if snapErr != nil {
 		snap = nil
 	}

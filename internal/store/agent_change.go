@@ -101,10 +101,10 @@ func (s *Store) ReassignHeldJob(ctx context.Context, expected *HeldJob, change A
 			if err != nil {
 				return err
 			}
-			if why := blocked[pool]; why != "" {
-				out.ReleaseReason = why
+			if block, ok := blocked[pool]; ok {
+				out.ReleaseReason = block.message(now)
 				d := *gate
-				d.Decision, d.BlockedBy, d.SelectedPool, d.Reason, d.Bypassed = string(quota.DecisionWouldHold), "cooldown", "", why, false
+				d.Decision, d.BlockedBy, d.SelectedPool, d.Reason, d.Bypassed = string(quota.DecisionWouldHold), "cooldown", "", out.ReleaseReason, false
 				gate = &d
 				pool = ""
 			}
@@ -220,8 +220,8 @@ func (s *Store) ReassignQueuedJob(ctx context.Context, expected *Job, change Age
 			if err != nil {
 				return err
 			}
-			if why := blocked[pool]; why != "" {
-				return fmt.Errorf("%w: %s", ErrConflict, why)
+			if block, ok := blocked[pool]; ok {
+				return fmt.Errorf("%w: %s", ErrConflict, block.message(now))
 			}
 			change.Target.Pool = pool
 			if from.Equal(change.Target) {

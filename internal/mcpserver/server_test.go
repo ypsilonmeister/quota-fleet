@@ -107,6 +107,7 @@ func TestToolsListSmoke(t *testing.T) {
 		"cancel_job",
 		"create_chain",
 		"create_job",
+		"explain_job",
 		"fleet_status",
 		"gate_decisions",
 		"get_chain",
@@ -735,7 +736,7 @@ func TestAllToolsHTTPMapping(t *testing.T) {
 		t.Errorf("get_meta result = %+v", got)
 	}
 
-	// Verify every recorded HTTP request across all 17 tools sent the expected Bearer token.
+	// Verify every recorded HTTP request across the exercised tools sent the expected Bearer token.
 	mu.Lock()
 	recorded := append([]recordedRequest(nil), reqs...)
 	mu.Unlock()

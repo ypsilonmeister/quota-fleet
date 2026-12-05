@@ -13,6 +13,8 @@ import (
 // EvalOptions controls gate evaluation timing, staleness threshold, format, and pool metadata.
 type EvalOptions struct {
 	Cooldowns map[string]CooldownState
+	// PreserveCooldown keeps saved cooldowns effective until recovery is persisted.
+	PreserveCooldown bool
 	// Now is the evaluation timestamp. Defaults to time.Now().UTC() when zero.
 	Now time.Time
 	// StaleAfter is the maximum allowed snapshot age. Defaults to DefaultStaleAfter (45m).
@@ -25,6 +27,13 @@ type EvalOptions struct {
 	CheckPoolConfig bool
 	// HeldRelease enables §4.2.C held-job release rules after config changes (v1 mode).
 	HeldRelease bool
+}
+
+// ForGate applies the configured format's pool validation for admission or held release.
+func (o EvalOptions) ForGate(held bool) EvalOptions {
+	o.CheckPoolConfig = o.effectiveFormat() == FormatV1
+	o.HeldRelease = held && o.CheckPoolConfig
+	return o
 }
 
 func (o EvalOptions) effectiveNow() time.Time {
@@ -70,7 +79,7 @@ func EvaluatePool(pool string, snap *Snapshot, opts EvalOptions) PoolEvaluation 
 		ev = evaluatePoolLegacy(pool, snap, opts)
 	}
 	c, ok := opts.Cooldowns[ev.Pool]
-	if !ok || !c.Active(opts.effectiveNow()) || SnapshotRecovered(ev, snap, c) {
+	if !ok || !c.Active(opts.effectiveNow()) || (!opts.PreserveCooldown && SnapshotRecovered(ev, snap, c)) {
 		return ev
 	}
 	ev.Cooldown = &c
