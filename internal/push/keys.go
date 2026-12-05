@@ -18,6 +18,51 @@ import (
 // KeyFileName is the file under state_dir that holds the VAPID key pair.
 const KeyFileName = "vapid.json"
 
+// VAPIDKeyInspection reports the read-only state of a VAPID key file without
+// creating, modifying, or chmod-ing it.
+type VAPIDKeyInspection struct {
+	Exists      bool
+	IsRegular   bool
+	Mode        fs.FileMode
+	PermTooOpen bool
+	Valid       bool
+	ReadError   bool
+}
+
+// InspectVAPIDKeys checks the VAPID key file at path without any write side effects.
+func InspectVAPIDKeys(path string) VAPIDKeyInspection {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return VAPIDKeyInspection{Exists: false}
+		}
+		return VAPIDKeyInspection{Exists: true, ReadError: true}
+	}
+	res := VAPIDKeyInspection{
+		Exists:      true,
+		IsRegular:   info.Mode().IsRegular(),
+		Mode:        info.Mode().Perm(),
+		PermTooOpen: info.Mode().Perm()&0o077 != 0,
+	}
+	if !res.IsRegular {
+		return res
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		res.ReadError = true
+		return res
+	}
+	var keys VAPIDKeys
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return res
+	}
+	if err := keys.validate(); err != nil {
+		return res
+	}
+	res.Valid = true
+	return res
+}
+
 // VAPIDKeys is the application server key pair, both halves base64url without padding.
 // PrivateKey must never leave the server.
 type VAPIDKeys struct {
