@@ -1,0 +1,23 @@
+{
+  "implement": {
+    "instructions": "Implement the issue following .qf-chain/{{run.id}}/design.md and .qf-chain/{{run.id}}/design-review.md. Test, push the worktree branch and create or reuse an open Draft PR in $repo. Keep .qf-chain out of commits. Create the parent directory of {{publish_target.path}} and write {\"schema\":\"qf.publish-target/2\",\"run_id\":\"{{run.id}}\",\"seq\":{{step.seq}},\"nonce\":\"{{publish_target.nonce}}\",\"pr\":17,\"head_sha\":\"REPLACE_WITH_PUSHED_HEAD_SHA\"}. Use the actual PR number and full lowercase SHA.",
+    "acceptance_criteria": "",
+    "state_checks": [
+      {"kind":"github_branch","repo":"$repo","branch":"$branch","head_sha":{"from":"implement.head_sha"},"not_head_sha":"$base_sha"},
+      {"kind":"github_pr","repo":"$repo","pr":{"from":"implement.pr"},"state":"OPEN","is_draft":true,"head_branch":"$branch","head_sha":{"from":"implement.head_sha"}}
+    ]
+  },
+  "review": {
+    "state_checks": [
+      {"kind":"github_pr","repo":"$repo","pr":{"from":"implement.pr"},"state":"OPEN","is_draft":true,"head_branch":"$branch","head_sha":{"from":"head.latest"}},
+      {"kind":"github_pr","repo":"$repo","pr":{"from":"implement.pr"},"state":"OPEN","head_sha":{"from":"verdict.reviewed_commit"}}
+    ]
+  },
+  "fix": {
+    "append_instructions": "After pushing the new head, create the parent directory of {{publish_target.path}} and write {\"schema\":\"qf.publish-target/2\",\"run_id\":\"{{run.id}}\",\"seq\":{{step.seq}},\"nonce\":\"{{publish_target.nonce}}\",\"pr\":{{publish.pr}},\"head_sha\":\"REPLACE_WITH_PUSHED_HEAD_SHA\"}. Use the full lowercase SHA.",
+    "state_checks": [
+      {"kind":"github_branch","repo":"$repo","branch":"$branch","head_sha":{"from":"fix.head_sha"},"not_head_sha":{"from":"verdict.reviewed_commit"}},
+      {"kind":"github_pr","repo":"$repo","pr":{"from":"implement.pr"},"state":"OPEN","is_draft":true,"head_branch":"$branch","head_sha":{"from":"fix.head_sha"}}
+    ]
+  }
+}

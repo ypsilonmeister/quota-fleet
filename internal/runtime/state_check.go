@@ -154,6 +154,9 @@ func (s *Shepherd) evaluateState(ctx context.Context, a *store.StateAttempt) (st
 		out.Retry = reason.Retryable()
 		return out, nil
 	}
+	if a.V2 && (!s.config.V2StateChecksEnabled() || s.config.StateCheckRepoID(a.Registrant, a.PublishRepo) != a.PublishRepoID) {
+		return end(statecheck.ReasonGrantRevoked, statecheck.FailUnavailable)
+	}
 	if a.NeedTarget && a.Target == nil {
 		t, reason, err := s.readStateTarget(ctx, a)
 		if err != nil {
@@ -174,6 +177,19 @@ func (s *Shepherd) evaluateState(ctx context.Context, a *store.StateAttempt) (st
 		a.Target = &t
 	}
 	checks := a.Checks
+	if a.V2 {
+		art := a.Artifact
+		switch {
+		case art == nil || art.Status == store.ChainArtifactMissing:
+			return end(statecheck.ReasonTargetMissing, statecheck.FailTargetMissing)
+		case art.Status == store.ChainArtifactUnavailable:
+			out.Evidence.Reason, out.FailReason = statecheck.ReasonTargetUnreadable, statecheck.FailUnavailable
+			return out, nil
+		case !a.ValidV2Artifact():
+			return end(statecheck.ReasonTargetInvalid, statecheck.FailTargetInvalid)
+		}
+		checks = checks.Resolve(statecheck.Values{PR: art.PR, HeadSHA: art.HeadSHA, FixHead: art.HeadSHA, ReviewedCommit: art.ReviewedCommit})
+	}
 	if a.Target != nil {
 		checks = checks.Resolve(statecheck.Values{PR: a.Target.PR, HeadSHA: a.Target.HeadSHA})
 	}
@@ -198,6 +214,10 @@ func (s *Shepherd) evaluateState(ctx context.Context, a *store.StateAttempt) (st
 			}
 			o := observations[i]
 			results[i] = statecheck.Compare(i+1, c, o, repoIDs[repo])
+			if a.V2 && a.Step == store.ChainStepReview && a.Artifact.ReviewedCommit != a.LatestHead && results[i].Reason == statecheck.ReasonOK {
+				results[i].Result = statecheck.ResultMismatch
+				results[i].Reason = statecheck.ReasonHeadSHA
+			}
 			retryAfter = max(retryAfter, o.RetryAfter)
 		}
 	}

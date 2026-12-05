@@ -246,6 +246,15 @@ serve の専用 UID だけが鍵を読めるようにし、ワーカーから鍵
 
 本番導入前に検証用 repo で App の実効権限、serve とワーカーの権限分離、Ready 化と通知の到達を確認する。
 
+### GitHub の状態を確認する工程
+
+`state_checks.v2_enabled` を有効にすると、implement・review・fix に GitHub の受け入れ条件を
+宣言できる。implement と fix は `qf.publish-target/2` で PR 番号と push 済みの head SHA を
+申告し、照合に合格した SHA が run 内に記録される。通常の v2 定義では `qf.publish-target/1`
+を使う。`gh_pr_ready` は最後の verdict の SHA を使って Ready 化を確認する。
+
+設定、成果物、登録スクリプトのオプションは [v2 チェーンの state checks](25-state-checks.md#7-v2-チェーンの-state-checks) を参照。
+
 ## 14. コーディネーター向け標準 v2 登録
 
 新規チェーンは `scripts/register_chain_v2.py` から登録する。登録先の serve は

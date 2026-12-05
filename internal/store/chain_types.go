@@ -100,7 +100,8 @@ func ChainStepRequestID(runID string, seq int) string {
 
 // ChainRun is a row of chain_runs.
 type ChainRun struct {
-	PublishRepoID string
+	StateTargetKey string `json:"-"`
+	PublishRepoID  string
 	// ResumedFromRunID / ResumedFromSeq are set on a run created by POST /chains/{id}/resume
 	// (Issue #104). ResumeRequestHash is the idempotency hash of that request and
 	// WorkspaceKey the normalized host+workdir used for the exclusive workspace check.
@@ -153,6 +154,7 @@ type ChainArtifact struct {
 	Repo               string
 	PR                 int
 	PublishTarget      bool
+	HeadSHA            string `json:",omitempty"`
 	JobID              int64
 	RunID              string
 	Seq                int
@@ -189,6 +191,7 @@ type ChainSnapshot struct {
 	Target *ChainPublishTarget
 	// StateTarget is the saved qf.state-target/1 of a v1 run's implement step (docs/25).
 	StateTarget *ChainStateTarget
+	StateHead   *ChainStateHead
 	Publish     *ChainPublish
 	Run         *ChainRun
 	Step        *ChainStep // nil when chain_steps(current_seq) does not exist
@@ -240,6 +243,9 @@ func (s ChainSnapshot) OwnershipProblem() string {
 		return ""
 	}
 	owned := func(j *Job, allowUnowned bool) bool {
+		if s.Run.StateTargetKey != "" && j.CreatedBy != s.Run.Owner {
+			return false
+		}
 		if j.ChainRunID == "" {
 			return allowUnowned
 		}
@@ -286,7 +292,7 @@ func (s ChainSnapshot) HeldOwnershipProblem() string {
 	if s.Run == nil || s.Step == nil || s.Held == nil {
 		return ""
 	}
-	if s.Held.ChainRunID != s.Run.ID || s.Held.ChainSeq != s.Step.Seq {
+	if s.Held.ChainRunID != s.Run.ID || s.Held.ChainSeq != s.Step.Seq || (s.Run.StateTargetKey != "" && s.Held.Payload.CreatedBy != s.Run.Owner) {
 		return fmt.Sprintf("step %d held %s belongs to chain run %q seq %d", s.Step.Seq, s.Held.ID, s.Held.ChainRunID, s.Held.ChainSeq)
 	}
 	return ""
@@ -338,6 +344,9 @@ func (s ChainSnapshot) Fingerprint() string {
 	}
 	if s.Target != nil {
 		fmt.Fprintf(&b, "target=%+v;", *s.Target)
+	}
+	if s.StateHead != nil {
+		fmt.Fprintf(&b, "state_head=%+v;", *s.StateHead)
 	}
 	if s.StateTarget != nil {
 		fmt.Fprintf(&b, "state_target=%+v;", *s.StateTarget)

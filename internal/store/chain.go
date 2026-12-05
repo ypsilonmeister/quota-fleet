@@ -152,7 +152,7 @@ const chainRunColumns = `
 	id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 	status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
 	next_check_at, check_failures, created_at, updated_at, publish_repo_id,
-	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key
+	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key
 `
 
 const chainStepColumns = `
@@ -171,7 +171,7 @@ func scanChainRun(s rowScanner) (*ChainRun, error) {
 	if err := s.Scan(&r.ID, &r.RequestID, &r.Owner, &r.Title, &r.Scope, &r.DefinitionJSON, &r.DefinitionHash,
 		&r.DefinitionVersion, &status, &r.CurrentSeq, &r.Revision, &r.Round, &r.MaxRounds, &r.MaxSteps,
 		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt, &r.PublishRepoID,
-		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey); err != nil {
+		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey, &r.StateTargetKey); err != nil {
 		return nil, err
 	}
 	r.Status = ChainRunStatus(status)
@@ -296,7 +296,12 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 			return nil, err
 		}
 	}
-	if run.DefinitionVersion != 2 {
+	if run.DefinitionVersion == 2 {
+		snap.StateHead, err = queryChainStateHead(ctx, q, run.ID, run.CurrentSeq)
+		if err != nil {
+			return nil, err
+		}
+	} else {
 		snap.StateTarget, err = queryChainStateTarget(ctx, q, run.ID)
 		if err != nil {
 			return nil, err
@@ -787,17 +792,26 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			}
 		}
 
+		key, err := chainStateTargetKey(p.DefinitionVersion, p.DefinitionJSON)
+		if err != nil {
+			return err
+		}
 		nowStr := formatTime(time.Now().UTC())
-		run := &ChainRun{ID: runID, DefinitionVersion: p.DefinitionVersion}
+		run := &ChainRun{ID: runID, Owner: p.Owner, DefinitionVersion: p.DefinitionVersion, DefinitionJSON: p.DefinitionJSON, StateTargetKey: key}
+		if key != "" {
+			if err := verifyStepStateChecks(&ChainSnapshot{Run: run}, p.FirstStep, p.First.Params); err != nil {
+				return err
+			}
+		}
 		if _, err := conn.ExecContext(ctx, `
 			INSERT INTO chain_runs (
 				id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 				status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
-				next_check_at, check_failures, created_at, updated_at, publish_repo_id, workspace_key
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, 0, ?, ?, '', '', NULL, 0, ?, ?, ?, ?)
+				next_check_at, check_failures, created_at, updated_at, publish_repo_id, workspace_key, state_target_key
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, 0, ?, ?, '', '', NULL, 0, ?, ?, ?, ?, ?)
 		`, runID, reqID, p.Owner, strings.TrimSpace(p.Title), strings.TrimSpace(p.Scope), p.DefinitionJSON,
-			p.DefinitionHash, p.DefinitionVersion, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID, p.WorkspaceKey); err != nil {
-			return err
+			p.DefinitionHash, p.DefinitionVersion, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID, p.WorkspaceKey, key); err != nil {
+			return classifyChainStateTargetConflict(err)
 		}
 		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, 0, nil, nil, ChainBranchStart, p.First, nowStr); err != nil {
 			return err

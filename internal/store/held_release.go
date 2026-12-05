@@ -171,6 +171,14 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 			return ErrConflict
 		}
 		// A job from an interrupted pre-§5.1 release already exists: adopt it.
+		if snap != nil && snap.Run.StateTargetKey != "" {
+			if job.CreatedBy != snap.Run.Owner {
+				return ErrConflict
+			}
+			if err := matchJobStateChecks(ctx, conn, job.ID, params); err != nil {
+				return err
+			}
+		}
 	case errors.Is(err, ErrNotFound):
 		altJSON, wtJSON, effort, validationErr := heldInsertInputs(params)
 		if validationErr != nil {
@@ -245,7 +253,9 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 }
 
 func chainOwnsHeld(snap *ChainSnapshot, held *HeldJob) bool {
-	return snap.Run.CurrentSeq == held.ChainSeq && snap.Step != nil && snap.Step.HeldID == held.ID
+	return snap.Run.CurrentSeq == held.ChainSeq && snap.Step != nil && snap.Step.HeldID == held.ID &&
+		(snap.Run.StateTargetKey == "" || (held.Payload.CreatedBy == snap.Run.Owner &&
+			(len(held.Payload.StateChecks) == 0 || held.Payload.StateCheckBy == snap.Run.Owner)))
 }
 
 func heldInsertInputs(params CreateJobParams) (string, string, string, error) {

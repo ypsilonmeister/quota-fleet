@@ -24,6 +24,8 @@ def main():
     parser.add_argument("--step-settings", required=True, type=Path,
                         help="JSON object keyed by job step, with agent and optional model or acceptance_criteria")
     parser.add_argument("--url", help="quota-fleet API URL")
+    parser.add_argument("--state-checks", action="store_true", help="verify the GitHub PR and branch at job completion")
+    parser.add_argument("--base-sha", help="verified base commit for --state-checks when the worker repository is remote")
     parser.add_argument("--render-only", action="store_true")
     args = parser.parse_args()
 
@@ -37,6 +39,31 @@ def main():
         parser.error("workdir must be absolute on the worker")
 
     steps = json.loads(Path(__file__).with_name("chain_v2_template.json").read_text(encoding="utf-8"))
+    if args.base_sha and not args.state_checks:
+        parser.error("--base-sha requires --state-checks")
+    if args.state_checks:
+        base_sha = args.base_sha
+        if base_sha is None:
+            try:
+                base_sha = subprocess.run(
+                    ["git", "-C", args.repo_path, "rev-parse", "--verify", "--end-of-options", args.base_ref + "^{commit}"],
+                    check=True, capture_output=True, text=True,
+                ).stdout.strip()
+            except (OSError, subprocess.CalledProcessError):
+                parser.error("could not resolve --base-ref in --repo-path; provide the verified worker base with --base-sha")
+        if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+            parser.error("base SHA must have 40 lowercase hexadecimal digits")
+        profile = json.loads(Path(__file__).with_name("chain_v2_state_template.json").read_text(encoding="utf-8"))
+        values = {"$repo": repo, "$branch": args.branch, "$base_sha": base_sha}
+        for name, overrides in profile.items():
+            appendix = overrides.pop("append_instructions", "")
+            for condition in overrides["state_checks"]:
+                for key, value in condition.items():
+                    if isinstance(value, str) and value in values:
+                        condition[key] = values[value]
+            steps[name].update(overrides)
+            if appendix:
+                steps[name]["instructions"] += " " + appendix
     try:
         settings = json.loads(args.step_settings.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -58,7 +85,7 @@ def main():
         if config.get("model"):
             step["model"] = config["model"]
         if config.get("acceptance_criteria"):
-            step["acceptance_criteria"] += "\n" + config["acceptance_criteria"]
+            step["acceptance_criteria"] = "\n".join(filter(None, (step["acceptance_criteria"], config["acceptance_criteria"])))
 
     issue_ref = f"{issue[1].lower()}#{issue[2]}"
     definition = {
@@ -73,10 +100,13 @@ def main():
         "workspace": {
             "host": args.host,
             "workdir": args.workdir,
-            "worktree_spec": {"repo_path": args.repo_path, "base_ref": args.base_ref, "branch": args.branch},
+            "worktree_spec": {"repo_path": args.repo_path, "base_ref": base_sha if args.state_checks else args.base_ref,
+                              "branch": args.branch},
         },
         "steps": steps,
     }
+    if args.state_checks:
+        definition["state_target"] = {"repo": repo, "branch": args.branch}
     rendered = json.dumps(definition, ensure_ascii=False, indent=2) + "\n"
     if args.render_only:
         sys.stdout.write(rendered)

@@ -28,15 +28,26 @@ func (s *Shepherd) captureVerdict(ctx context.Context, job *store.Job) (*store.C
 	if err != nil {
 		return nil, fmt.Errorf("read chain step: %w", err)
 	}
-	if step.Step != store.ChainStepDesignReview && step.Step != store.ChainStepReview && step.Step != store.ChainStepImplement {
+	if step.Step != store.ChainStepDesignReview && step.Step != store.ChainStepReview && step.Step != store.ChainStepImplement && step.Step != store.ChainStepFix {
 		return nil, nil
 	}
 	run, err := s.store.GetChainRun(ctx, job.ChainRunID)
 	if err != nil {
 		return nil, err
 	}
-	target := step.Step == store.ChainStepImplement
 	v2 := run.DefinitionVersion == 2
+	var d *chain.Definition
+	if v2 {
+		d, err = chain.DecodeStored(run.DefinitionJSON)
+		if err != nil {
+			return nil, err
+		}
+	}
+	headReport := v2 && d.StateTarget != nil
+	if step.Step == store.ChainStepFix && !headReport {
+		return nil, nil
+	}
+	target := step.Step == store.ChainStepImplement || step.Step == store.ChainStepFix
 	if target && !v2 {
 		return nil, nil
 	}
@@ -88,12 +99,8 @@ func (s *Shepherd) captureVerdict(ctx context.Context, job *store.Job) (*store.C
 	if step.Step == store.ChainStepDesignReview {
 		a = chain.ParseDesignVerdict(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce)
 	} else if v2 {
-		d, err := chain.DecodeStored(run.DefinitionJSON)
-		if err != nil {
-			return nil, err
-		}
 		pr := 0
-		if !target {
+		if step.Step != store.ChainStepImplement {
 			snap, err := s.store.LoadChainSnapshot(ctx, job.ChainRunID)
 			if err != nil {
 				return nil, err
@@ -102,7 +109,11 @@ func (s *Shepherd) captureVerdict(ctx context.Context, job *store.Job) (*store.C
 				pr = snap.Target.PR
 			}
 		}
-		a = chain.ParsePublishArtifact(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce, d.PublishRepo, pr, target)
+		if target && headReport {
+			a = chain.ParseHeadReport(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce, pr)
+		} else {
+			a = chain.ParsePublishArtifact(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce, d.PublishRepo, pr, target)
+		}
 		a.PublishTarget = target
 	} else {
 		a = chain.ParseVerdict(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce)

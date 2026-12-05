@@ -236,6 +236,9 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		if snap.StateTarget != nil {
 			in.StatePR = snap.StateTarget.PR
 		}
+		if snap.StateHead != nil {
+			in.LatestHead = snap.StateHead.HeadSHA
+		}
 		if snap.Target != nil {
 			in.PublishPR = snap.Target.PR
 		}
