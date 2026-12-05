@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS chain_artifacts (
 CREATE TABLE IF NOT EXISTS chain_notifications (
     run_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ('chain_stopped','chain_stalled','chain_completed','chain_publish_cancel_outcome')),
+    kind TEXT NOT NULL CHECK(kind IN ('chain_stopped','chain_stalled','chain_completed','chain_publish_cancel_outcome','chain_cancelled')),
     payload_json TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',
@@ -245,7 +245,7 @@ func queryChainStep(ctx context.Context, q queryRower, runID string, seq int) (*
 	return st, err
 }
 
-const chainArtifactColumns = `job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr`
+const chainArtifactColumns = `job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr, unresolved_findings_json`
 
 func queryChainArtifact(ctx context.Context, q queryRower, jobID int64) (*ChainArtifact, error) {
 	a, err := scanChainArtifact(q.QueryRowContext(ctx, `SELECT `+chainArtifactColumns+` FROM chain_artifacts WHERE job_id = ?`, jobID))
@@ -258,11 +258,15 @@ func queryChainArtifact(ctx context.Context, q queryRower, jobID int64) (*ChainA
 func scanChainArtifact(row rowScanner) (*ChainArtifact, error) {
 	var (
 		a          ChainArtifact
+		findings   sql.NullString
 		capturedAt string
 	)
-	err := row.Scan(&a.JobID, &a.RunID, &a.Seq, &a.Status, &a.Verdict, &a.ReviewedCommit, &a.RawSHA256, &a.Reason, &capturedAt, &a.Repo, &a.PR)
+	err := row.Scan(&a.JobID, &a.RunID, &a.Seq, &a.Status, &a.Verdict, &a.ReviewedCommit, &a.RawSHA256, &a.Reason, &capturedAt, &a.Repo, &a.PR, &findings)
 	if err != nil {
 		return nil, err
+	}
+	if findings.Valid && json.Valid([]byte(findings.String)) {
+		a.UnresolvedFindings = json.RawMessage(findings.String)
 	}
 	if a.CapturedAt, err = parseTime(capturedAt); err != nil {
 		return nil, fmt.Errorf("parse captured_at: %w", err)
@@ -462,15 +466,20 @@ func (s *Store) ListChainSteps(ctx context.Context, runID string) ([]*ChainStep,
 
 // ListChainRunsPage lists runs newest first; the cursor is "<created_at>|<id>".
 func (s *Store) ListChainRunsPage(ctx context.Context, f ListChainRunsFilter) (*ListChainRunsPage, error) {
-	if !f.IncludeCurrentStep {
-		return listChainRunsPage(ctx, s.readDB, f)
-	}
 	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	page, err := s.listChainRunsWithCurrentSteps(ctx, tx, f)
+	load := listChainRunsPage
+	if f.IncludeCurrentStep {
+		load = s.listChainRunsWithCurrentSteps
+	}
+	page, err := load(ctx, tx, f)
+	if err != nil {
+		return nil, err
+	}
+	page.Decisions, err = loadChainDecisions(ctx, tx, page.Runs)
 	if err != nil {
 		return nil, err
 	}
@@ -815,26 +824,32 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 
 // chainStopPayload is the JSON body of chain notifications.
 type chainStopPayload struct {
-	RunID      string `json:"run_id"`
-	Title      string `json:"title"`
-	Scope      string `json:"scope,omitempty"`
-	Status     string `json:"status"`
-	StopReason string `json:"stop_reason,omitempty"`
-	StopDetail string `json:"stop_detail,omitempty"`
-	Seq        int    `json:"seq"`
-	Step       string `json:"step,omitempty"`
-	Round      int    `json:"round"`
-	JobID      int64  `json:"job_id,omitempty"`
-	HeldID     string `json:"held_id,omitempty"`
-	Verdict    string `json:"verdict,omitempty"`
+	Outcome        string           `json:"outcome"`
+	DecisionAtStop string           `json:"decision_at_stop,omitempty"`
+	RoundLimit     *ChainRoundLimit `json:"round_limit,omitempty"`
+	RunningJobID   *int64           `json:"running_job_id,omitempty"`
+	PublishMayRun  *bool            `json:"publish_may_run,omitempty"`
+	RunID          string           `json:"run_id"`
+	Title          string           `json:"title"`
+	Scope          string           `json:"scope,omitempty"`
+	Status         string           `json:"status"`
+	StopReason     string           `json:"stop_reason,omitempty"`
+	StopDetail     string           `json:"stop_detail,omitempty"`
+	Seq            int              `json:"seq"`
+	Step           string           `json:"step,omitempty"`
+	Round          int              `json:"round"`
+	JobID          int64            `json:"job_id,omitempty"`
+	HeldID         string           `json:"held_id,omitempty"`
+	Verdict        string           `json:"verdict,omitempty"`
 }
 
-func buildChainPayload(snap *ChainSnapshot, status ChainRunStatus, reason, detail string) string {
+func newChainPayload(snap *ChainSnapshot, status ChainRunStatus, reason, detail string) chainStopPayload {
 	p := chainStopPayload{
 		RunID:      snap.Run.ID,
 		Title:      snap.Run.Title,
 		Scope:      snap.Run.Scope,
 		Status:     string(status),
+		Outcome:    ChainOutcome(status, reason),
 		StopReason: reason,
 		StopDetail: detail,
 		Seq:        snap.Run.CurrentSeq,
@@ -850,8 +865,16 @@ func buildChainPayload(snap *ChainSnapshot, status ChainRunStatus, reason, detai
 	if snap.Artifact != nil {
 		p.Verdict = snap.Artifact.Verdict
 	}
+	return p
+}
+
+func (p chainStopPayload) json() string {
 	b, _ := json.Marshal(p)
 	return string(b)
+}
+
+func buildChainPayload(snap *ChainSnapshot, status ChainRunStatus, reason, detail string) string {
+	return newChainPayload(snap, status, reason, detail).json()
 }
 
 func insertChainNotificationTx(ctx context.Context, conn *sql.Conn, runID string, revision int, kind, payload, nowStr string) error {
@@ -880,8 +903,16 @@ func stopChainRunTx(ctx context.Context, conn *sql.Conn, snap *ChainSnapshot, re
 	if err != nil || n == 0 {
 		return false, err
 	}
-	payload := buildChainPayload(snap, ChainRunStopped, reason, detail)
-	if err := insertChainNotificationTx(ctx, conn, run.ID, run.Revision+1, ChainNotifyStopped, payload, nowStr); err != nil {
+	payload := newChainPayload(snap, ChainRunStopped, reason, detail)
+	if payload.Outcome == "decision_required" {
+		payload.DecisionAtStop = "pending"
+		payload.RoundLimit, err = chainRoundLimit(ctx, conn, snap)
+		if err != nil {
+			return false, err
+		}
+		payload.Verdict = payload.RoundLimit.FinalVerdict
+	}
+	if err := insertChainNotificationTx(ctx, conn, run.ID, run.Revision+1, ChainNotifyStopped, payload.json(), nowStr); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1220,7 +1251,13 @@ func (s *Store) CancelChainRun(ctx context.Context, runID, reason string) (*Canc
 			return err
 		}
 		out.Run = r
-		return nil
+		payload := newChainPayload(snap, ChainRunCancelled, "", r.StopDetail)
+		payload.RunningJobID = out.RunningJobID
+		payload.PublishMayRun = &out.PublishMayRun
+		if out.LinkedJobID != nil {
+			payload.JobID = *out.LinkedJobID
+		}
+		return insertChainNotificationTx(ctx, conn, r.ID, r.Revision, ChainNotifyCancelled, payload.json(), nowStr)
 	})
 	if err != nil {
 		if errors.Is(err, ErrConflict) && out.Run != nil {
@@ -1323,10 +1360,10 @@ func insertChainArtifactTx(ctx context.Context, conn *sql.Conn, jobID int64, art
 		return err
 	}
 	_, err := conn.ExecContext(ctx, `
-		INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr, unresolved_findings_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, jobID, artifact.RunID, artifact.Seq, artifact.Status, artifact.Verdict, artifact.ReviewedCommit,
-		artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR)
+		artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR, sql.NullString{String: string(artifact.UnresolvedFindings), Valid: artifact.Status == ChainArtifactCaptured && len(artifact.UnresolvedFindings) > 0})
 	return err
 }
 

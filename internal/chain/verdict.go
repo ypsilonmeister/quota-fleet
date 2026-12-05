@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
@@ -59,7 +61,11 @@ func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int
 		keys = append(append([]string(nil), verdictKeys...), "repo", "pr")
 		expectedSchema = "qf.review-verdict/2"
 	}
-	fields, err := decodeStrictObject(raw, keys)
+	allowed := keys
+	if !target {
+		allowed = append(append([]string(nil), keys...), "unresolved_findings")
+	}
+	fields, err := decodeStrictObject(raw, allowed)
 	if err != nil {
 		return invalid("%v", err)
 	}
@@ -126,6 +132,7 @@ func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int
 			return invalid("invalid design verdict %q", verdict)
 		}
 		a.Status, a.Verdict = store.ChainArtifactCaptured, verdict
+		a.UnresolvedFindings = parseFindings(fields["unresolved_findings"], verdict)
 		return a
 	}
 	if json.Unmarshal(fields["reviewed_commit"], &commit) != nil {
@@ -140,7 +147,24 @@ func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int
 	a.Status = store.ChainArtifactCaptured
 	a.Verdict = verdict
 	a.ReviewedCommit = commit
+	a.UnresolvedFindings = parseFindings(fields["unresolved_findings"], verdict)
 	return a
+}
+
+// A malformed optional list does not invalidate an otherwise valid verdict.
+func parseFindings(raw json.RawMessage, verdict string) json.RawMessage {
+	var findings []string
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &findings) != nil || findings == nil || len(findings) > 8 ||
+		(len(findings) == 0 && verdict == store.ChainBranchChangesNeeded) {
+		return nil
+	}
+	for _, finding := range findings {
+		if strings.TrimSpace(finding) == "" || len(finding) > 240 {
+			return nil
+		}
+	}
+	normalized, _ := json.Marshal(findings)
+	return normalized
 }
 
 // decodeStrictObject decodes exactly one JSON object with no duplicate keys, no unknown

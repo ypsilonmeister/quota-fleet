@@ -131,7 +131,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 			writeResumeError(w, http.StatusConflict, "request_id_conflict", fmt.Sprintf("request_id %s is already used by another request", req.RequestID), nil)
 			return
 		}
-		s.writeChainDetail(w, r, existing, http.StatusOK, boolPtr(false))
+		s.writeChainDetail(w, r, existing.ID, http.StatusOK, boolPtr(false))
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -317,7 +317,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	if created {
 		status = http.StatusCreated
 	}
-	s.writeChainDetail(w, r, run, status, boolPtr(created))
+	s.writeChainDetail(w, r, run.ID, status, boolPtr(created))
 }
 
 func (s *Server) writePlanError(w http.ResponseWriter, err error) {

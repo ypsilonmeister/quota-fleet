@@ -454,6 +454,7 @@ func placeholderVars(step string, version int, stateTarget bool) map[string]stri
 			out["publish_target.nonce"] = "x"
 		case store.ChainStepReview:
 			out["prev_review.verdict"] = "x"
+			out["prev_review.unresolved_findings"] = "x"
 			out["prev_review.reviewed_commit"] = "x"
 			fallthrough
 		case store.ChainStepFix:
@@ -528,9 +529,13 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 			vars["publish_target.nonce"] = in.VerdictNonce
 		case store.ChainStepReview:
 			vars["prev_review.verdict"] = ""
+			vars["prev_review.unresolved_findings"] = "null"
 			vars["prev_review.reviewed_commit"] = ""
 			if in.PrevReview != nil {
 				vars["prev_review.verdict"] = in.PrevReview.Verdict
+				if len(in.PrevReview.UnresolvedFindings) != 0 {
+					vars["prev_review.unresolved_findings"] = string(in.PrevReview.UnresolvedFindings)
+				}
 				vars["prev_review.reviewed_commit"] = in.PrevReview.ReviewedCommit
 			}
 			fallthrough

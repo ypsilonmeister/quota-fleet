@@ -57,7 +57,7 @@ func capturePublishReview(e *chainEnv, r *store.ChainRun, pr int, verdict string
 	capturePublishReviewAt(e, r, pr, verdict, testCommit)
 }
 
-func capturePublishReviewAt(e *chainEnv, r *store.ChainRun, pr int, verdict, commit string) {
+func capturePublishReviewAt(e *chainEnv, r *store.ChainRun, pr int, verdict, commit string, findings ...string) {
 	e.t.Helper()
 	job := e.claimCurrent(r.ID)
 	st := e.snapshot(r.ID).Step
@@ -66,6 +66,13 @@ func capturePublishReviewAt(e *chainEnv, r *store.ChainRun, pr int, verdict, com
 	}
 	raw := fmt.Sprintf(`{"schema":"qf.review-verdict/2","run_id":%q,"seq":%d,"nonce":%q,"repo":%q,"pr":%d,"verdict":%q,"reviewed_commit":%q}`,
 		r.ID, st.Seq, st.VerdictNonce, publishRepo, pr, verdict, commit)
+	if len(findings) > 0 {
+		list, err := json.Marshal(findings)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		raw = strings.TrimSuffix(raw, "}") + `,"unresolved_findings":` + string(list) + "}"
+	}
 	writeVerdict(e.t, e.workdir, r.ID, st.Seq, raw)
 	e.finishWithShepherd(e.shepherd(&localFAAdapter{MockAdapter: adapter.NewMock(adapter.MockOptions{})}), job)
 }

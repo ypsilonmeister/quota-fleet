@@ -1457,6 +1457,10 @@ function formatTime(iso) {
     if (jobMatch) {
       return { name: "job-detail", id: decodeURIComponent(jobMatch[1]) };
     }
+    const runMatch = p.match(/^\/ui\/chains\/([^/]+)$/);
+    if (runMatch) {
+      return { name: "chain-detail", id: decodeURIComponent(runMatch[1]) };
+    }
     if (p === "/ui/gate/held") {
       return { name: "held", search: urlObj.searchParams };
     }
@@ -1524,6 +1528,9 @@ function formatTime(iso) {
           break;
         case "new-job":
           await renderNewJobForm();
+          break;
+        case "chain-detail":
+          await renderChainDetail(route.id);
           break;
         case "job-detail":
           await renderJobDetail(route.id);
@@ -2601,6 +2608,98 @@ function formatTime(iso) {
     };
   }
 
+  async function fetchChainDetail(runID) {
+    try {
+      const result = await apiFetch("/chains/" + encodeURIComponent(runID));
+      return result.ok ? result.data : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function chainRunLink(id, label) {
+    return navLink("/ui/chains/" + encodeURIComponent(id), () => label() + " " + id, "mono");
+  }
+
+  function renderChainStatus(detail) {
+    const run = detail && detail.run;
+    const nodes = [el("h2", { className: "section-title", text: L("chain.state") })];
+    if (!run || !run.outcome) {
+      nodes.push(el("p", { text: L("chain.statusUnavailable") }));
+      return el("section", { className: "card section" }, nodes);
+    }
+
+    const labels = {
+      running: "chain.running", completed: "chain.completed",
+      failed: "chain.failed", cancelled: "chain.cancelled"
+    };
+    const limit = detail.round_limit;
+    if (run.outcome === "decision_required") {
+      const label = run.decision === "pending" ? "chain.pending"
+        : run.decision === "resumed" ? "chain.resumed" : "chain.unknown";
+      nodes.push(el("p", { text: L(label) }));
+      if (run.decision_resumed_run_id) {
+        nodes.push(el("p", null, chainRunLink(run.decision_resumed_run_id, L("chain.successor"))));
+      }
+      if (limit) {
+        nodes.push(el("p", { text: L("chain.limit", {
+          step: limit.step || "-", seq: limit.seq, rounds: limit.rounds_completed ?? "-", max: limit.max_rounds
+        }) }));
+        if (limit.job_id) {
+          nodes.push(el("p", null, navLink("/ui/jobs/" + limit.job_id, L("common.jobLabel", { id: limit.job_id }), "mono")));
+        }
+        nodes.push(el("p", { text: L("chain.verdict", {
+          verdict: limit.final_verdict === "unknown" ? t("chain.unknown") : limit.final_verdict
+        }) }));
+        if (limit.artifact_sha256) {
+          nodes.push(el("p", { text: "Artifact SHA-256 " + limit.artifact_sha256 }));
+        }
+        if (limit.reviewed_commit) {
+          nodes.push(el("p", { text: L("chain.commit", { sha: limit.reviewed_commit }) }));
+        }
+        if (limit.findings_status === "reported" && Array.isArray(limit.unresolved_findings)) {
+          nodes.push(el("h3", { text: L("chain.findings") }),
+            el("ul", null, limit.unresolved_findings.map((finding) => el("li", { text: finding }))));
+        } else {
+          nodes.push(el("p", { text: L("chain.findingsUnknown") }));
+        }
+        if (limit.report_path) {
+          nodes.push(el("p", { text: limit.report_path + " (SHA-256 " + limit.report_sha256 + ")" }));
+        }
+        nodes.push(el("p", null, el("code", { text: limit.show_command })));
+        if (run.decision === "pending") {
+          if (limit.resume_command) {
+            nodes.push(el("p", null, el("code", { text: limit.resume_command })));
+          }
+          nodes.push(el("p", { text: limit.resume_guidance }));
+        }
+      }
+    } else {
+      nodes.push(el("p", { text: L(labels[run.outcome] || "chain.unknown") }));
+      if (run.stop_reason || run.stop_detail) {
+        nodes.push(el("p", { text: [run.stop_reason, run.stop_detail].filter(Boolean).join(" — ") }));
+      }
+    }
+    if (run.resumed_from_run_id) {
+      nodes.push(el("p", null, chainRunLink(run.resumed_from_run_id, L("chain.source"))));
+    }
+    return el("section", { className: "card section" }, nodes);
+  }
+
+  async function renderChainDetail(runID) {
+    const seq = state.renderSeq;
+    setLoading(runID);
+    const detail = await fetchChainDetail(runID);
+    if (seq !== state.renderSeq || dom.app.hidden) return;
+    const steps = detail?.steps || [];
+    dom.app.replaceChildren(
+      el("h1", { text: detail?.run?.title || runID }),
+      renderChainStatus(detail),
+      el("ul", null, steps.filter((step) => step.job_id).map((step) =>
+        el("li", null, navLink("/ui/jobs/" + step.job_id, step.step + " #" + step.job_id, "mono"))))
+    );
+  }
+
   async function renderJobDetail(rawID, existingLogPanel) {
     const seq = state.renderSeq;
     function stale() {
@@ -2627,9 +2726,10 @@ function formatTime(iso) {
     }
     const job = jobRes.data;
 
-    const [decisionsRes, chainResult] = await Promise.all([
+    const [decisionsRes, chainResult, runDetail] = await Promise.all([
       apiFetch("/gate/decisions?job_id=" + jobID + "&limit=50"),
-      fetchFullJobChain(job, apiFetch)
+      fetchFullJobChain(job, apiFetch),
+      job.chain_run_id ? fetchChainDetail(job.chain_run_id) : null
     ]);
     if (stale()) return;
     const chainJobs = chainResult.jobs;
@@ -2817,6 +2917,7 @@ function formatTime(iso) {
         ])
       ]),
       overviewCard,
+      job.chain_run_id ? renderChainStatus(runDetail) : null,
       miniChainSection
     ].filter(Boolean);
     const afterLog = [

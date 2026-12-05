@@ -128,7 +128,7 @@ design_fix を作るか停止する（§14）。design_fix の完了で同じ ro
 
 1. review 工程を作るとき nonce を `chain_steps.verdict_nonce` に保存し、`{{verdict.path}}` = `.qf-chain/<run_id>/<seq>/verdict.json`（workdir からの相対パス、工程ごとに別）と `{{verdict.nonce}}` を instructions に展開する。
 2. レビュアーは `{"schema":"qf.review-verdict/1","run_id":"…","seq":N,"nonce":"…","verdict":"ok_to_merge|changes_needed","reviewed_commit":"<40桁の小文字16進>"}` を書く。
-3. **Shepherd** が受け入れ条件の評価に合格した後、同じ FileAccess で読む（`chain_run_id` を持つ review 工程だけ）。パスはサーバーが決めた相対パスで、途中のディレクトリを含めてシンボリックリンク（Windows は reparse point）を通らない通常ファイル・4 KiB 以下であること。検査と読み取りは `adapter.NoFollowReader.ReadFileNoFollow` の 1 操作で、リンク検査 → ファイルを開く（Unix は `O_NOFOLLOW|O_NONBLOCK`）→ 開いたまま経路を再検査 → 開いたファイルとパスが同じファイル（`os.SameFile`）であることを確認 → 開いたファイルから最大 4 KiB + 1 バイトだけ読む。途中で変わった場合は `invalid`（`changed while it was being read`）。リモートでも open 自体に制約をかける。**検査の範囲**: どの実装でも workdir 自体は信頼済みの起点とし、検査するのは workdir より下の各要素（途中のディレクトリと最終ファイル）。workdir のパスはオペレーターが設定する値（ホスト設定・チェーン定義の `workspace.workdir`）で、エージェントが書くのはその下だけ。workdir 自体やその祖先がリンク（Windows は symbolic link・junction）なら、ローカル（`lstatChain` は workdir の下から検査）・Linux（`cd` で解決）・Windows（`FILE_FLAG_OPEN_REPARSE_POINT` なしで開く）のいずれもそのまま辿る。Linux はシェル 1 コマンドで、途中のディレクトリへ `[ -L ]` 確認の後 `cd -P` で入り、`env pwd -P` が期待する物理パスであることを確かめて読み取り元のディレクトリを cwd として固定する。最終要素は python3（無ければ perl）の 1 プロセスが 1 つの FD で処理する。名前を lstat して通常ファイルであることを確かめ、`O_RDONLY|O_NOFOLLOW|O_NONBLOCK` で開く（検査後にリンクへ差し替えられても open が拒否し、FIFO へ差し替えられても open で待たない）。**読む前に**その FD を fstat し、通常ファイルで device・inode が lstat と同じことを確かめる。同じ FD から最大 4 KiB + 1 バイトをメモリへ読み、読み取り後に FD の fstat（mode・links・size・mtime・ctime。改名して戻すと ctime が変わる）が変わっていないこと、名前の lstat が同じ device・inode の通常ファイルであること、cwd が期待する物理パスのままであることを確かめる。ファイルの内容は全検査を通った後にだけ出力し、どこかで失敗すれば `CHANGED` だけを返す（検査に通らないファイルのバイトは出力しない）。python3 も perl もないホストでは、検査なしで読むことはせず exit 5 でエラーにする。Windows は C#（Add-Type）から `CreateFileW` を直接呼ぶ。workdir と途中のディレクトリは `FILE_SHARE_DELETE`・`FILE_SHARE_WRITE` なしで開いたまま保持する（改名・削除・差し替えを拒否）。workdir より下の各要素（途中のディレクトリとファイル）は `FILE_FLAG_OPEN_REPARSE_POINT` で開いて reparse point でないことを確かめる。workdir 自体は上記のとおり起点として扱い、この検査の対象外。ファイルも `FILE_FLAG_OPEN_REPARSE_POINT`・`FILE_SHARE_READ` だけで開き、ディレクトリ・reparse point でなく `GetFileType` がディスクファイルであることを確かめてからハンドルで上限付きで読む。読み取り後にパスを開き直し、ボリュームシリアル番号とファイル ID がハンドルと一致することを確かめる。JSON は値 1 つ・末尾データなし・キーの重複なし・未知キーなし・6 キーすべて、`run_id`・`seq`・`nonce` が工程と一致、`verdict` は 2 値、`reviewed_commit` は 40 桁。
+3. **Shepherd** が受け入れ条件の評価に合格した後、同じ FileAccess で読む（`chain_run_id` を持つ review 工程だけ）。パスはサーバーが決めた相対パスで、途中のディレクトリを含めてシンボリックリンク（Windows は reparse point）を通らない通常ファイル・4 KiB 以下であること。検査と読み取りは `adapter.NoFollowReader.ReadFileNoFollow` の 1 操作で、リンク検査 → ファイルを開く（Unix は `O_NOFOLLOW|O_NONBLOCK`）→ 開いたまま経路を再検査 → 開いたファイルとパスが同じファイル（`os.SameFile`）であることを確認 → 開いたファイルから最大 4 KiB + 1 バイトだけ読む。途中で変わった場合は `invalid`（`changed while it was being read`）。リモートでも open 自体に制約をかける。**検査の範囲**: どの実装でも workdir 自体は信頼済みの起点とし、検査するのは workdir より下の各要素（途中のディレクトリと最終ファイル）。workdir のパスはオペレーターが設定する値（ホスト設定・チェーン定義の `workspace.workdir`）で、エージェントが書くのはその下だけ。workdir 自体やその祖先がリンク（Windows は symbolic link・junction）なら、ローカル（`lstatChain` は workdir の下から検査）・Linux（`cd` で解決）・Windows（`FILE_FLAG_OPEN_REPARSE_POINT` なしで開く）のいずれもそのまま辿る。Linux はシェル 1 コマンドで、途中のディレクトリへ `[ -L ]` 確認の後 `cd -P` で入り、`env pwd -P` が期待する物理パスであることを確かめて読み取り元のディレクトリを cwd として固定する。最終要素は python3（無ければ perl）の 1 プロセスが 1 つの FD で処理する。名前を lstat して通常ファイルであることを確かめ、`O_RDONLY|O_NOFOLLOW|O_NONBLOCK` で開く（検査後にリンクへ差し替えられても open が拒否し、FIFO へ差し替えられても open で待たない）。**読む前に**その FD を fstat し、通常ファイルで device・inode が lstat と同じことを確かめる。同じ FD から最大 4 KiB + 1 バイトをメモリへ読み、読み取り後に FD の fstat（mode・links・size・mtime・ctime。改名して戻すと ctime が変わる）が変わっていないこと、名前の lstat が同じ device・inode の通常ファイルであること、cwd が期待する物理パスのままであることを確かめる。ファイルの内容は全検査を通った後にだけ出力し、どこかで失敗すれば `CHANGED` だけを返す（検査に通らないファイルのバイトは出力しない）。python3 も perl もないホストでは、検査なしで読むことはせず exit 5 でエラーにする。Windows は C#（Add-Type）から `CreateFileW` を直接呼ぶ。workdir と途中のディレクトリは `FILE_SHARE_DELETE`・`FILE_SHARE_WRITE` なしで開いたまま保持する（改名・削除・差し替えを拒否）。workdir より下の各要素（途中のディレクトリとファイル）は `FILE_FLAG_OPEN_REPARSE_POINT` で開いて reparse point でないことを確かめる。workdir 自体は上記のとおり起点として扱い、この検査の対象外。ファイルも `FILE_FLAG_OPEN_REPARSE_POINT`・`FILE_SHARE_READ` だけで開き、ディレクトリ・reparse point でなく `GetFileType` がディスクファイルであることを確かめてからハンドルで上限付きで読む。読み取り後にパスを開き直し、ボリュームシリアル番号とファイル ID がハンドルと一致することを確かめる。JSON は値 1 つ・末尾データなし・キーの重複なし・未知キーなし・必須の 6 キーすべて、`run_id`・`seq`・`nonce` が工程と一致、`verdict` は 2 値、`reviewed_commit` は 40 桁。
 4. 結果（`captured` / `missing` / `invalid` / `unavailable`）を `chain_artifacts` に `Complete` と**同じトランザクション**で書く（`CompleteWithArtifact`）。不合格で failed になるときは取り込まない（R6）。ホストに届かない等の一時エラーは評価エラーと同じ回数（`evaluator.max_eval_retries`）だけ再試行し、尽きたら `unavailable`。Adapter が FileAccess を持たない（mock）なら `unavailable`。
 5. Driver は `chain_artifacts` だけを読み、ワーカーのファイルは読まない。
 
@@ -136,13 +136,22 @@ design_fix を作るか停止する（§14）。design_fix の完了で同じ ro
 
 `reviewed_commit` は publish・fix に `{{verdict.reviewed_commit}}` として渡すだけで、head との一致確認は工程側（指示と受け入れ条件）の責務（§15-3 決定どおり）。
 
+### 7.1 レビューの残論点（Issue #153）
+
+設計・実装レビューの verdict に `unresolved_findings` を追加できる。最終レビューで解消を求める項目を、最大 8 件、各 240 UTF-8 バイト以内の短い文字列で記録する。件数や項目長の制限を満たせない場合や、JSON 全体が 4 KiB を超える場合は欄を省略し、人が読めるレビュー報告への参照を残す。全体が有効な JSON で 4 KiB 以内なら、この欄の欠損や不正だけでは verdict を無効にしない。`changes_needed` の空配列も残論点は不明とする。同じ SHA の verdict を再利用するときは、前回の構造化された残論点も引き継ぐ。
+
+`unresolved_findings` を受け付けるサーバーを先に展開し、その後でレビュー用テンプレートを更新する。旧版へロールバックする際はテンプレートも戻す。すでに新しいテンプレートを保存した run も確認する。
+
 ## 8. 停止と通知
 
-- 停止・完了は、その状態を書く同じトランザクションで `chain_notifications(run_id, revision, kind)` を挿入する。停滞報告も同じ表（`chain_stalled`、revision ごとに 1 回）。
+- 停止・完了・明示取消は、その状態を書く同じトランザクションで `chain_notifications(run_id, revision, kind)` を挿入する。停滞報告も同じ表（`chain_stalled`、revision ごとに 1 回）。
 - スイープ（T2）が `Notifier` の `Report` に `event_id = chain:<run_id>:<revision>:<kind>`、`chain_run_id`、`payload` を付けて送り、**送信が成功してから** `sent_at` をコミットする。送信後・コミット前に止まれば次のスイープで再送する（at-least-once、重複は `event_id` で除く）。
 - 送信の成否を返すため `CheckedReporter`（`ReportChecked`）を追加した。`WebhookNotifier.Report` は従来どおり失敗を飲み込むが、`ReportChecked` はリトライ後の最終エラーを返す。失敗は `attempts`・`last_error`・`next_attempt_at`（指数、上限 1 時間）に記録する。
 - `RecordReconcilerDedup` は使わない。
 - 停止理由: `verdict_unavailable`、`design_changes_needed`、`step_failed`、`step_cancelled`、`max_rounds_exceeded`、`step_budget_exceeded`、`release_failed`、`admission_rejected`、`internal_inconsistency`。取消は `cancelled` で区別する。
+
+- 正常完了は `chain_completed`、通常の失敗とラウンド上限到達は `chain_stopped`、明示取消は `chain_cancelled` で通知する。publish 取消後の外部反映は `chain_publish_cancel_outcome` で続報する。
+- 上限到達の `round_limit` には停止 seq の captured artifact に基づく最終 verdict、残論点、照合用の digest と resume 手順を載せる。通知は `decision_at_stop=pending` を保存し、遅延配信・再送でも停止時点の情報を伝える。古い通知の payload と EventID は保存した値を使う。
 
 ## 9. API・CLI・設定
 
@@ -164,6 +173,8 @@ chains:
   stall_after: 24h        # 既定 24h。報告のみ
   max_rounds_cap: 10      # 既定 10（1〜100）
 ```
+
+一覧・詳細の `outcome` は `running`、`completed`、`failed`、`cancelled`、`decision_required` のいずれか。上限到達時は `status=stopped` と `stop_reason=max_rounds_exceeded` を保持し、`outcome=decision_required` を返す。現在の判断待ちは `chain list --status stopped` から `outcome=decision_required` かつ `decision=pending` の行を確認する。resume 後は元 run の `decision=resumed` と `decision_resumed_run_id` が後継を示す。`chain show <run-id>` の `round_limit` は停止時点の履歴で、後継 run からは `resume_provenance` で元 run を辿れる。「resume しない」という判断の記録は本件の範囲外。
 
 ## 10. admission の切り出し（`internal/admission`）
 

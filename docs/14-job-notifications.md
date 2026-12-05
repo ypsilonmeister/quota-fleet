@@ -42,3 +42,9 @@
 1. 本設計の実装（エンドポイント、ハブ、UI の SSE クライアントと通知、設定、テスト）。
 2. マージ後にデプロイし、本番で有効化して実地確認する。
 3. 見守り（delivery-watch）の報告範囲の縮小は、有効化の確認後に別途判断する。
+
+## チェーンの見守り（delivery-watch）
+
+チェーン工程の `job-<id>.json` とジョブ Webhook は `chain_run_id`、`chain_seq`、`chain_status_note` を持つ。受け取ったら `GET /chains/{id}` または `quota-fleet chain show <run-id>` を参照する。旧配信は job ID から `GET /jobs/{id}` で run ID を探す。工程の `done` や受け入れ条件の PASS は工程の結果として扱い、チェーンの現状には run の `outcome` と `decision` を使う。上限到達の最終 verdict は停止 seq の `round_limit.final_verdict` から報告する。run を辿れない場合のチェーン状態・verdict は不明とする。
+
+ジョブ配信に加えて、FileNotifier の配信先にある `reports.jsonl` のチェーンイベントを独立して購読する。Webhook を使う環境では同じチェーンイベントを購読し、`event_id` で重複を排除する。ジョブ配信時に進行中だった run の停止は、後続の `chain_stopped` で拾う。停止イベントで run を再照会し、停止時点の分類と現在の判断状態を報告する。 `decision=pending` は「判断待ち」、`resumed` は「判断済み（resume 先あり）」、欄がない場合は「不明」とする。照会に失敗した場合は、通知から確認できる停止時の事実と、現在の状態が不明であることを伝える。

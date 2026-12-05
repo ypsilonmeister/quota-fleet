@@ -56,6 +56,7 @@ func migrateChainPublish(ctx context.Context, db *sql.DB) error {
 			{"chain_steps", "kind", "TEXT NOT NULL DEFAULT 'job' CHECK(kind IN ('job','gh_pr_ready'))"},
 			{"chain_artifacts", "repo", "TEXT NOT NULL DEFAULT ''"},
 			{"chain_artifacts", "pr", "INTEGER NOT NULL DEFAULT 0"},
+			{"chain_artifacts", "unresolved_findings_json", "TEXT NULL"},
 		} {
 			var n int
 			if err := c.QueryRowContext(ctx, "SELECT count(*) FROM pragma_table_info(?) WHERE name=?", col.table, col.name).Scan(&n); err != nil {
@@ -71,7 +72,7 @@ func migrateChainPublish(ctx context.Context, db *sql.DB) error {
 		if err := c.QueryRowContext(ctx, "SELECT sql FROM sqlite_schema WHERE name='chain_notifications'").Scan(&ddl); err != nil {
 			return err
 		}
-		if !strings.Contains(ddl, ChainNotifyPublishCancelOutcome) {
+		if !strings.Contains(ddl, ChainNotifyCancelled) {
 			const columns = "run_id, revision, kind, payload_json, attempts, last_error, next_attempt_at, sent_at, created_at"
 			if _, err := c.ExecContext(ctx, `DROP INDEX IF EXISTS idx_chain_notifications_pending;
     ALTER TABLE chain_notifications RENAME TO chain_notifications_v1;`+chainSchemaSQL+

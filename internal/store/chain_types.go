@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -71,6 +72,7 @@ const (
 	ChainNotifyStopped   = "chain_stopped"
 	ChainNotifyStalled   = "chain_stalled"
 	ChainNotifyCompleted = "chain_completed"
+	ChainNotifyCancelled = "chain_cancelled"
 )
 
 // Verdict artifact statuses (chain_artifacts.status).
@@ -147,18 +149,19 @@ type ChainStep struct {
 // ChainArtifact is a row of chain_artifacts: the review verdict captured by Shepherd in
 // the same transaction that completed the review job (docs/22 §7).
 type ChainArtifact struct {
-	Repo           string
-	PR             int
-	PublishTarget  bool
-	JobID          int64
-	RunID          string
-	Seq            int
-	Status         string
-	Verdict        string
-	ReviewedCommit string
-	RawSHA256      string
-	Reason         string
-	CapturedAt     time.Time
+	UnresolvedFindings json.RawMessage
+	Repo               string
+	PR                 int
+	PublishTarget      bool
+	JobID              int64
+	RunID              string
+	Seq                int
+	Status             string
+	Verdict            string
+	ReviewedCommit     string
+	RawSHA256          string
+	Reason             string
+	CapturedAt         time.Time
 }
 
 // ChainNotification is a row of chain_notifications (docs/22 §8).
@@ -450,6 +453,7 @@ type ListChainRunsFilter struct {
 
 // ListChainRunsPage is one page of chain runs ordered newest first.
 type ListChainRunsPage struct {
+	Decisions    map[string]ChainDecisionStatus
 	Runs         []*ChainRun
 	CurrentSteps map[string]*ChainStepView
 	NextCursor   string
