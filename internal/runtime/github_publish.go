@@ -3,18 +3,9 @@ package runtime
 import (
 	"bytes"
 	"context"
-	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
-	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -34,12 +25,7 @@ type githubPublishClient struct {
 
 func newGitHubPublishClient(cfg *config.Config) *githubPublishClient {
 	// Keep the destination independent of the environment and reject redirects.
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	c := &githubPublishClient{http: &http.Client{
-		Transport:     transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	c := &githubPublishClient{http: NewGitHubHTTPClient(0)}
 	if cfg != nil {
 		c.settings = cfg.Chains.Publish
 	}
@@ -100,36 +86,11 @@ func (c *githubPublishClient) installationToken(ctx context.Context, repo string
 
 // appJWT signs a short-lived GitHub App token; "" when the key cannot be used.
 func appJWT(appID int64, keyFile string) string {
-	raw, err := os.ReadFile(keyFile)
+	jwt, err := SignGitHubAppJWT(appID, keyFile, time.Now())
 	if err != nil {
 		return ""
 	}
-	block, _ := pem.Decode(raw)
-	if block == nil {
-		return ""
-	}
-	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-	if err != nil {
-		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-		if err != nil {
-			return ""
-		}
-		var ok bool
-		key, ok = parsed.(*rsa.PrivateKey)
-		if !ok {
-			return ""
-		}
-	}
-	encode := base64.RawURLEncoding.EncodeToString
-	now := time.Now()
-	payload := fmt.Sprintf(`{"iss":"%d","iat":%d,"exp":%d}`, appID, now.Add(-time.Minute).Unix(), now.Add(8*time.Minute).Unix())
-	jwt := encode([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + encode([]byte(payload))
-	hash := sha256.Sum256([]byte(jwt))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])
-	if err != nil {
-		return ""
-	}
-	return jwt + "." + encode(sig)
+	return jwt
 }
 
 // installationTokenWith requests an installation token limited to permissions

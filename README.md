@@ -172,6 +172,11 @@ Selector stage S3, and superseding held jobs.
 > - **Agent version inventory** (`quota-fleet agents`,
 >   [docs/08](docs/08-agent-versions.md)): probes versions across hosts with
 >   drift detection (no automatic updates).
+> - **Read-only environment diagnostics** (`quota-fleet doctor [--json]`):
+>   inspects YAML config, permissions, disk capacity, SQLite header, usage
+>   snapshot, optional features, timezone/clock, and (with explicit probe flags)
+>   read-only live API and GitHub App metadata without modifying files, DB, or
+>   credentials.
 > - **Browser notifications** ([docs/14](docs/14-job-notifications.md)): live
 >   job-completion alerts while the UI is open (`api.job_events: true`).
 > - **Installable web UI (PWA)** ([docs/15](docs/15-pwa.md)): offline app shell
@@ -516,6 +521,42 @@ OS can do.
       Make sure `usage validate` exits `0` before switching to `enforce`: in the
       Legacy format, `enforce` does not hold a pool that is missing from the file
       (for example, because its probe has never succeeded).
+
+## Diagnostics (`quota-fleet doctor`)
+
+`quota-fleet doctor` runs strictly read-only diagnostics for first-time setup
+and day-to-day operations. By default it observes local state only (YAML
+config, permissions, `state_dir` / `deliveries_dir` / `workdir_root` access and
+disk space, SQLite 100-byte header and `-wal`/`-shm` sidecars, local CLI
+presence, usage snapshot, optional features, and timezone/clock) without
+opening SQLite directly, making network/SSH calls, launching agents, sending
+notifications, or modifying any files.
+
+```bash
+# Default read-only local diagnostics (human-readable or stable schema_version: 1 JSON)
+./quota-fleet doctor --config fleet.yaml
+./quota-fleet doctor --config fleet.yaml --json
+
+# Include live read-only HTTP API inspection (/ui/, /meta/readonly, /host-gate, /agents)
+./quota-fleet doctor --config fleet.yaml --probe-api --json
+
+# Combine explicit read-only probe flags (each bounded by --timeout, default 10s)
+./quota-fleet doctor --config fleet.yaml --probe-hosts --probe-agents --probe-api --json
+./quota-fleet doctor --config fleet.yaml --probe-github --json
+```
+
+Optional features that are disabled, unverified boundaries, and probes that
+were not requested are reported as `SKIP` with a stable `reason_code` (never
+fabricated as `PASS`). Secrets and raw free-text error fragments are never
+printed.
+
+### Exit codes (`usage validate` vs `doctor`)
+
+| Exit code | `quota-fleet usage validate` | `quota-fleet doctor` (default) | `quota-fleet doctor --strict` |
+|---|---|---|---|
+| `0` | Healthy (`--check-deploy` also returns `0` for degraded-only) | `FAIL == 0` (may include `WARN` / `SKIP`) | `FAIL == 0` and `WARN == 0` |
+| `1` | Hard error (`SeverityError`, deploy blocked) | `FAIL >= 1` or invalid CLI flags | `FAIL >= 1` or invalid CLI flags |
+| `2` | **Degraded** (`SeverityDegraded`, e.g. stale snapshot) | *(unused)* | **`WARN >= 1` and `FAIL == 0`** |
 
 ## Supported OS boundaries (v1)
 
