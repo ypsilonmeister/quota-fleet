@@ -13,6 +13,7 @@ BIN="${1:-./quota-fleet}"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 GEN="$REPO_ROOT/examples/usage-generator/generate_sample.py"
 WORK="$(mktemp -d)"
+SERVE_PID=""
 trap 'kill "$SERVE_PID" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 cp "$BIN" "$WORK/quota-fleet"
@@ -36,6 +37,10 @@ quota:
 """
 open("fleet.yaml", "w").write(text)
 PY
+grep -q 'adapter: "mock"' fleet.yaml || {
+  echo "error: runtime.adapter was not replaced with mock; aborting" >&2
+  exit 1
+}
 
 token() {
   python3 - "$1" <<'PY'
@@ -84,3 +89,7 @@ PY
   sleep 2
 done
 echo "job #1 status: $STATUS"
+[ "$STATUS" = "done" ] || {
+  echo "error: demo job did not complete (status: $STATUS)" >&2
+  exit 1
+}

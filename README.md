@@ -22,11 +22,12 @@ operating rules for an implement → review → fix pipeline.
 `runtime.adapter: mock` (no agent is launched), made-up jobs and hosts, and a
 synthetic usage snapshot.</sub>
 
-In one night, two chains stalled when a provider's short quota window
-emptied mid-run — the jobs failed, and a human had to reroute the remaining
-work by hand. quota-fleet's answer is the Quota Gate: when a pool is
-measured exhausted, new jobs are **held**, not failed, and released
-automatically when the pool recovers.
+In one night, in the private deployment that preceded this
+implementation, two chains stalled when a provider's short quota window
+emptied mid-run — the coordinator had to move the remaining links to a
+different agent family by hand. quota-fleet's answer is the Quota Gate:
+when a pool is measured exhausted, new jobs are **held**, not failed, and
+released automatically when the pool recovers.
 
 **Who this is for:** you run coding agents on several flat-rate plans at
 once; you have lost overnight runs to a quota window emptying; or you want
@@ -105,7 +106,8 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
 
 ## Status
 
-**Implemented and running in production:** the core runtime (job store,
+**Implemented and running in the maintainer's own deployment:** the
+core runtime (job store,
 Quota Gate hold/release, self-driving chain runs, web UI, MCP server,
 scoped tokens) — the folded list below has the details. **In observation:**
 pace-based pool ranking runs in shadow mode only; it has not diverged from
