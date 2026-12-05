@@ -244,7 +244,7 @@ func Compare(index int, c Check, o Observation, repoID string) CheckResult {
 				break
 			}
 			diff(c.HeadSHA != nil && ref.SHA != c.HeadSHA.SHA, ReasonHeadSHA)
-			diff(c.NotHeadSHA != "" && ref.SHA == c.NotHeadSHA, ReasonSameHead)
+			diff(c.NotHeadSHA != nil && ref.SHA == c.NotHeadSHA.SHA, ReasonSameHead)
 		}
 	default:
 		return unavailable(ReasonResponseInvalid)

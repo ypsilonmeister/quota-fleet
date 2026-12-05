@@ -13,6 +13,7 @@ import (
 // StateChecksConfig enables the GitHub state acceptance checks (docs/25). It uses a
 // dedicated read-only GitHub App, separate from chains.publish.
 type StateChecksConfig struct {
+	V2Enabled      bool                            `yaml:"v2_enabled"`
 	Enabled        bool                            `yaml:"enabled"`
 	AppID          int64                           `yaml:"app_id"`
 	InstallationID int64                           `yaml:"installation_id"`
@@ -61,6 +62,11 @@ func (c *Config) StateCheckEvidenceAllowed(token, repo string) bool {
 	return slices.Contains(c.StateChecks.Repositories[repo].EvidenceTokens, token) && c.namedTokenHasScope(token, ScopeRead)
 }
 
+// V2StateChecksEnabled controls registration, resume and evaluation of v2 checks.
+func (c *Config) V2StateChecksEnabled() bool {
+	return c != nil && c.StateChecks.Enabled && c.StateChecks.V2Enabled
+}
+
 func (c *Config) validateStateChecks() error {
 	p := c.StateChecks
 	if p.Enabled && (p.AppID <= 0 || p.InstallationID <= 0 || !filepath.IsAbs(p.PrivateKeyFile) || len(p.Repositories) == 0) {
@@ -73,6 +79,13 @@ func (c *Config) validateStateChecks() error {
 		for _, name := range append(append([]string(nil), r.RegisterTokens...), r.EvidenceTokens...) {
 			if reservedStateCheckToken(name) {
 				return errors.New("state_checks grants require dedicated named tokens")
+			}
+		}
+	}
+	if c.V2StateChecksEnabled() && c.Chains.Publish.Enabled {
+		for repo, r := range p.Repositories {
+			if publish, ok := c.Chains.Publish.Repositories[repo]; ok && publish.NodeID != r.NodeID {
+				return fmt.Errorf("state_checks and chains.publish node_id differ for %s", repo)
 			}
 		}
 	}

@@ -55,7 +55,7 @@ type StepTemplate struct {
 	// OnRateLimit is the step's rate-limit policy (Issue #56): "" (config default; the
 	// publish step is then not requeued), "requeue" or "fail".
 	OnRateLimit string `json:"on_rate_limit,omitempty"`
-	// StateChecks are GitHub state conditions of the step's job (docs/25), v1 only.
+	// StateChecks are GitHub state conditions of the step's job (docs/25).
 	StateChecks statecheck.List `json:"state_checks,omitempty"`
 }
 
@@ -117,7 +117,7 @@ func (d *Definition) Step(name string) *StepTemplate {
 
 // ParseDefinition decodes a registration body strictly (unknown keys, trailing data and
 // oversize bodies are rejected), applies defaults and validates it against maxRoundsCap.
-func ParseDefinition(raw []byte, maxRoundsCap int) (*Definition, error) {
+func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Definition, error) {
 	if len(raw) > MaxDefinitionBytes {
 		return nil, fmt.Errorf("%w: definition exceeds %d bytes", ErrInvalidDefinition, MaxDefinitionBytes)
 	}
@@ -183,8 +183,8 @@ func ParseDefinition(raw []byte, maxRoundsCap int) (*Definition, error) {
 		}
 	}
 	if stateful {
-		if d.Version == 2 {
-			return nil, fmt.Errorf("%w: state_checks and state_target are not supported on v2", ErrInvalidDefinition)
+		if d.Version == 2 && (len(allowV2State) == 0 || !allowV2State[0]) {
+			return nil, fmt.Errorf("%w: v2 state checks are disabled", ErrInvalidDefinition)
 		}
 		if len(wire.Target) != 0 && d.StateTarget == nil {
 			return nil, fmt.Errorf("%w: state_target must be an object", ErrInvalidDefinition)
@@ -436,7 +436,7 @@ func allowedVars(step string) []string {
 
 func placeholderVars(step string, version int, stateTarget bool) map[string]string {
 	out := map[string]string{}
-	if stateTarget {
+	if stateTarget && version != 2 {
 		switch step {
 		case store.ChainStepImplement:
 			out["state_target.path"] = "x"
@@ -458,6 +458,9 @@ func placeholderVars(step string, version int, stateTarget bool) map[string]stri
 			out["prev_review.reviewed_commit"] = "x"
 			fallthrough
 		case store.ChainStepFix:
+			if step == store.ChainStepFix && stateTarget {
+				out["publish_target.path"], out["publish_target.nonce"] = "x", "x"
+			}
 			out["publish.repo"] = "x"
 			out["publish.pr"] = "x"
 		}
@@ -501,7 +504,8 @@ type StepInput struct {
 	PrevRound      int
 	PrevReview     *store.ChainArtifact
 	// StatePR is the saved state target PR number (v1 runs with state_target).
-	StatePR int
+	StatePR    int
+	LatestHead string
 }
 
 // BuildStepParams expands the step template into job parameters. RequestID and ParentID
@@ -540,6 +544,10 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 			}
 			fallthrough
 		case store.ChainStepFix:
+			if in.Step == store.ChainStepFix && d.StateTarget != nil {
+				vars["publish_target.path"] = PublishTargetPath(in.Run.ID, in.Seq)
+				vars["publish_target.nonce"] = in.VerdictNonce
+			}
 			vars["publish.repo"] = d.PublishRepo
 			vars["publish.pr"] = strconv.Itoa(in.PublishPR)
 		}
@@ -551,7 +559,7 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 	case store.ChainStepFix, store.ChainStepPublish:
 		vars["verdict.reviewed_commit"] = in.ReviewedCommit
 	}
-	if d.StateTarget != nil {
+	if d.StateTarget != nil && d.Version != 2 {
 		switch in.Step {
 		case store.ChainStepImplement:
 			vars["state_target.path"] = statecheck.TargetPath(in.Run.ID, in.Seq)
@@ -565,8 +573,18 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		checkBy = in.Run.Owner
 		// The implement step's own references resolve from its artifact at evaluation.
 		if in.Step != store.ChainStepImplement {
-			checks = checks.Resolve(statecheck.Values{PR: in.StatePR, ReviewedCommit: in.ReviewedCommit})
-			if checks.HasRefs() {
+			pr, deferred := in.StatePR, ""
+			if d.Version == 2 {
+				pr = in.PublishPR
+				switch in.Step {
+				case store.ChainStepReview:
+					deferred = statecheck.RefReviewedCommit
+				case store.ChainStepFix:
+					deferred = statecheck.RefFixHead
+				}
+			}
+			checks = checks.Resolve(statecheck.Values{PR: pr, ReviewedCommit: in.ReviewedCommit, LatestHead: in.LatestHead})
+			if checks.HasRefsExcept(deferred) {
 				return store.CreateJobParams{}, fmt.Errorf("%w: steps.%s.state_checks reference is unavailable", ErrInvalidDefinition, in.Step)
 			}
 		}

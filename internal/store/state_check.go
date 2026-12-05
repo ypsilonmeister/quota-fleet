@@ -15,6 +15,19 @@ import (
 // Persistence of GitHub state acceptance checks (docs/25, Issue #95).
 
 const stateCheckSchemaSQL = `
+CREATE TABLE IF NOT EXISTS chain_state_heads (
+ run_id TEXT NOT NULL REFERENCES chain_runs(id),
+ seq INTEGER NOT NULL,
+ job_id INTEGER NOT NULL,
+ source TEXT NOT NULL CHECK(source IN ('implement', 'fix', 'resume_verified')),
+ head_sha TEXT NOT NULL,
+ raw_sha256 TEXT NOT NULL DEFAULT '',
+ recorded_at TEXT NOT NULL,
+ PRIMARY KEY (run_id, seq)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chain_runs_active_state_target ON chain_runs(state_target_key)
+ WHERE status = 'running' AND state_target_key <> '';
+
 CREATE TABLE IF NOT EXISTS job_state_checks (
     job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
     checks_json TEXT NOT NULL,
@@ -105,9 +118,16 @@ type StateAttempt struct {
 	Seq        int
 	// NeedTarget marks a chain implement step with state_target; Target is set once its
 	// artifact has been read.
-	NeedTarget bool
-	Nonce      string
-	Target     *statecheck.Target
+	NeedTarget    bool
+	V2            bool
+	Step          string
+	Artifact      *ChainArtifact
+	LatestHead    string
+	PublishRepoID string
+	PublishRepo   string
+	PublishPR     int
+	Nonce         string
+	Target        *statecheck.Target
 }
 
 // StateOutcome is the result of an attempt. FailReason "" with Retry false means pass.
@@ -213,8 +233,11 @@ func queryChainStateTarget(ctx context.Context, q queryRower, runID string) (*Ch
 
 // storedStateDefinition is the part of definition_json the Store checks itself.
 type storedStateDefinition struct {
-	StateTarget *struct{} `json:"state_target"`
-	Steps       map[string]struct {
+	StateTarget *struct {
+		Repo   string `json:"repo"`
+		Branch string `json:"branch"`
+	} `json:"state_target"`
+	Steps map[string]struct {
 		StateChecks statecheck.List `json:"state_checks"`
 	} `json:"steps"`
 }
@@ -248,8 +271,31 @@ func verifyStepStateChecks(snap *ChainSnapshot, step string, p CreateJobParams) 
 	if snap.Artifact != nil && snap.Artifact.Verdict == ChainBranchOKToMerge {
 		v.ReviewedCommit = snap.Artifact.ReviewedCommit
 	}
+	deferred := ""
+	if snap.Run.DefinitionVersion == 2 {
+		if snap.Target != nil {
+			v.PR = snap.Target.PR
+		}
+		if snap.StateHead != nil {
+			v.LatestHead = snap.StateHead.HeadSHA
+		}
+		switch step {
+		case ChainStepImplement:
+			if declared.Canonical() != p.StateChecks.Canonical() || p.StateCheckBy != snap.Run.Owner {
+				return fmt.Errorf("%w: planned state_checks differ from the definition", ErrConflict)
+			}
+			return nil
+		case ChainStepReview:
+			deferred = statecheck.RefReviewedCommit
+		case ChainStepFix:
+			deferred = statecheck.RefFixHead
+			if snap.Artifact != nil && snap.Artifact.Verdict == ChainBranchChangesNeeded {
+				v.ReviewedCommit = snap.Artifact.ReviewedCommit
+			}
+		}
+	}
 	want := declared.Resolve(v)
-	if want.HasRefs() || want.Canonical() != p.StateChecks.Canonical() || p.StateCheckBy != snap.Run.Owner {
+	if want.HasRefsExcept(deferred) || want.Canonical() != p.StateChecks.Canonical() || p.StateCheckBy != snap.Run.Owner {
 		return fmt.Errorf("%w: planned state_checks differ from the saved artifacts", ErrConflict)
 	}
 	return nil
@@ -351,7 +397,32 @@ func loadStateRow(ctx context.Context, conn *sql.Conn, job *Job) (*stateRow, err
 		if err != nil {
 			return nil, err
 		}
-		a.NeedTarget = d.StateTarget != nil && step.Step == ChainStepImplement
+		a.V2 = run.DefinitionVersion == 2 && d.StateTarget != nil
+		a.NeedTarget = !a.V2 && d.StateTarget != nil && step.Step == ChainStepImplement
+		if a.V2 {
+			if step.JobID == nil || *step.JobID != job.ID || run.Owner != a.Registrant || job.CreatedBy != run.Owner {
+				return nil, ErrStateAttemptStale
+			}
+			a.Step, a.Artifact, a.PublishRepoID, a.PublishRepo = step.Step, r.prepared.Artifact, run.PublishRepoID, d.StateTarget.Repo
+			if step.Step != ChainStepImplement {
+				target, err := queryChainTarget(ctx, conn, run.ID)
+				if err != nil {
+					return nil, err
+				}
+				if target != nil && target.Status == ChainArtifactCaptured {
+					a.PublishPR = target.PR
+				}
+			}
+			if step.Step == ChainStepReview {
+				head, err := queryChainStateHead(ctx, conn, run.ID, job.ChainSeq-1)
+				if err != nil {
+					return nil, err
+				}
+				if head != nil {
+					a.LatestHead = head.HeadSHA
+				}
+			}
+		}
 		a.Nonce = step.VerdictNonce
 	}
 	return r, nil
@@ -481,8 +552,8 @@ func ownedStateRow(ctx context.Context, conn *sql.Conn, job *Job, a *StateAttemp
 		return nil, err
 	}
 	if r.leaseOwner != a.Owner || r.leaseUntil < now.UnixNano() || r.attempt.Number != a.Number ||
-		r.attempt.RunID != a.RunID || r.attempt.Seq != a.Seq || r.attempt.Registrant != a.Registrant ||
-		r.attempt.Checks.Canonical() != a.Checks.Canonical() {
+		r.attempt.Generation != a.Generation || r.attempt.RunID != a.RunID || r.attempt.Seq != a.Seq || r.attempt.Registrant != a.Registrant ||
+		r.attempt.Checks.Canonical() != a.Checks.Canonical() || r.attempt.LatestHead != a.LatestHead || r.attempt.PublishPR != a.PublishPR {
 		return nil, ErrStateAttemptStale
 	}
 	return r, nil
@@ -545,7 +616,7 @@ func (s *Store) FinishStateAttempt(ctx context.Context, a *StateAttempt, o State
 		}
 		// A pass needs one passing result per declared check, never fewer.
 		if len(e.Checks) != len(a.Checks) || statecheck.Judge(e.Checks).Reason != statecheck.ReasonOK ||
-			(r.attempt.NeedTarget && r.attempt.Target == nil) {
+			(r.attempt.NeedTarget && r.attempt.Target == nil) || (r.attempt.V2 && !r.attempt.ValidV2Artifact()) {
 			return fmt.Errorf("%w: state evaluation is not a pass", ErrInvalidInput)
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE state_check_runs SET passed = 1, lease_owner = '', lease_until = 0 WHERE job_id = ?`, a.JobID); err != nil {
@@ -561,7 +632,16 @@ func (s *Store) FinishStateAttempt(ctx context.Context, a *StateAttempt, o State
 					return err
 				}
 			}
-			return insertEvidenceTx(ctx, conn, a.JobID, r.prepared.Artifact, r.prepared.Reports)
+			art := r.prepared.Artifact
+			if r.attempt.V2 && r.attempt.Step != ChainStepReview {
+				if err := insertChainStateHead(ctx, conn, a.RunID, a.Seq, a.JobID, r.attempt.Step, art.HeadSHA, art.RawSHA256, now); err != nil {
+					return err
+				}
+				if r.attempt.Step == ChainStepFix {
+					art = nil
+				}
+			}
+			return insertEvidenceTx(ctx, conn, a.JobID, art, r.prepared.Reports)
 		}, &done)
 		if err != nil {
 			return err

@@ -109,6 +109,12 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 			return stop(store.ChainStopInternalInconsistency, "saved state target is missing or belongs to another step")
 		}
 	}
+	if run.DefinitionVersion == 2 && (st.Step == store.ChainStepImplement || st.Step == store.ChainStepFix) && strings.Contains(run.DefinitionJSON, `"state_target"`) {
+		d, err := DecodeStored(run.DefinitionJSON)
+		if err != nil || (d.StateTarget != nil && (s.StateHead == nil || s.StateHead.Seq != st.Seq || s.StateHead.JobID != s.Job.ID || s.StateHead.Source != st.Step || !commitRe.MatchString(s.StateHead.HeadSHA))) {
+			return stop(store.ChainStopInternalInconsistency, "saved state head is missing or belongs to another step")
+		}
+	}
 	switch st.Step {
 	case store.ChainStepDesign:
 		return advance(store.ChainStepDesignReview, 0, store.ChainBranchDone)
@@ -162,6 +168,9 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 			d, err := DecodeStored(run.DefinitionJSON)
 			if err != nil || s.Target == nil || s.Target.Status != store.ChainArtifactCaptured || a.Repo != d.PublishRepo || a.PR != s.Target.PR {
 				return stop(store.ChainStopVerdictUnavailable, "verdict does not match frozen publish target")
+			}
+			if d.StateTarget != nil && (s.StateHead == nil || s.StateHead.Seq >= st.Seq || a.JobID != s.Job.ID || a.ReviewedCommit != s.StateHead.HeadSHA) {
+				return stop(store.ChainStopVerdictUnavailable, "reviewed_commit differs from the recorded head")
 			}
 			// Round 1 has a previous review only in a resumed run (carried from its source).
 			if d.ReuseVerdictOnSameHead && (st.Round > 1 || s.PrevReview != nil) {

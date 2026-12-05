@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -71,6 +73,7 @@ type ChainVerdictDTO struct {
 
 // ChainStepDTO is one step of a run with the state of its job or hold.
 type ChainStepDTO struct {
+	StateCheck     *chainStateCheckDTO `json:"state_check,omitempty"`
 	Kind           string              `json:"kind"`
 	Publish        *store.ChainPublish `json:"publish,omitempty"`
 	HostGate       *store.HostGateJob  `json:"host_gate,omitempty"`
@@ -86,6 +89,52 @@ type ChainStepDTO struct {
 	DecidedBranch  string              `json:"decided_branch,omitempty"`
 	Verdict        *ChainVerdictDTO    `json:"verdict,omitempty"`
 	CreatedAt      time.Time           `json:"created_at"`
+}
+
+// chainStateCheckDTO exposes only the verdict summary, never query inputs or results.
+type chainStateCheckDTO struct {
+	Attempts  int                   `json:"attempts"`
+	Reason    statecheck.Reason     `json:"reason,omitempty"`
+	Checks    []chainCheckResultDTO `json:"checks,omitempty"`
+	HeadSHA   string                `json:"head_sha,omitempty"`
+	RawSHA256 string                `json:"raw_sha256,omitempty"`
+}
+
+type chainCheckResultDTO struct {
+	Index  int               `json:"index"`
+	Result string            `json:"result"`
+	Reason statecheck.Reason `json:"reason"`
+}
+
+func (s *Server) chainStateSummary(ctx context.Context, st *store.ChainStep, art *store.ChainArtifact) (*chainStateCheckDTO, error) {
+	if st.JobID == nil {
+		return nil, nil
+	}
+	raw, err := s.store.ListStateEvidence(ctx, *st.JobID)
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	var evidence statecheck.Evidence
+	if err := json.Unmarshal(raw[len(raw)-1], &evidence); err != nil {
+		return nil, err
+	}
+	summary := &chainStateCheckDTO{Attempts: evidence.Attempt, Reason: evidence.Reason}
+	for _, c := range evidence.Checks {
+		summary.Checks = append(summary.Checks, chainCheckResultDTO{Index: c.Index, Result: c.Result, Reason: c.Reason})
+	}
+	head, err := s.store.GetChainStateHead(ctx, st.RunID, st.Seq)
+	if err != nil {
+		return nil, err
+	}
+	if head != nil {
+		summary.HeadSHA = head.HeadSHA
+	}
+	if art != nil {
+		summary.RawSHA256 = art.RawSHA256
+	} else if head != nil && head.Seq == st.Seq {
+		summary.RawSHA256 = head.RawSHA256
+	}
+	return summary, nil
 }
 
 func toChainStepDTO(view *store.ChainStepView) ChainStepDTO {
@@ -207,7 +256,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: definition exceeds %d bytes or could not be read", chain.ErrInvalidDefinition, chain.MaxDefinitionBytes))
 		return
 	}
-	def, err := chain.ParseDefinition(body, s.chainMaxRoundsCap())
+	def, err := chain.ParseDefinition(body, s.chainMaxRoundsCap(), s.cfg.V2StateChecksEnabled())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -238,6 +287,10 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "publish is not authorized for this repository")
 			return
 		}
+	}
+	if def.Version == 2 && def.StateTarget != nil && s.cfg.StateCheckRepoID(owner, def.PublishRepo) != repoID {
+		writeError(w, http.StatusForbidden, "state checks are not authorized for the publish repository")
+		return
 	}
 	// docs/25: every repository the run may query needs a grant, before any lookup.
 	if def.HasStateChecks() && !s.authorizeStateRepos(w, r, def.StateRepos()) {
@@ -414,7 +467,15 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 				view.HeldStatus = h.Status
 			}
 		}
-		out.Steps = append(out.Steps, toChainStepDTO(view))
+		dto := toChainStepDTO(view)
+		if run.StateTargetKey != "" {
+			dto.StateCheck, err = s.chainStateSummary(ctx, st, view.Artifact)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "could not read state check summary")
+				return
+			}
+		}
+		out.Steps = append(out.Steps, dto)
 	}
 	info, err := s.store.DescribeHostGate(ctx, jobs)
 	if err != nil {

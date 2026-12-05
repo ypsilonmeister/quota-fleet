@@ -38,3 +38,27 @@ func TestStateChecksValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestV2StateChecksRequireMatchingPublishNodeOnlyWhenEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		state, v2, publish, mismatch, reject bool
+	}{
+		{true, false, true, true, false},
+		{false, true, true, true, false},
+		{true, true, false, true, false},
+		{true, true, true, true, true},
+		{true, true, true, false, false},
+	} {
+		cfg := &Config{StateChecks: StateChecksConfig{Enabled: tc.state, V2Enabled: tc.v2,
+			AppID: 2, InstallationID: 3, PrivateKeyFile: "/k/state.pem",
+			Repositories: map[string]StateCheckRepository{"o/r": {NodeID: "R"}}}}
+		node := "R"
+		if tc.mismatch {
+			node = "other"
+		}
+		cfg.Chains.Publish = ChainPublishConfig{Enabled: tc.publish, Repositories: map[string]ChainPublishRepository{"o/r": {NodeID: node}}}
+		if err := cfg.validateStateChecks(); (err != nil) != tc.reject {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}

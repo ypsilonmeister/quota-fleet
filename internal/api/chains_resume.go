@@ -115,6 +115,19 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		req.OnStaleCheckpoint = chain.OnStaleReject
 	}
 
+	if srcRun.StateTargetKey != "" {
+		def, err := chain.DecodeStored(srcRun.DefinitionJSON)
+		if err != nil {
+			writeResumeError(w, http.StatusConflict, "stop_reason_not_resumable", err.Error(), nil)
+			return
+		}
+		repoID := s.cfg.PublishRepoID(p.name, def.PublishRepo)
+		if repoID == "" || repoID != srcRun.PublishRepoID || !s.cfg.V2StateChecksEnabled() || s.cfg.StateCheckRepoID(p.name, def.PublishRepo) != repoID {
+			writeResumeError(w, http.StatusForbidden, "forbidden", "v2 state checks are not authorized for this repository", nil)
+			return
+		}
+	}
+
 	hashInput, _ := json.Marshal(struct {
 		Source    string `json:"source_run_id"`
 		EntryStep string `json:"entry_step"`
@@ -236,6 +249,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	}
 	if plan.NeedsCode {
 		in.PublishPR = src.Target.PR
+		in.LatestHead = pr.Head
 	}
 	switch plan.EntryStep {
 	case store.ChainStepReview:
@@ -243,6 +257,11 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	case store.ChainStepFix:
 		in.PrevRound = plan.SourceReviewRound
 		in.ReviewedCommit = pr.Head
+		if def.StateTarget != nil && (plan.Checkpoint.Step != store.ChainStepReview || plan.CheckpointJob == nil ||
+			!store.MatchesStateFixCheckpoint(src.Run.ID, plan.Checkpoint.Seq, plan.CheckpointJob.ID, plan.PriorReview, def.PublishRepo, src.Target.PR, pr.Head)) {
+			writeResumeError(w, http.StatusConflict, "checkpoint_unverified", "the source review does not match the verified PR head", nil)
+			return
+		}
 	case store.ChainStepDesignFix:
 		in.PrevRound = plan.Checkpoint.Round
 	}
@@ -304,6 +323,8 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.As(err, &ce):
 			writeResumeError(w, http.StatusConflict, ce.Code, ce.Message, ce.Details)
+		case errors.Is(err, store.ErrStateTargetInUse):
+			writeResumeError(w, http.StatusConflict, "state_target_in_use", err.Error(), nil)
 		case errors.Is(err, store.ErrConflict):
 			writeResumeError(w, http.StatusConflict, "conflict", err.Error(), nil)
 		case errors.Is(err, store.ErrInvalidInput):

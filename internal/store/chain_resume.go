@@ -61,6 +61,7 @@ func migrateChainResume(ctx context.Context, db *sql.DB) error {
 		{"chain_runs", "resumed_from_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"chain_runs", "resume_request_hash", "TEXT NOT NULL DEFAULT ''"},
 		{"chain_runs", "workspace_key", "TEXT NOT NULL DEFAULT ''"},
+		{"chain_runs", "state_target_key", "TEXT NOT NULL DEFAULT ''"},
 		{"chain_publish_targets", "inherited_from_run_id", "TEXT NOT NULL DEFAULT ''"},
 		{"chain_publish_targets", "inherited_from_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"chain_publish_targets", "verified_at", "TEXT NOT NULL DEFAULT ''"},
@@ -364,6 +365,10 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 			return resumeConflict("workspace_changed", "chain activity in this workspace changed during verification; send the request again")
 		}
 
+		key, err := chainStateTargetKey(p.DefinitionVersion, p.DefinitionJSON)
+		if err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		nowStr := formatTime(now)
 		run := &ChainRun{ID: p.RunID, DefinitionVersion: p.DefinitionVersion}
@@ -372,12 +377,12 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 				id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 				status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
 				next_check_at, check_failures, created_at, updated_at, publish_repo_id,
-				resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, ?, ?, ?, '', '', NULL, 0, ?, ?, ?, ?, ?, ?, ?)
+				resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, ?, ?, ?, '', '', NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, p.RunID, reqID, p.Owner, strings.TrimSpace(p.Title), strings.TrimSpace(p.Scope), p.DefinitionJSON,
 			p.DefinitionHash, p.DefinitionVersion, p.InitialRound, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID,
-			src.ID, p.Provenance.SourceStoppedSeq, p.ResumeRequestHash, p.WorkspaceKey); err != nil {
-			return err
+			src.ID, p.Provenance.SourceStoppedSeq, p.ResumeRequestHash, p.WorkspaceKey, key); err != nil {
+			return classifyChainStateTargetConflict(err)
 		}
 
 		pv := p.Provenance
@@ -413,6 +418,11 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 					inherited_from_run_id, inherited_from_seq, verified_at, verified_head_sha)
 				VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
 			`, p.RunID, t.JobID, t.Status, t.PR, t.RawSHA256, t.InheritedFromRunID, t.InheritedFromSeq, nowStr, t.VerifiedHeadSHA); err != nil {
+				return err
+			}
+		}
+		if key != "" {
+			if err := initializeResumedStateHead(ctx, conn, src, p, now); err != nil {
 				return err
 			}
 		}

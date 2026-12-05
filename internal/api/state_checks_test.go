@@ -167,3 +167,67 @@ func TestStateCheckChainRegistration(t *testing.T) {
 		}
 	}
 }
+
+func TestV2StateCheckChainRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		enabled, grant, match bool
+		alter                 func(map[string]any)
+		want                  int
+	}{
+		{"disabled", false, true, true, nil, http.StatusBadRequest},
+		{"no state grant", true, false, true, nil, http.StatusForbidden},
+		{"node ID mismatch", true, true, false, nil, http.StatusForbidden},
+		{"missing fix checks", true, true, true, func(steps map[string]any) { delete(steps["fix"].(map[string]any), "state_checks") }, http.StatusBadRequest},
+		{"missing fix PR check", true, true, true, func(steps map[string]any) {
+			fix := steps["fix"].(map[string]any)
+			fix["state_checks"] = fix["state_checks"].([]any)[:1]
+		}, http.StatusBadRequest},
+		{"valid with optional review omitted", true, true, true, nil, http.StatusCreated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, tokens := stateAPIConfig()
+			tokens[0].Scopes = append(tokens[0].Scopes, config.ScopePublish)
+			cfg.StateChecks.V2Enabled = tc.enabled
+			repo := cfg.StateChecks.Repositories["o/r"]
+			if !tc.grant {
+				repo.RegisterTokens = nil
+			}
+			if !tc.match {
+				repo.NodeID = "different"
+			}
+			cfg.StateChecks.Repositories["o/r"] = repo
+			cfg.Chains.Publish = config.ChainPublishConfig{Enabled: true, Repositories: map[string]config.ChainPublishRepository{"o/r": {NodeID: "R_1", Tokens: []string{"alice"}}}}
+			_, st, ts := newTestServer(t, Options{Config: cfg, Tokens: tokens})
+			body := chainBody("v2-state", 2)
+			body["definition_version"], body["publish_repo"] = 2, "o/r"
+			body["state_target"] = map[string]string{"repo": "o/r", "branch": "fix/x"}
+			steps := body["steps"].(map[string]any)
+			steps["publish"] = map[string]string{"action": "gh_pr_ready"}
+			steps["review"].(map[string]any)["instructions"] = "{{publish.repo}} {{publish.pr}} {{verdict.path}} {{verdict.nonce}}"
+			for _, step := range []string{"implement", "fix"} {
+				template := steps[step].(map[string]any)
+				template["instructions"] = "{{publish_target.path}} {{publish_target.nonce}}"
+				head := map[string]string{"from": step + ".head_sha"}
+				template["state_checks"] = []any{
+					map[string]any{"kind": "github_branch", "repo": "o/r", "branch": "fix/x", "head_sha": head},
+					map[string]any{"kind": "github_pr", "repo": "o/r", "pr": map[string]string{"from": "implement.pr"}, "state": "OPEN", "head_branch": "fix/x", "head_sha": head},
+				}
+			}
+			if tc.alter != nil {
+				tc.alter(steps)
+			}
+			resp := doJSON(t, http.MethodPost, ts.URL+"/chains", "tok-alice", body)
+			defer resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				detail, _ := io.ReadAll(resp.Body)
+				t.Fatalf("status %d, want %d: %s", resp.StatusCode, tc.want, detail)
+			}
+			if tc.want != http.StatusCreated {
+				if _, err := st.GetChainRunByRequestID(context.Background(), "v2-state"); err != store.ErrNotFound {
+					t.Fatalf("rejected registration wrote a run: %v", err)
+				}
+			}
+		})
+	}
+}

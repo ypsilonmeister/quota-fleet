@@ -24,6 +24,8 @@ const (
 
 	RefImplementPR     = "implement.pr"
 	RefImplementHead   = "implement.head_sha"
+	RefLatestHead      = "head.latest"
+	RefFixHead         = "fix.head_sha"
 	RefReviewedCommit  = "verdict.reviewed_commit"
 	maxBranchNameBytes = 200
 )
@@ -129,7 +131,7 @@ type Check struct {
 	HeadBranch string    `json:"head_branch,omitempty"`
 	Mergeable  string    `json:"mergeable,omitempty"`
 	Branch     string    `json:"branch,omitempty"`
-	NotHeadSHA string    `json:"not_head_sha,omitempty"`
+	NotHeadSHA *SHAValue `json:"not_head_sha,omitempty"`
 }
 
 // List is the state_checks declaration: 1 to MaxChecks conditions, all ANDed.
@@ -364,13 +366,19 @@ func parseCheck(raw json.RawMessage) (Check, error) {
 		case "head_sha":
 			s := SHAValue{}
 			if isObject(v) {
-				s.From, err = parseFrom(v, RefImplementHead, RefReviewedCommit)
+				s.From, err = parseFrom(v, RefImplementHead, RefReviewedCommit, RefLatestHead, RefFixHead)
 			} else {
 				s.SHA, err = parseSHA(v, key)
 			}
 			c.HeadSHA = &s
 		case "not_head_sha":
-			c.NotHeadSHA, err = parseSHA(v, key)
+			s := SHAValue{}
+			if isObject(v) {
+				s.From, err = parseFrom(v, RefReviewedCommit)
+			} else {
+				s.SHA, err = parseSHA(v, key)
+			}
+			c.NotHeadSHA = &s
 		case "head_branch", "branch":
 			var b string
 			b, err = str(v, key)
@@ -396,9 +404,14 @@ func parseCheck(raw json.RawMessage) (Check, error) {
 }
 
 // HasRefs reports whether any value is still a reference.
-func (l List) HasRefs() bool {
+func (l List) HasRefs() bool { return l.HasRefsExcept("") }
+
+// HasRefsExcept reports whether any reference other than the deferred one remains.
+func (l List) HasRefsExcept(deferred string) bool {
 	for _, c := range l {
-		if (c.PR != nil && c.PR.From != "") || (c.HeadSHA != nil && c.HeadSHA.From != "") {
+		if (c.PR != nil && c.PR.From != "" && c.PR.From != deferred) ||
+			(c.HeadSHA != nil && c.HeadSHA.From != "" && c.HeadSHA.From != deferred) ||
+			(c.NotHeadSHA != nil && c.NotHeadSHA.From != "" && c.NotHeadSHA.From != deferred) {
 			return true
 		}
 	}
@@ -423,6 +436,8 @@ func (l List) Repos() []string {
 type Values struct {
 	PR             int
 	HeadSHA        string
+	LatestHead     string
+	FixHead        string
 	ReviewedCommit string
 }
 
@@ -440,9 +455,16 @@ func (l List) Resolve(v Values) List {
 			switch {
 			case h.From == RefImplementHead && v.HeadSHA != "":
 				out[i].HeadSHA = &SHAValue{SHA: v.HeadSHA}
+			case h.From == RefLatestHead && ValidSHA(v.LatestHead):
+				out[i].HeadSHA = &SHAValue{SHA: v.LatestHead}
+			case h.From == RefFixHead && ValidSHA(v.FixHead):
+				out[i].HeadSHA = &SHAValue{SHA: v.FixHead}
 			case h.From == RefReviewedCommit && ValidSHA(v.ReviewedCommit):
 				out[i].HeadSHA = &SHAValue{SHA: v.ReviewedCommit}
 			}
+		}
+		if h := out[i].NotHeadSHA; h != nil && h.From == RefReviewedCommit && ValidSHA(v.ReviewedCommit) {
+			out[i].NotHeadSHA = &SHAValue{SHA: v.ReviewedCommit}
 		}
 	}
 	return out
