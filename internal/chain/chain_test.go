@@ -34,6 +34,12 @@ func TestParseVerdict(t *testing.T) {
 		reason string
 	}{
 		{"valid", good, store.ChainArtifactCaptured, ""},
+		{"findings present", strings.Replace(good, `{`, `{"unresolved_findings":["Ownership check races"],`, 1), store.ChainArtifactCaptured, ""},
+		{"findings malformed", strings.Replace(good, `{`, `{"unresolved_findings":42,`, 1), store.ChainArtifactCaptured, ""},
+		{"findings empty", strings.Replace(good, `{`, `{"unresolved_findings":[],`, 1), store.ChainArtifactCaptured, ""},
+		{"findings too many", strings.Replace(good, `{`, `{"unresolved_findings":["a","b","c","d","e","f","g","h","i"],`, 1), store.ChainArtifactCaptured, ""},
+		{"findings too long", strings.Replace(good, `{`, `{"unresolved_findings":["`+strings.Repeat("あ", 81)+`"],`, 1), store.ChainArtifactCaptured, ""},
+		{"findings make file too large", strings.Replace(good, `{`, `{"unresolved_findings":["`+strings.Repeat(`\u0022`, MaxVerdictBytes/6)+`"],`, 1), store.ChainArtifactInvalid, "bytes"},
 		{"valid ok_to_merge", verdictJSON(tRun, 4, tNonce, "ok_to_merge"), store.ChainArtifactCaptured, ""},
 		{"previous round copied (seq and nonce differ)", verdictJSON(tRun, 2, "ffffffffffffffffffffffffffffffff", "ok_to_merge"), store.ChainArtifactInvalid, "seq"},
 		{"previous round copied with seq edited", verdictJSON(tRun, 4, "ffffffffffffffffffffffffffffffff", "ok_to_merge"), store.ChainArtifactInvalid, "nonce"},
@@ -59,6 +65,14 @@ func TestParseVerdict(t *testing.T) {
 			}
 			if tc.reason != "" && !strings.Contains(a.Reason, tc.reason) {
 				t.Fatalf("reason %q does not mention %q", a.Reason, tc.reason)
+			}
+
+			if tc.name == "findings present" {
+				if string(a.UnresolvedFindings) != `["Ownership check races"]` {
+					t.Fatalf("findings not captured: %s", a.UnresolvedFindings)
+				}
+			} else if a.UnresolvedFindings != nil {
+				t.Fatalf("unexpected findings: %s", a.UnresolvedFindings)
 			}
 			if a.RawSHA256 == "" {
 				t.Fatal("raw_sha256 must always be set")

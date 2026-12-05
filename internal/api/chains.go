@@ -20,6 +20,8 @@ import (
 
 // ChainRunDTO is a chain run.
 type ChainRunDTO struct {
+	store.ChainDecisionStatus
+	Outcome           string        `json:"outcome"`
 	CurrentStep       *ChainStepDTO `json:"current_step,omitempty"`
 	ID                string        `json:"id"`
 	RequestID         string        `json:"request_id"`
@@ -50,7 +52,7 @@ func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
 	return &ChainRunDTO{
 		ID: r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
 		DefinitionHash: r.DefinitionHash, DefinitionVersion: r.DefinitionVersion,
-		Status: string(r.Status), CurrentSeq: r.CurrentSeq, Revision: r.Revision, Round: r.Round,
+		Status: string(r.Status), Outcome: store.ChainOutcome(r.Status, r.StopReason), CurrentSeq: r.CurrentSeq, Revision: r.Revision, Round: r.Round,
 		MaxRounds: r.MaxRounds, MaxSteps: r.MaxSteps, StopReason: r.StopReason, StopDetail: r.StopDetail,
 		NextCheckAt: r.NextCheckAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 		ResumedFromRunID: r.ResumedFromRunID, ResumedFromSeq: r.ResumedFromSeq,
@@ -113,6 +115,7 @@ type ChainNotificationDTO struct {
 
 // ChainDetailResponse is returned by GET /chains/{id} and POST /chains.
 type ChainDetailResponse struct {
+	RoundLimit    *store.ChainRoundLimit `json:"round_limit,omitempty"`
 	Run           *ChainRunDTO           `json:"run"`
 	Steps         []ChainStepDTO         `json:"steps"`
 	Notifications []ChainNotificationDTO `json:"notifications"`
@@ -245,7 +248,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, fmt.Sprintf("%v: chain request_id %s already registered with a different definition or owner", store.ErrConflict, def.RequestID))
 			return
 		}
-		s.writeChainDetail(w, r, existing, http.StatusOK, boolPtr(false))
+		s.writeChainDetail(w, r, existing.ID, http.StatusOK, boolPtr(false))
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -311,7 +314,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	if created {
 		status = http.StatusCreated
 	}
-	s.writeChainDetail(w, r, run, status, boolPtr(created))
+	s.writeChainDetail(w, r, run.ID, status, boolPtr(created))
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -344,6 +347,7 @@ func (s *Server) handleListChains(w http.ResponseWriter, r *http.Request) {
 	out := ListChainsResponse{Runs: []*ChainRunDTO{}, NextCursor: page.NextCursor, HasMore: page.HasMore}
 	for _, run := range page.Runs {
 		dto := toChainRunDTO(run)
+		dto.ChainDecisionStatus = page.Decisions[run.ID]
 		if view := page.CurrentSteps[run.ID]; view != nil {
 			step := toChainStepDTO(view)
 			dto.CurrentStep = &step
@@ -354,26 +358,30 @@ func (s *Server) handleListChains(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetChain(w http.ResponseWriter, r *http.Request) {
-	run, err := s.store.GetChainRun(r.Context(), r.PathValue("id"))
+	s.writeChainDetail(w, r, r.PathValue("id"), http.StatusOK, nil)
+}
+
+func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID string, status int, created *bool) {
+	ctx := r.Context()
+	outcome, err := s.store.GetChainOutcome(ctx, runID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, err.Error())
-			return
+		} else {
+			writeError(w, http.StatusInternalServerError, err.Error())
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.writeChainDetail(w, r, run, http.StatusOK, nil)
-}
-
-func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, run *store.ChainRun, status int, created *bool) {
-	ctx := r.Context()
+	run := outcome.Run
 	steps, err := s.store.ListChainSteps(ctx, run.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	out := ChainDetailResponse{Run: toChainRunDTO(run), Steps: []ChainStepDTO{}, Notifications: []ChainNotificationDTO{}, Created: created}
+	out.Run.ChainDecisionStatus = outcome.ChainDecisionStatus
+	out.RoundLimit = outcome.RoundLimit
+	out.ResumedByRunIDs = outcome.ResumedByRunIDs
 	if run.ResumedFromRunID != "" {
 		if pv, err := s.store.GetChainResumeProvenance(ctx, run.ID); err == nil {
 			out.ResumeProvenance = pv
@@ -381,9 +389,6 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, run *s
 			writeError(w, http.StatusInternalServerError, "could not read resume provenance")
 			return
 		}
-	}
-	if ids, err := s.store.ListResumedByRunIDs(ctx, run.ID); err == nil && len(ids) > 0 {
-		out.ResumedByRunIDs = ids
 	}
 	jobs := make([]*store.Job, 0, len(steps))
 	for _, st := range steps {

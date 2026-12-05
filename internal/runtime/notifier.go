@@ -98,25 +98,28 @@ type Notifier interface {
 
 // DeliveryPayload is the JSON schema emitted per job by FileNotifier and WebhookNotifier.
 type DeliveryPayload struct {
-	JobID       int64      `json:"job_id"`
-	RequestID   string     `json:"request_id"`
-	Title       string     `json:"title"`
-	Status      string     `json:"status"`
-	Agent       string     `json:"agent,omitempty"`
-	Host        string     `json:"host,omitempty"`
-	Workdir     string     `json:"workdir,omitempty"`
-	TargetRef   string     `json:"target_ref,omitempty"`
-	ParentID    *int64     `json:"parent_id,omitempty"`
-	Attempts    int        `json:"attempts"`
-	ResultText  string     `json:"result_text,omitempty"`
-	LastError   string     `json:"last_error,omitempty"`
-	DeliveredAt time.Time  `json:"delivered_at"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	ChainRunID      string    `json:"chain_run_id,omitempty"`
+	ChainSeq        int       `json:"chain_seq,omitempty"`
+	ChainStatusNote string    `json:"chain_status_note,omitempty"`
+	JobID           int64     `json:"job_id"`
+	RequestID       string    `json:"request_id"`
+	Title           string    `json:"title"`
+	Status          string    `json:"status"`
+	Agent           string    `json:"agent,omitempty"`
+	Host            string    `json:"host,omitempty"`
+	Workdir         string    `json:"workdir,omitempty"`
+	TargetRef       string    `json:"target_ref,omitempty"`
+	ParentID        *int64    `json:"parent_id,omitempty"`
+	Attempts        int       `json:"attempts"`
+	ResultText      string    `json:"result_text,omitempty"`
+	LastError       string    `json:"last_error,omitempty"`
+	DeliveredAt     time.Time `json:"delivered_at"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 func buildDeliveryPayload(job *store.Job, deliveredAt time.Time) DeliveryPayload {
-	return DeliveryPayload{
+	payload := DeliveryPayload{
 		JobID:       job.ID,
 		RequestID:   job.RequestID,
 		Title:       job.Title,
@@ -133,6 +136,12 @@ func buildDeliveryPayload(job *store.Job, deliveredAt time.Time) DeliveryPayload
 		CreatedAt:   job.CreatedAt,
 		UpdatedAt:   job.UpdatedAt,
 	}
+	if job.ChainRunID != "" {
+		payload.ChainRunID = job.ChainRunID
+		payload.ChainSeq = job.ChainSeq
+		payload.ChainStatusNote = fmt.Sprintf("job の done は工程の完了を示します。チェーンの状態とレビュー結果は `quota-fleet chain show %s` で確認してください。", job.ChainRunID)
+	}
+	return payload
 }
 
 // FileNotifier writes one JSON file per delivered job into a deliveries directory

@@ -489,7 +489,11 @@ func (s *Store) GetChainResumeProvenance(ctx context.Context, runID string) (*Ch
 
 // ListResumedByRunIDs returns the IDs of runs created from sourceRunID, oldest first.
 func (s *Store) ListResumedByRunIDs(ctx context.Context, sourceRunID string) ([]string, error) {
-	rows, err := s.readDB.QueryContext(ctx, `
+	return listResumedByRunIDs(ctx, s.readDB, sourceRunID)
+}
+
+func listResumedByRunIDs(ctx context.Context, db hostGateReader, sourceRunID string) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT r.id FROM chain_resume_provenance p JOIN chain_runs r ON r.id = p.run_id
 		WHERE p.source_run_id = ? ORDER BY r.created_at ASC, r.id ASC`, sourceRunID)
 	if err != nil {

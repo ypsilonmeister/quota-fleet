@@ -18,6 +18,7 @@ func TestUIShellRoutesReturn200WithStrictCSP(t *testing.T) {
 		"/ui/jobs?view=chain",
 		"/ui/jobs/new",
 		"/ui/jobs/42",
+		"/ui/chains/example-run",
 		"/ui/gate/held",
 		"/ui/gate/decisions",
 		"/ui/deliveries",

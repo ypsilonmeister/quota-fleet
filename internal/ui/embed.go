@@ -135,6 +135,7 @@ func NewHandler() http.Handler {
 	mux.HandleFunc("GET /ui/jobs", serveShell)
 	mux.HandleFunc("GET /ui/jobs/new", serveShell)
 	mux.HandleFunc("GET /ui/jobs/{id}", serveShell)
+	mux.HandleFunc("GET /ui/chains/{id}", serveShell)
 	mux.HandleFunc("GET /ui/gate/held", serveShell)
 	mux.HandleFunc("GET /ui/gate/decisions", serveShell)
 	mux.HandleFunc("GET /ui/deliveries", serveShell)

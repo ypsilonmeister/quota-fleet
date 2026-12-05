@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/admission"
@@ -332,16 +333,41 @@ func (d *ChainDriver) sendNotifications(ctx context.Context) {
 
 func chainNotificationMessage(n *store.ChainNotification) string {
 	var p struct {
-		Title      string `json:"title"`
-		StopReason string `json:"stop_reason"`
-		StopDetail string `json:"stop_detail"`
-		Seq        int    `json:"seq"`
-		Step       string `json:"step"`
+		Outcome       string                 `json:"outcome"`
+		RoundLimit    *store.ChainRoundLimit `json:"round_limit"`
+		RunningJobID  *int64                 `json:"running_job_id"`
+		PublishMayRun bool                   `json:"publish_may_run"`
+		Title         string                 `json:"title"`
+		StopReason    string                 `json:"stop_reason"`
+		StopDetail    string                 `json:"stop_detail"`
+		Seq           int                    `json:"seq"`
+		Step          string                 `json:"step"`
 	}
 	_ = json.Unmarshal([]byte(n.PayloadJSON), &p)
 	switch n.Kind {
 	case store.ChainNotifyStopped:
-		return fmt.Sprintf("chain run %s (%q) stopped at seq %d (%s): %s — %s", n.RunID, p.Title, p.Seq, p.Step, p.StopReason, p.StopDetail)
+		if p.Outcome == "" {
+			p.Outcome = store.ChainOutcome(store.ChainRunStopped, p.StopReason)
+		}
+		if p.Outcome == "decision_required" {
+			if p.RoundLimit == nil {
+				return fmt.Sprintf("chain run %s (%q) 停止時点で判断待ち（詳細は不明）。現在の状態は quota-fleet chain show %s で確認してください。", n.RunID, p.Title, n.RunID)
+			}
+			return roundLimitMessage(p.RoundLimit, p.Title)
+		}
+		return fmt.Sprintf("chain run %s (%q) 失敗 at seq %d (%s): %s — %s", n.RunID, p.Title, p.Seq, p.Step, p.StopReason, p.StopDetail)
+	case store.ChainNotifyCancelled:
+		message := fmt.Sprintf("chain run %s (%q) 操作による取消 at seq %d (%s)", n.RunID, p.Title, p.Seq, p.Step)
+		if p.StopDetail != "" {
+			message += " — " + p.StopDetail
+		}
+		if p.RunningJobID != nil {
+			message += fmt.Sprintf("。claimed のジョブ #%d は稼働を続ける可能性があります。", *p.RunningJobID)
+		}
+		if p.PublishMayRun {
+			message += "。publish は取消後も進む可能性があります。外部反映は別イベントで通知します。"
+		}
+		return message
 	case store.ChainNotifyStalled:
 		return fmt.Sprintf("chain run %s (%q) is stalled at seq %d (%s): %s", n.RunID, p.Title, p.Seq, p.Step, p.StopDetail)
 	case store.ChainNotifyPublishCancelOutcome:
@@ -353,4 +379,38 @@ func chainNotificationMessage(n *store.ChainNotification) string {
 		return fmt.Sprintf("chain run %s (%q) completed", n.RunID, p.Title)
 	}
 	return fmt.Sprintf("chain run %s: %s", n.RunID, n.Kind)
+}
+
+func roundLimitMessage(limit *store.ChainRoundLimit, title string) string {
+	var message strings.Builder
+	fmt.Fprintf(&message, "chain run %s (%q) 停止時点で判断待ち。%s seq %d、ジョブ #%d、レビュー %d/%d 回。", limit.RunID, title, limit.Step, limit.Seq, limit.JobID, limit.RoundsCompleted, limit.MaxRounds)
+	if limit.FinalVerdict == "unknown" {
+		message.WriteString("\n最終 verdict は不明。")
+	} else {
+		fmt.Fprintf(&message, "\n最終 verdict は %s（artifact SHA-256 %s）。", limit.FinalVerdict, limit.ArtifactSHA256)
+	}
+	if limit.ReviewedCommit != "" {
+		fmt.Fprintf(&message, "\nレビュー対象 commit %s", limit.ReviewedCommit)
+		if limit.PR > 0 {
+			fmt.Fprintf(&message, "（%s#%d）", limit.Repo, limit.PR)
+		}
+	}
+	var findings []string
+	if json.Unmarshal(limit.UnresolvedFindings, &findings) == nil && len(findings) > 0 {
+		message.WriteString("\n最終レビューが報告した残論点")
+		for _, finding := range findings {
+			fmt.Fprintf(&message, "\n- %s", finding)
+		}
+	} else {
+		message.WriteString("\n残論点は不明（最終レビューの残論点を構造化して取得できなかった）。")
+	}
+	if limit.ReportPath != "" {
+		fmt.Fprintf(&message, "\nレビュー報告の照合先 %s（SHA-256 %s）。", limit.ReportPath, limit.ReportSHA256)
+	}
+	fmt.Fprintf(&message, "\n現在の判断状態を確認: %s", limit.ShowCommand)
+	if limit.ResumeCommand != "" {
+		fmt.Fprintf(&message, "\n再開: %s", limit.ResumeCommand)
+	}
+	fmt.Fprintf(&message, "\n%s", limit.ResumeGuidance)
+	return message.String()
 }

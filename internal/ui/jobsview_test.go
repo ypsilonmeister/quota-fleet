@@ -72,7 +72,7 @@ async function settle() {
 }
 
 // open loads a fresh page at href, like a new visit that shares localStorage.
-async function open(href, local) {
+async function open(href, local, chainDetails = {}) {
   const ids = {};
   const docEvents = new El("document");
   const winEvents = new El("window");
@@ -111,6 +111,10 @@ async function open(href, local) {
   };
   globalThis.fetch = async (url) => {
     requests.push(url);
+    if (url.startsWith("/chains/")) {
+      const detail = chainDetails[url];
+      return { ok: !!detail, status: detail ? 200 : 503, text: async () => JSON.stringify(detail || {}) };
+    }
     const body = url.startsWith("/jobs") ? { jobs: [] } : { counts: {}, total: 0 };
     return { ok: true, status: 200, text: async () => JSON.stringify(body) };
   };
@@ -138,6 +142,7 @@ async function open(href, local) {
   }
   return {
     requests: requests,
+    nodes: nodes,
     url: () => entries[index].url.pathname + entries[index].url.search,
     async click(label) {
       requests.length = 0;
@@ -183,6 +188,37 @@ async function open(href, local) {
 }
 
 (async () => {
+  const source = {
+    run: { outcome: "decision_required", decision: "pending" },
+    round_limit: {
+      step: "design_review", seq: 6, rounds_completed: 3, max_rounds: 3,
+      final_verdict: "changes_needed", findings_status: "reported",
+      unresolved_findings: ["<img src=x onerror=alert(1)>"],
+      resume_command: "quota-fleet chain resume source --request-id key"
+    }
+  };
+  const details = { "/chains/source": source, "/chains/next": {
+    run: { outcome: "running", resumed_from_run_id: "source" }
+  } };
+  let chainPage = await open("/ui/chains/source", storage(), details);
+  assert.ok(chainPage.requests.includes("/chains/source"));
+  assert.ok(chainPage.nodes().some((n) => n.tagName === "P" && n.textContent === "判断待ち"));
+  assert.ok(chainPage.nodes().some((n) => n.textContent.includes("changes_needed")));
+  assert.ok(chainPage.nodes().some((n) => n.tagName === "LI" && n.textContent === source.round_limit.unresolved_findings[0]));
+  assert.ok(!chainPage.nodes().some((n) => n.tagName === "IMG"));
+  assert.ok(chainPage.nodes().some((n) => n.tagName === "CODE" && n.textContent.includes("chain resume source")));
+
+  source.run.decision = "resumed";
+  source.run.decision_resumed_run_id = "next";
+  await chainPage.refresh();
+  assert.ok(chainPage.nodes().some((n) => n.tagName === "P" && n.textContent.includes("判断済み")));
+  assert.ok(!chainPage.nodes().some((n) => n.tagName === "CODE" && n.textContent.includes("chain resume source")));
+  assert.ok(chainPage.nodes().some((n) => n.tagName === "A" && n.attrs.href === "/ui/chains/next"));
+  await chainPage.link("/ui/chains/next");
+  assert.ok(chainPage.nodes().some((n) => n.tagName === "A" && n.attrs.href === "/ui/chains/source"));
+  await chainPage.link("/ui/chains/unavailable");
+  assert.ok(chainPage.nodes().some((n) => n.tagName === "P" && n.textContent.includes("現在の状態は不明")));
+
   // Default: chain with every status, and nothing is stored until the user picks.
   let local = storage();
   let page = await open("/ui/jobs", local);

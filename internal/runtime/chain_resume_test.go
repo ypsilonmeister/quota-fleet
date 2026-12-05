@@ -156,7 +156,7 @@ func newReuseRun(e *chainEnv, id string) *store.ChainRun {
 	d := e.definition(id, 3, "codex")
 	d.Version, d.PublishRepo, d.ReuseVerdictOnSameHead = 2, publishRepo, true
 	d.Steps.Implement.Instructions = "{{publish_target.path}} {{publish_target.nonce}}"
-	d.Steps.Review.Instructions += " {{publish.repo}} {{publish.pr}} prev={{prev_review.verdict}}@{{prev_review.reviewed_commit}}"
+	d.Steps.Review.Instructions += " {{publish.repo}} {{publish.pr}} prev={{prev_review.verdict}}@{{prev_review.reviewed_commit}} findings={{prev_review.unresolved_findings}}"
 	d.Steps.Publish = &chain.StepTemplate{Action: "gh_pr_ready"}
 	return e.createDefinedRun(d)
 }
