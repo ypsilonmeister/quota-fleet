@@ -163,6 +163,9 @@ func (s *Store) RequeueOnRateLimitWithRetryAfter(ctx context.Context, jobID int6
 		} else if n == 0 {
 			return classifyClaimedConflict(ctx, conn, jobID, claimToken)
 		}
+		if err := s.releaseWorkspaceTx(ctx, conn, jobID, claimToken, nowStr); err != nil {
+			return err
+		}
 		if _, err := conn.ExecContext(ctx, `DELETE FROM leases WHERE job_id = ?`, jobID); err != nil {
 			return err
 		}

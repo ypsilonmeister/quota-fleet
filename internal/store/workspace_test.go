@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,45 +179,194 @@ func TestWorkspaceReleasePaths(t *testing.T) {
 	}
 }
 
-func TestWorkspaceRequeueKeepsHoldAndRejectsStaleAttempts(t *testing.T) {
+func requireWorkspaceReleased(t *testing.T, st *Store, job *Job) {
+	t.Helper()
 	ctx := context.Background()
-	st := openTestStore(t)
-	owner := createWorkspaceJob(t, st, "owner", "alpha", "/repo", "refs/heads/main", nil)
-	attempt := requireWorkspaceClaim(t, st, owner.ID)
-	requeued, err := st.Reset(ctx, owner.ID)
+	blocker, err := st.WorkspaceConflict(ctx, job)
+	if err != nil || blocker != nil {
+		t.Fatalf("blocker after release = %+v, %v", blocker, err)
+	}
+	events, err := st.ListPendingOutbox(ctx, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocker, err := st.WorkspaceConflict(ctx, requeued)
-	if err != nil || blocker == nil || blocker.JobID != owner.ID || blocker.HoldID != attempt.WorkspaceHoldID {
-		t.Fatalf("self blocker = %+v, %v", blocker, err)
+	for _, event := range events {
+		if event.JobID == job.ID && event.Src == "workspace_release" && event.Event == "workspace_released" {
+			return
+		}
 	}
-	if _, ok, err := st.ClaimForLaunch(ctx, 20); err != nil || ok {
-		t.Fatalf("requeued job with stale hold claimed: %v, %v", ok, err)
+	t.Fatalf("missing workspace release event for job %d", job.ID)
+}
+
+func requireNewWorkspaceHold(t *testing.T, claim, previous *Job) {
+	t.Helper()
+	if claim.WorkspaceHoldID == "" || claim.WorkspaceHoldID == previous.WorkspaceHoldID {
+		t.Fatalf("successor hold ID = %q, previous = %q", claim.WorkspaceHoldID, previous.WorkspaceHoldID)
 	}
-	if _, err := st.Cancel(ctx, owner.ID, "cancel queued job"); err != nil {
+}
+
+func requireWorkspaceStillClaimed(t *testing.T, st *Store, previous *Job) {
+	t.Helper()
+	job, err := st.GetJob(context.Background(), previous.ID)
+	if err != nil || job.Status != StatusClaimed || job.ClaimedBy != previous.ClaimedBy ||
+		job.WorkspaceHoldID == "" || job.WorkspaceHoldID != previous.WorkspaceHoldID ||
+		job.RateLimitRetries != previous.RateLimitRetries || job.Attempts != previous.Attempts || job.RetryAfter != nil {
+		t.Fatalf("claim changed from %+v to %+v (%v)", previous, job, err)
+	}
+}
+
+func TestWorkspaceResetReleasesHoldAndRejectsStaleAttempts(t *testing.T) {
+	ctx := context.Background()
+	for _, phase := range []string{"preparing", "acknowledged", "intent"} {
+		t.Run(phase, func(t *testing.T) {
+			st := openTestStore(t)
+			owner := createWorkspaceJob(t, st, "owner", "alpha", "/repo", "refs/heads/main", nil)
+			attempt := requireWorkspaceClaim(t, st, owner.ID)
+			if phase != "preparing" {
+				if err := st.BeginLaunch(ctx, attempt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if phase == "acknowledged" {
+				if err := st.AcknowledgeLaunch(ctx, attempt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requeued, err := st.Reset(ctx, owner.ID)
+			if phase == "intent" {
+				if !errors.Is(err, ErrLaunchUnconfirmed) {
+					t.Fatalf("tracked intent reset = %v", err)
+				}
+				requireWorkspaceStillClaimed(t, st, attempt)
+				requeued, err = st.ResolveStoppedClaim(ctx, owner.ID, attempt.ClaimedBy)
+			}
+			if err != nil || requeued.Status != StatusQueued {
+				t.Fatalf("reset = %+v, %v", requeued, err)
+			}
+			requireWorkspaceReleased(t, st, requeued)
+			successor := requireWorkspaceClaim(t, st, owner.ID)
+			requireNewWorkspaceHold(t, successor, attempt)
+			if err := st.ReleaseWorkspace(ctx, owner.ID, attempt.WorkspaceHoldID); !errors.Is(err, ErrConflict) {
+				t.Fatalf("stale release = %v", err)
+			}
+			if _, err := st.Complete(ctx, owner.ID, attempt.ClaimedBy, "stale"); !errors.Is(err, ErrTokenMismatch) {
+				t.Fatalf("stale completion = %v", err)
+			}
+			follower := createWorkspaceJob(t, st, "follower", "alpha", "/repo", "refs/heads/main", nil)
+			blocker, err := st.WorkspaceConflict(ctx, follower)
+			if err != nil || blocker == nil || blocker.HoldID != successor.WorkspaceHoldID {
+				t.Fatalf("successor blocker = %+v, %v", blocker, err)
+			}
+			if job, ok, err := st.ClaimForLaunch(ctx, 20); err != nil || ok {
+				t.Fatalf("conflicting claim = %+v, %v, %v", job, ok, err)
+			}
+		})
+	}
+}
+
+func TestWorkspacePreparationRetryReleasesHold(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{"preparation", "repair", "staging"} {
+		t.Run(mode, func(t *testing.T) {
+			st := hostGateTestStore(t, filepath.Join(t.TempDir(), "fleet.db"), "report-only", true)
+			job := createWorkspaceJob(t, st, "owner", "a", "/repo", "refs/heads/main", nil)
+			attempt := requireWorkspaceClaim(t, st, job.ID)
+			var queued *Job
+			var err error
+			if mode == "staging" {
+				if err := st.BeginLaunch(ctx, attempt); err != nil {
+					t.Fatal(err)
+				}
+				queued, err = st.RetryLaunchStaging(ctx, attempt)
+			} else {
+				queued, err = st.RetryPreparation(ctx, attempt, mode == "repair")
+			}
+			if err != nil || queued.Status != StatusQueued || queued.Attempts != 0 {
+				t.Fatalf("retry = %+v, %v", queued, err)
+			}
+			requireWorkspaceReleased(t, st, queued)
+			states, err := st.HostGateStates(ctx)
+			if host := states["a"]; err != nil || host.BackoffUntil-host.BackoffAt != 60 {
+				t.Fatalf("preparation backoff = %+v, %v", host, err)
+			}
+			if job, ok, err := st.ClaimForLaunch(ctx, 20); err != nil || ok {
+				t.Fatalf("claim during backoff = %+v, %v, %v", job, ok, err)
+			}
+			if _, err := st.writeDB.ExecContext(ctx, `UPDATE host_gate SET backoff_until=0 WHERE host='a'`); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "repair" {
+				if job, ok, err := st.ClaimForLaunch(ctx, 20); err != nil || ok {
+					t.Fatalf("claim pending inspection = %+v, %v, %v", job, ok, err)
+				}
+				if err := st.ResumePreparation(ctx, job.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireNewWorkspaceHold(t, requireWorkspaceClaim(t, st, job.ID), attempt)
+		})
+	}
+}
+
+func TestWorkspaceManualRequeueAfterTerminalRelease(t *testing.T) {
+	ctx := context.Background()
+	for _, terminal := range []string{"failed", "cancelled"} {
+		t.Run(terminal, func(t *testing.T) {
+			st := openTestStore(t)
+			job := createWorkspaceJob(t, st, "owner", "alpha", "/repo", "refs/heads/main", nil)
+			attempt := requireWorkspaceClaim(t, st, job.ID)
+			var err error
+			if terminal == "failed" {
+				_, err = st.Fail(ctx, job.ID, attempt.ClaimedBy, "failed")
+			} else {
+				_, err = st.CancelClaimed(ctx, job.ID, attempt.ClaimedBy, "cancelled")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireWorkspaceReleased(t, st, job)
+			if _, err := st.Requeue(ctx, job.ID); err != nil {
+				t.Fatal(err)
+			}
+			requireNewWorkspaceHold(t, requireWorkspaceClaim(t, st, job.ID), attempt)
+		})
+	}
+}
+
+func rejectWorkspaceRelease(t *testing.T, st *Store) {
+	t.Helper()
+	_, err := st.writeDB.Exec(`CREATE TRIGGER reject_workspace_release BEFORE INSERT ON signal_outbox
+		WHEN NEW.src = 'workspace_release' AND NEW.event = 'workspace_released'
+		BEGIN SELECT RAISE(ABORT, 'test workspace release rejected'); END`)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Requeue(ctx, owner.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := st.ClaimForLaunch(ctx, 20); err != nil || ok {
-		t.Fatalf("cancel/requeue released previous attempt: %v, %v", ok, err)
-	}
-	if err := st.ReleaseWorkspace(ctx, owner.ID, attempt.WorkspaceHoldID); err != nil {
-		t.Fatal(err)
-	}
-	successor := requireWorkspaceClaim(t, st, owner.ID)
-	if err := st.ReleaseWorkspace(ctx, owner.ID, attempt.WorkspaceHoldID); !errors.Is(err, ErrConflict) {
-		t.Fatalf("stale release = %v", err)
-	}
-	if _, err := st.Complete(ctx, owner.ID, attempt.ClaimedBy, "stale"); !errors.Is(err, ErrTokenMismatch) {
-		t.Fatalf("stale completion = %v", err)
-	}
-	follower := createWorkspaceJob(t, st, "follower", "alpha", "/repo", "refs/heads/main", nil)
-	blocker, err = st.WorkspaceConflict(ctx, follower)
-	if err != nil || blocker == nil || blocker.HoldID != successor.WorkspaceHoldID {
-		t.Fatalf("successor blocker = %+v, %v", blocker, err)
+}
+
+func TestWorkspaceResetRollsBackOnReleaseFailure(t *testing.T) {
+	ctx := context.Background()
+	for _, retry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retry=%t", retry), func(t *testing.T) {
+			st := openTestStore(t)
+			job := createWorkspaceJob(t, st, "owner", "alpha", "/repo", "refs/heads/main", nil)
+			attempt := requireWorkspaceClaim(t, st, job.ID)
+			rejectWorkspaceRelease(t, st)
+			var err error
+			if retry {
+				_, err = st.RetryPreparation(ctx, attempt, true)
+			} else {
+				_, err = st.Reset(ctx, job.ID)
+			}
+			if err == nil || !strings.Contains(err.Error(), "test workspace release rejected") {
+				t.Fatalf("reset error = %v", err)
+			}
+			requireWorkspaceStillClaimed(t, st, attempt)
+			var records int
+			err = st.writeDB.QueryRowContext(ctx, `SELECT count(*) FROM host_gate_preparations WHERE job_id = ?`, job.ID).Scan(&records)
+			if err != nil || records != 0 {
+				t.Fatalf("preparation records after rollback = %d, %v", records, err)
+			}
+		})
 	}
 }
 

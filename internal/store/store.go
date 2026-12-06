@@ -1177,6 +1177,9 @@ func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) 
 		if affected == 0 {
 			return classifyStatusConflict(ctx, conn, jobID, "claimed")
 		}
+		if err := s.releaseWorkspaceTx(ctx, conn, jobID, current.ClaimedBy, nowStr); err != nil {
+			return err
+		}
 
 		if opts.prepareRetry {
 			if err := recordPreparationFailure(ctx, conn, current, opts.repair, now); err != nil {
