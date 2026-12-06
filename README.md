@@ -558,6 +558,41 @@ printed.
 | `1` | Hard error (`SeverityError`, deploy blocked) | `FAIL >= 1` or invalid CLI flags | `FAIL >= 1` or invalid CLI flags |
 | `2` | **Degraded** (`SeverityDegraded`, e.g. stale snapshot) | *(unused)* | **`WARN >= 1` and `FAIL == 0`** |
 
+## SQLite backup and recovery
+
+On Linux, take an online snapshot while `serve` is running:
+
+```bash
+./quota-fleet backup --config fleet.yaml --keep 7
+./quota-fleet doctor --config fleet.yaml
+```
+
+Backup uses `state_dir/fleet.db` by default. Use `--db PATH` on both commands
+when overriding the database path, and pass the resolved target if the source
+database is a symlink. The command keeps seven generations by default in the
+owner-only sibling directory `<database-filename>.quota-fleet-backups`. Each
+successful run prints the snapshot path and UTC completion time. Doctor reports
+the latest generation under `db.backup` (`detail.last_backup_at` in JSON). Use
+a separate destination for any existing systemd backup timer.
+
+The backup includes committed data in the SQLite WAL. Allow disk space for the
+new snapshot before rotation. SQLite holds a read snapshot during the copy, so
+the WAL can grow if writes continue. If another backup holds the lock, retry
+after it finishes.
+
+To rehearse recovery, copy a published `.sqlite3` snapshot to `fleet.db` in
+a fresh state directory. Use a separate config that points to that directory and
+has the original `instance_id`. Run `serve` on a loopback address and check
+`GET /jobs/{id}`, `GET /chains/{id}`, and `GET /gate/decisions`. Disable
+external integrations and use terminal jobs and completed chains for the drill
+so the restored instance has no work to run.
+
+For in-place recovery, stop `serve` and set aside the current database and its
+`-wal` and `-shm` sidecars, if present. Copy the selected snapshot to the
+configured database path with owner-only permissions and ownership appropriate
+for the runtime user. Restart `serve` with the matching `instance_id` and
+verify the restored records. Keep the original snapshot in the backup directory.
+
 ## Supported OS boundaries (v1)
 
 | OS | Release binary | `quota-fleet serve` and local worker execution |
