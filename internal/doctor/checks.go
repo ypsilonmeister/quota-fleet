@@ -122,7 +122,7 @@ func Run(ctx context.Context, opts Options) Report {
 	if cfg != nil {
 		stateDir = strings.TrimSpace(cfg.StateDir)
 	}
-	dbPath := strings.TrimSpace(opts.DBPath)
+	dbPath := opts.DBPath
 	if dbPath == "" && cfg != nil {
 		dbPath = cfg.DBPath()
 	}
@@ -132,6 +132,7 @@ func Run(ctx context.Context, opts Options) Report {
 	}
 	dbState := checkDatabase(ctx, dbPath, cfg, isLinux, opts)
 	rep.Checks = append(rep.Checks, dbState.Checks...)
+	rep.Checks = append(rep.Checks, checkBackup(dbPath))
 
 	// 4. API probe (§4.10) — run before host_gate / agents / quota.cooldowns so live data is available
 	apiRes := runAPIProbe(ctx, cfg, opts, getenv)
