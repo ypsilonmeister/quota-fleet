@@ -145,6 +145,32 @@ credentials out of image layers and preserves them across worker rebuilds.
 
 ## 3. Confirm that a job completes
 
+Run the read-only diagnostics inside the `serve` container before submitting a
+smoke job. The default command observes local config, permissions, disk space,
+SQLite header, and clock/timezone without network calls or side effects. Pass
+`--probe-api` to also inspect live `host_gate`, `agents`, and active cooldowns
+through read-only HTTP endpoints.
+
+```bash
+docker compose exec -T serve quota-fleet doctor --config /etc/quota-fleet/fleet.yaml --json
+docker compose exec -T serve quota-fleet doctor --config /etc/quota-fleet/fleet.yaml --probe-api --json
+```
+
+To inspect host and agent probe boundaries alongside live API state, you can
+combine the explicit probe flags:
+
+```bash
+docker compose exec -T serve quota-fleet doctor --config /etc/quota-fleet/fleet.yaml --probe-hosts --probe-agents --probe-api --json
+```
+
+Exit codes for `doctor` vs `usage validate`:
+
+| Exit code | `quota-fleet usage validate` | `quota-fleet doctor` (default) | `quota-fleet doctor --strict` |
+|---|---|---|---|
+| `0` | Healthy (`--check-deploy` also returns `0` for degraded-only) | `FAIL == 0` (may include `WARN` / `SKIP`) | `FAIL == 0` and `WARN == 0` |
+| `1` | Hard error (`SeverityError`) | `FAIL >= 1` or invalid CLI flags | `FAIL >= 1` or invalid CLI flags |
+| `2` | **Degraded** (`SeverityDegraded`, e.g. stale snapshot) | *(unused)* | **`WARN >= 1` and `FAIL == 0`** |
+
 Check that serve returns the UI through its published loopback port. Open
 <http://127.0.0.1:8737/ui/> in a browser on the same PC or run the following if
 `curl` is available on the host.

@@ -42,14 +42,9 @@ type stateGitHub struct {
 }
 
 func newStateGitHub(cfg *config.Config) *stateGitHub {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
 	c := &stateGitHub{
-		now: time.Now,
-		http: &http.Client{
-			Transport:     transport,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		now:  time.Now,
+		http: NewGitHubHTTPClient(0),
 	}
 	if cfg != nil {
 		c.settings = cfg.StateChecks

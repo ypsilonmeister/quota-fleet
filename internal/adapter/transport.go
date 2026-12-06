@@ -41,6 +41,11 @@ type SSHTransportOptions struct {
 	SSHBinary      string
 	Timeout        time.Duration
 	ConnectTimeout time.Duration
+	// ReadOnly enforces strict client-side read-only OpenSSH flags (-F /dev/null,
+	// StrictHostKeyChecking=yes, UpdateHostKeys=no, ProxyCommand=none, PermitLocalCommand=no,
+	// ControlMaster=no, ControlPath=none, ClearAllForwardings=yes) so ssh never mutates
+	// known_hosts or executes local proxy/control commands.
+	ReadOnly bool
 }
 
 // SSHTransport invokes the system ssh binary in non-interactive BatchMode with timeouts.
@@ -48,6 +53,7 @@ type SSHTransport struct {
 	sshBinary      string
 	timeout        time.Duration
 	connectTimeout time.Duration
+	readOnly       bool
 }
 
 // NewSSHTransport constructs an SSHTransport with sensible defaults.
@@ -68,7 +74,14 @@ func NewSSHTransport(opts SSHTransportOptions) *SSHTransport {
 		sshBinary:      bin,
 		timeout:        timeout,
 		connectTimeout: connectTimeout,
+		readOnly:       opts.ReadOnly,
 	}
+}
+
+// NewReadOnlySSHTransport constructs an SSHTransport with strict client-side read-only flags.
+func NewReadOnlySSHTransport(opts SSHTransportOptions) *SSHTransport {
+	opts.ReadOnly = true
+	return NewSSHTransport(opts)
 }
 
 // BuildArgs constructs the non-interactive OpenSSH command-line arguments for host and cmd.
@@ -81,6 +94,29 @@ func (t *SSHTransport) BuildArgs(host config.HostConfig, cmd string) ([]string, 
 	connectSec := int(t.connectTimeout / time.Second)
 	if connectSec <= 0 {
 		connectSec = 1
+	}
+
+	if t.readOnly {
+		args := []string{
+			"-F", "/dev/null",
+			"-o", "BatchMode=yes",
+			"-o", fmt.Sprintf("ConnectTimeout=%d", connectSec),
+			"-o", "StrictHostKeyChecking=yes",
+			"-o", "UpdateHostKeys=no",
+			"-o", "ProxyCommand=none",
+			"-o", "PermitLocalCommand=no",
+			"-o", "ControlMaster=no",
+			"-o", "ControlPath=none",
+			"-o", "ClearAllForwardings=yes",
+		}
+		if keyFile := strings.TrimSpace(host.KeyFile); keyFile != "" {
+			args = append(args, "-i", expandLocalTilde(keyFile), "-o", "IdentitiesOnly=yes")
+		}
+		if knownHosts := strings.TrimSpace(host.KnownHostsFile); knownHosts != "" {
+			args = append(args, "-o", "UserKnownHostsFile="+expandLocalTilde(knownHosts))
+		}
+		args = append(args, "--", target, cmd)
+		return args, nil
 	}
 
 	args := []string{

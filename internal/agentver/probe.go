@@ -1,10 +1,15 @@
 package agentver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -488,4 +493,387 @@ func truncateString(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "..."
+}
+
+// Skip reason codes returned by ProbeVerifiedAgentVersion when a safety gate blocks execution.
+const (
+	SkipReasonUnverifiedCLI        = "agent_probe_skipped_unverified_cli"
+	SkipReasonCustomCommand        = "agent_probe_skipped_custom_command"
+	SkipReasonCustomVersionArgs    = "agent_probe_skipped_custom_version_args"
+	SkipReasonCustomEnv            = "agent_probe_skipped_custom_env"
+	SkipReasonUntrustedEnv         = "agent_probe_skipped_untrusted_env"
+	SkipReasonUntrustedTarget      = "agent_probe_skipped_untrusted_target"
+	SkipReasonUnverifiedProvenance = "agent_probe_skipped_unverified_provenance"
+)
+
+var defaultTrustedAgentDirs = []string{
+	"/usr/local/bin",
+	"/usr/bin",
+	"/bin",
+	"/usr/local/sbin",
+	"/usr/sbin",
+	"/sbin",
+}
+
+var dangerousProbeEnvVars = map[string]struct{}{
+	"LD_PRELOAD":      {},
+	"LD_AUDIT":        {},
+	"LD_LIBRARY_PATH": {},
+	"BASH_ENV":        {},
+	"ENV":             {},
+	"NODE_OPTIONS":    {},
+	"IFS":             {},
+}
+
+// BinaryVerifier verifies the provenance and --version read-only contract of a resolved
+// native executable before ProbeVerifiedAgentVersion executes it.
+type BinaryVerifier func(ctx context.Context, agentName, resolvedRealPath string) (bool, error)
+
+// VerifiedProbeOptions configures ProbeVerifiedAgentVersion.
+type VerifiedProbeOptions struct {
+	Timeout          time.Duration
+	Now              func() time.Time
+	ExtraTrustedDirs []string
+	ExpectedOwnerUID *int
+	Verifier         BinaryVerifier
+	Env              []string
+	PATH             string
+}
+
+// VerifiedProbeResult is returned by ProbeVerifiedAgentVersion.
+type VerifiedProbeResult struct {
+	Skipped      bool
+	SkipReason   string
+	NotFound     bool
+	ResolvedPath string
+	Version      store.AgentVersion
+}
+
+// ProbeVerifiedAgentVersion directly executes `<verifiedRealPath> --version` without any
+// shell (`sh -c`) only when all 7 safety gates pass:
+//  1. Built-in agent family (claude, codex, agy)
+//  2. No host command override and base command equals the bare built-in name
+//  3. No custom version_args (empty or strictly ["--version"])
+//  4. No custom per-host agent env
+//  5. No loader/shell/runtime injection variables in parent environment
+//  6. Strict PATH resolution to an ELF executable inside a trusted root-owned non-writable directory
+//  7. Explicit provenance and --version read-only contract verification via opts.Verifier
+func ProbeVerifiedAgentVersion(
+	ctx context.Context,
+	cfg *config.Config,
+	hostName string,
+	hostCfg config.HostConfig,
+	agentName string,
+	opts VerifiedProbeOptions,
+) VerifiedProbeResult {
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+
+	// Gate 1: built-in CLI family only.
+	if !isBuiltinAgentFamily(agentName) {
+		return VerifiedProbeResult{Skipped: true, SkipReason: SkipReasonUnverifiedCLI}
+	}
+
+	// Gate 2: no custom command override and ResolveBaseCommand must match bare built-in name.
+	if hostCfg.Agents != nil {
+		if ov, ok := hostCfg.Agents[agentName]; ok && strings.TrimSpace(ov.Command) != "" {
+			return VerifiedProbeResult{Skipped: true, SkipReason: SkipReasonCustomCommand}
+		}
+	}
+	driver, err := adapter.ResolveDriver(cfg, hostCfg, agentName)
+	if err != nil || driver.ResolveBaseCommand() != agentName {
+		return VerifiedProbeResult{Skipped: true, SkipReason: SkipReasonCustomCommand}
+	}
+
+	// Gate 3: fixed version_args (empty or strictly ["--version"]).
+	if cfg != nil {
+		if ac, ok := cfg.Agents[agentName]; ok && !isAllowedVersionArgs(ac.VersionArgs) {
+			return VerifiedProbeResult{Skipped: true, SkipReason: SkipReasonCustomVersionArgs}
+		}
+	}
+	if hostCfg.Agents != nil {
+		if ov, ok := hostCfg.Agents[agentName]; ok && !isAllowedVersionArgs(ov.VersionArgs) {
+			return VerifiedProbeResult{Skipped: true, SkipReason: SkipReasonCustomVersionArgs}
+		}
+	}
+
+	// Gate 4: no custom per-host agent env.
+	if hostCfg.Agents != nil {
+		if ov, ok := hostCfg.Agents[agentName]; ok && len(ov.Env) > 0 {
+			return VerifiedProbeResult{Skipped: true, SkipReason: SkipReasonCustomEnv}
+		}
+	}
+
+	// Gate 5: parent process environment harmlessness.
+	env := opts.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	if hasDangerousProbeEnv(env) {
+		return VerifiedProbeResult{Skipped: true, SkipReason: SkipReasonUntrustedEnv}
+	}
+
+	// Gate 6: strict PATH lookup + trusted dir / owner / mode / ELF verification.
+	pathEnv := opts.PATH
+	if pathEnv == "" {
+		pathEnv = lookupEnvInSlice(env, "PATH")
+	}
+	expectedUID := 0
+	if opts.ExpectedOwnerUID != nil {
+		expectedUID = *opts.ExpectedOwnerUID
+	}
+	realPath, found, trusted := resolveTrustedELFInPATH(agentName, pathEnv, opts.ExtraTrustedDirs, expectedUID)
+	if !found {
+		return VerifiedProbeResult{
+			NotFound: true,
+			Version: store.AgentVersion{
+				Host:      hostName,
+				Agent:     agentName,
+				Status:    store.AgentVersionStatusNotFound,
+				CheckedAt: now,
+			},
+		}
+	}
+	if !trusted {
+		return VerifiedProbeResult{Skipped: true, SkipReason: SkipReasonUntrustedTarget}
+	}
+
+	// Gate 7: provenance and --version read-only contract verification.
+	if opts.Verifier == nil {
+		return VerifiedProbeResult{
+			Skipped:      true,
+			SkipReason:   SkipReasonUnverifiedProvenance,
+			ResolvedPath: realPath,
+		}
+	}
+	verified, verr := opts.Verifier(ctx, agentName, realPath)
+	if verr != nil || !verified {
+		return VerifiedProbeResult{
+			Skipped:      true,
+			SkipReason:   SkipReasonUnverifiedProvenance,
+			ResolvedPath: realPath,
+		}
+	}
+
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = DefaultProbeTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(probeCtx, realPath, "--version")
+	cmd.Stdin = nil
+	cmd.Env = []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"LANG=C.UTF-8",
+		"LC_ALL=C",
+		"TERM=dumb",
+	}
+	cmd.WaitDelay = 2 * time.Second
+	configureVerifiedProbeCmd(cmd)
+
+	var outBuf cappedBuffer
+	outBuf.limit = 64 << 10
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &outBuf
+
+	runErr := cmd.Run()
+	execRes := adapter.ExecResult{Output: outBuf.String()}
+	var finalErr error
+	if runErr != nil {
+		if probeCtx.Err() != nil {
+			finalErr = probeCtx.Err()
+		} else {
+			var exitErr *exec.ExitError
+			if errors.As(runErr, &exitErr) {
+				execRes.ExitCode = exitErr.ExitCode()
+			} else {
+				finalErr = runErr
+			}
+		}
+	}
+	ver := classifyProbeResult(hostName, agentName, agentName, "", execRes, finalErr, now)
+	return VerifiedProbeResult{
+		ResolvedPath: realPath,
+		Version:      ver,
+	}
+}
+
+func isBuiltinAgentFamily(name string) bool {
+	switch name {
+	case "claude", "codex", "agy":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedVersionArgs(args []string) bool {
+	return len(args) == 0 || (len(args) == 1 && args[0] == "--version")
+}
+
+func hasDangerousProbeEnv(env []string) bool {
+	for _, kv := range env {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if _, dangerous := dangerousProbeEnvVars[k]; dangerous {
+			return true
+		}
+	}
+	return false
+}
+
+func lookupEnvInSlice(env []string, key string) string {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return kv[len(prefix):]
+		}
+	}
+	return ""
+}
+
+func resolveTrustedELFInPATH(binaryName, pathEnv string, extraTrustedDirs []string, expectedUID int) (realPath string, found bool, trusted bool) {
+	if pathEnv == "" {
+		return "", false, false
+	}
+	defaultTrusted := make(map[string]struct{}, len(defaultTrustedAgentDirs))
+	for _, d := range defaultTrustedAgentDirs {
+		defaultTrusted[filepath.Clean(d)] = struct{}{}
+		if resolved, err := filepath.EvalSymlinks(d); err == nil {
+			defaultTrusted[filepath.Clean(resolved)] = struct{}{}
+		}
+	}
+	extraTrusted := make(map[string]struct{}, len(extraTrustedDirs))
+	for _, d := range extraTrustedDirs {
+		if strings.TrimSpace(d) == "" {
+			continue
+		}
+		clean := filepath.Clean(d)
+		extraTrusted[clean] = struct{}{}
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			extraTrusted[filepath.Clean(resolved)] = struct{}{}
+		}
+	}
+
+	for _, dir := range filepath.SplitList(pathEnv) {
+		isRelative := dir == "" || !filepath.IsAbs(dir)
+		candidate := filepath.Join(dir, binaryName)
+		if dir == "" {
+			candidate = binaryName
+		}
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() || info.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		// Found the first executable in PATH; never fall back to later entries.
+		if isRelative {
+			return "", true, false
+		}
+		resolved, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			return "", true, false
+		}
+		resolved = filepath.Clean(resolved)
+		parentDir := filepath.Dir(resolved)
+		_, inDefault := defaultTrusted[parentDir]
+		_, inExtra := extraTrusted[parentDir]
+		if !inDefault && !inExtra {
+			return resolved, true, false
+		}
+		rInfo, err := os.Lstat(resolved)
+		if err != nil || !rInfo.Mode().IsRegular() || rInfo.Mode().Perm()&0o111 == 0 {
+			return resolved, true, false
+		}
+		if rInfo.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+			return resolved, true, false
+		}
+		if rInfo.Mode().Perm()&0o022 != 0 {
+			return resolved, true, false
+		}
+		uid, ok := fileOwnerUID(rInfo)
+		if !ok || uid != expectedUID {
+			return resolved, true, false
+		}
+		if inExtra && !inDefault {
+			// Test-injected trusted dir: verify the trusted dir itself is owned by expectedUID
+			// and non-writable by group/other.
+			if !dirTrusted(parentDir, expectedUID) {
+				return resolved, true, false
+			}
+		} else {
+			// Default system dir: verify every ancestor directory up to "/".
+			cur := parentDir
+			for {
+				if !dirTrusted(cur, expectedUID) {
+					return resolved, true, false
+				}
+				next := filepath.Dir(cur)
+				if next == cur {
+					break
+				}
+				cur = next
+			}
+		}
+		if !isELFFile(resolved) {
+			return resolved, true, false
+		}
+		return resolved, true, true
+	}
+	return "", false, false
+}
+
+func dirTrusted(dir string, expectedUID int) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return false
+	}
+	uid, ok := fileOwnerUID(info)
+	return ok && uid == expectedUID
+}
+
+func isELFFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var magic [4]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
+		return false
+	}
+	return bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'})
+}
+
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if c.limit <= 0 {
+		return len(p), nil
+	}
+	remain := c.limit - c.buf.Len()
+	if remain > 0 {
+		if len(p) <= remain {
+			_, _ = c.buf.Write(p)
+		} else {
+			_, _ = c.buf.Write(p[:remain])
+		}
+	}
+	return len(p), nil
+}
+
+func (c *cappedBuffer) String() string {
+	return c.buf.String()
 }
