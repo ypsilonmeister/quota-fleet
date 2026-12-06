@@ -95,3 +95,33 @@ func TestWorkspaceBlockerAndManualRelease(t *testing.T) {
 		t.Fatalf("held job after release: %+v", got)
 	}
 }
+
+func TestWorkspaceBodylessResetAllowsReclaim(t *testing.T) {
+	ctx := context.Background()
+	_, st, ts := newTestServer(t, Options{Token: "operator"})
+	job, _, err := st.CreateJob(ctx, store.CreateJobParams{
+		RequestID: "owner", Title: "owner", Host: "worker", Workdir: "/srv/repo", TargetRef: "refs/heads/topic",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, ok, err := st.ClaimForLaunch(ctx, 2)
+	if err != nil || !ok || claim.ID != job.ID || claim.WorkspaceHoldID == "" {
+		t.Fatalf("initial claim = %+v, %v, %v", claim, ok, err)
+	}
+	if err := st.BeginLaunch(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AcknowledgeLaunch(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	resp := doJSON(t, http.MethodPost, fmt.Sprintf("%s/jobs/%d/reset", ts.URL, job.ID), "operator", nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bodyless reset status = %d", resp.StatusCode)
+	}
+	next, ok, err := st.ClaimForLaunch(ctx, 2)
+	if err != nil || !ok || next.ID != job.ID || next.WorkspaceHoldID == "" || next.WorkspaceHoldID == claim.WorkspaceHoldID {
+		t.Fatalf("successor claim = %+v, %v, %v", next, ok, err)
+	}
+}

@@ -53,13 +53,15 @@ Gate show a `workspace_conflict` blocker when a workspace hold applies.
 External API workers can still claim jobs through their existing endpoint.
 
 Serve records the hold before preparing the workspace. The owning attempt's
-terminal database transition releases it. If the attempt never records a
-terminal transition, the hold persists across restarts and requeues. Before
-running `quota-fleet job release-workspace <job-id> --hold-id <id>`, verify
-that the owning attempt and its launch operation have stopped. Use the owning
-job ID and hold ID shown in the blocker. The command releases the hold and
-invalidates its claim if it is still current. The operator stops any remote
-work before running the command.
+terminal database transition releases it. Rate-limit requeues and reset
+operations also release the hold when they move the job from claimed to queued.
+Holds for jobs that stay claimed persist across restarts.
+
+Releasing a hold only changes the database. Before resetting a job or running
+`quota-fleet job release-workspace <job-id> --hold-id <id>`, verify that the
+owning attempt and its launch operation have stopped. For manual release, use
+the owning job ID and hold ID shown in the blocker. The command releases the
+hold and invalidates its claim if it is still current.
 
 Before upgrading an existing deployment, stop the old launchers and let
 their outstanding attempts finish before starting the new launchers.

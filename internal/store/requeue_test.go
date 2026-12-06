@@ -758,3 +758,38 @@ func TestRequeueOnRateLimitWithRetryAfter(t *testing.T) {
 		}
 	})
 }
+
+func TestWorkspaceRateLimitRequeueReleasesHold(t *testing.T) {
+	e := newRequeueEnv(t, true, 3)
+	job := e.add(CreateJobParams{RequestID: "owner", Pool: "p", Host: "alpha", Workdir: "/repo", TargetRef: "refs/heads/main"})
+	attempt := requireWorkspaceClaim(t, e.st, job.ID)
+	if err := e.st.BeginLaunch(e.ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	out := e.hit(attempt)
+	if !out.Requeued || out.Job.Status != StatusQueued || out.Cooldown == nil {
+		t.Fatalf("rate limit requeue = %+v", out)
+	}
+	requireWorkspaceReleased(t, e.st, out.Job)
+	e.expire()
+	requireNewWorkspaceHold(t, requireWorkspaceClaim(t, e.st, job.ID), attempt)
+}
+
+func TestWorkspaceRateLimitRequeueRollsBackOnReleaseFailure(t *testing.T) {
+	e := newRequeueEnv(t, true, 3)
+	job := e.add(CreateJobParams{RequestID: "owner", Pool: "p", Host: "alpha", Workdir: "/repo", TargetRef: "refs/heads/main"})
+	attempt := requireWorkspaceClaim(t, e.st, job.ID)
+	if err := e.st.BeginLaunch(e.ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	rejectWorkspaceRelease(t, e.st)
+	_, err := e.st.RequeueOnRateLimit(e.ctx, job.ID, attempt.ClaimedBy, "usage_limit_reached", "FAIL", "codex:quota_limit")
+	if err == nil || !strings.Contains(err.Error(), "test workspace release rejected") {
+		t.Fatalf("rate limit requeue error = %v", err)
+	}
+	requireWorkspaceStillClaimed(t, e.st, attempt)
+	cooldowns, err := e.st.ListCooldowns(e.ctx)
+	if err != nil || len(cooldowns) != 0 {
+		t.Fatalf("cooldowns after rollback = %v, %v", cooldowns, err)
+	}
+}
