@@ -8,8 +8,9 @@ app's **v0.11.0** release.
 
 ## Scale of one release cycle
 
-Between 17 and 19 November 2026, the pipeline processed more than 60 pull
-requests for this single repository (PRs #201–#273), covering:
+Across the v0.11.0 release cycle (16–19 November 2026), the pipeline
+processed 55 pull requests for this single repository (PRs #201–#273),
+every one of them merged, covering:
 
 - a browser-extension line-break preservation fix, verified afterwards on
   a real Chromebook by the maintainer;
