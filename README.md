@@ -93,9 +93,10 @@ The design was extracted from a private deployment that develops
 and shipped its v0.11.0 release. These facts describe that deployment, which
 preceded the Go implementation here ([full case study](docs/05-case-study.md)):
 
-- Between 17 and 19 November 2026, the pipeline processed more than 60 pull
-  requests for that repository. Each was implemented by one agent family,
-  reviewed by another, and merged, or not, by the maintainer.
+- Across the v0.11.0 release cycle (16–19 November 2026), the pipeline
+  processed 55 pull requests for that repository (PRs #201–#273), every one
+  of them merged. Each was implemented by one agent family, reviewed by
+  another, and merged by the maintainer.
 - In one night, two chains lost their gate jobs when a provider's short quota
   window emptied. The coordinator moved the remaining links to a different agent
   family instead of restarting the tickets. This incident is why the Quota Gate
