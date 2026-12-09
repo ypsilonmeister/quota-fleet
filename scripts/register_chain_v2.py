@@ -71,8 +71,10 @@ def main():
     job_steps = set(steps) - {"publish"}
     if not isinstance(settings, dict) or settings.keys() != job_steps:
         parser.error(f"step-settings must contain exactly: {', '.join(sorted(job_steps))}")
+    issue_ref = f"{issue[1].lower()}#{issue[2]}"
     for name in sorted(job_steps):
         step = steps[name]
+        step["title"] = f"{issue_ref} {step['title']}"
         config = settings[name]
         if (not isinstance(config, dict)
                 or config.keys() - {"agent", "model", "acceptance_criteria"}
@@ -87,7 +89,6 @@ def main():
         if config.get("acceptance_criteria"):
             step["acceptance_criteria"] = "\n".join(filter(None, (step["acceptance_criteria"], config["acceptance_criteria"])))
 
-    issue_ref = f"{issue[1].lower()}#{issue[2]}"
     definition = {
         "definition_version": 2,
         "request_id": f"v2:{issue_ref}:{repo}:{args.trial}",

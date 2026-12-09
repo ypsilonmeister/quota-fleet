@@ -282,6 +282,8 @@ scripts/register_chain_v2.py https://github.com/owner/repo/issues/42 \
   --step-settings steps.json --trial 1 --render-only
 ```
 
+スクリプトは各工程のタイトルの先頭に `owner/repo#N` を付ける。ジョブ一覧や通知でどの Issue の工程か分かる。
+
 `--render-only` を外すと登録する。公開先は既定で Issue のリポジトリになり、
 `--publish-repo owner/repo` で指定できる。同じ引数で再送すると同じ
 `request_id` と定義を使う。定義を変えて同じ ID を送ると 409 になる。
