@@ -327,15 +327,15 @@ func TestGateAdmissionPaceShadow(t *testing.T) {
 	}
 }
 
-func TestSelectorApplyReviewLineage(t *testing.T) {
+func TestSelectorApplyReviewIgnoresFamily(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
 		name, parentModel, weight, exhausted, expectedModel, reason string
 	}{
-		{"standard skips the first candidate", "gpt-6.2-sol", "standard", "", "claude-sonnet-5-5", ""},
-		{"light uses a distinct candidate", "gpt-6.2-sol", "light", "", "gemini-4-neon-medium", ""},
-		{"light has only same-line candidate", "gemini-4-neon-medium", "light", "", "", "no compatible candidate with a distinct review lineage"},
-		{"light distinct candidate exhausted", "gpt-6.2-sol", "light", "agy-gemini", "", "no available candidate with a distinct review lineage"},
+		{"standard keeps the first healthy candidate", "gpt-6.2-sol", "standard", "", "gpt-6.2-sol", ""},
+		{"light uses the light candidate", "gpt-6.2-sol", "light", "", "gemini-4-neon-medium", ""},
+		{"light same-family parent is allowed", "gemini-4-neon-medium", "light", "", "gemini-4-neon-medium", ""},
+		{"light candidate exhausted", "gpt-6.2-sol", "light", "agy-gemini", "", "no available light review candidate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snapshot := healthySnap(now)

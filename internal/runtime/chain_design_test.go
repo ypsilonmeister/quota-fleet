@@ -15,13 +15,13 @@ func TestDesignChainV2(t *testing.T) {
 		name, design, first, next, head, stop string
 		wantPublish                           bool
 		maxRounds, revisions                  int
-		rejectRereview, staleVerdict          bool
+		sameModelRevision, staleVerdict       bool
 	}{
 		{name: "approved after revision", maxRounds: 2, revisions: 1, design: "approved", first: "ok_to_merge", wantPublish: true},
 		{name: "last round in both loops", maxRounds: 2, revisions: 1, design: "approved", first: "changes_needed", next: "ok_to_merge", head: strings.Repeat("b", 40), wantPublish: true},
 		{name: "single round cap", maxRounds: 1, design: "changes_needed", stop: store.ChainStopMaxRoundsExceeded},
 		{name: "three round cap", maxRounds: 3, revisions: 2, design: "changes_needed", stop: store.ChainStopMaxRoundsExceeded},
-		{name: "actual revision model conflicts", maxRounds: 2, revisions: 1, rejectRereview: true, stop: store.ChainStopAdmissionRejected},
+		{name: "revision on the reviewer model continues", maxRounds: 2, revisions: 1, sameModelRevision: true, design: "approved", first: "ok_to_merge", wantPublish: true},
 		{name: "stale design verdict", maxRounds: 2, revisions: 1, design: "approved", staleVerdict: true, stop: store.ChainStopVerdictUnavailable},
 		{name: "design rejected", design: "changes_needed", stop: store.ChainStopDesignChangesNeeded},
 		{name: "design verdict missing", stop: store.ChainStopVerdictUnavailable},
@@ -44,6 +44,9 @@ func TestDesignChainV2(t *testing.T) {
 			wantBudget := 2*rounds + 3
 			if tc.maxRounds > 0 {
 				d.Steps.DesignFix = &chain.StepTemplate{Title: "design fix", Agent: "codex", Model: "gpt-6.2-sol", Instructions: "revise {{run.id}} at round {{round}}"}
+				if tc.sameModelRevision {
+					d.Steps.Design.Model, d.Steps.DesignFix.Model = "gpt-6.2-astra", "gpt-6.2-astra"
+				}
 				wantBudget = 4*rounds + 1
 			}
 			d.Steps.Implement.Instructions = "{{publish_target.path}} {{publish_target.nonce}} seq={{step.seq}}"
@@ -56,9 +59,6 @@ func TestDesignChainV2(t *testing.T) {
 			}
 			d, err = chain.ParseDefinition([]byte(raw), 10)
 			if err != nil {
-				t.Fatal(err)
-			}
-			if err := d.ValidateReviewLineage(); err != nil {
 				t.Fatal(err)
 			}
 			r := e.createDefinedRun(d)
@@ -97,17 +97,6 @@ func TestDesignChainV2(t *testing.T) {
 					t.Fatalf("expected design revision in round %d: %+v, %+v", round, s.Run, s.Step)
 				}
 				fix := e.claimCurrent(r.ID)
-				if tc.rejectRereview {
-					if err := e.st.RecordLaunchedModel(e.ctx, fix, "gpt-6.2-astra"); err != nil {
-						t.Fatal(err)
-					}
-					e.finishWithShepherd(sh, fix)
-					e.sweep()
-					if s := e.snapshot(r.ID); s.Run.StopReason != tc.stop || s.Step.Seq != 3 || len(e.steps(r.ID)) != 3 || !strings.Contains(s.Run.StopDetail, "same review lineage") {
-						t.Fatalf("expected rejection before adding re-review: %+v, %+v", s.Run, s.Step)
-					}
-					return
-				}
 				finish(fix)
 				s = e.snapshot(r.ID)
 				if s.Step.Step != store.ChainStepDesignReview || s.Step.Round != round || s.Step.Seq != 2*round+2 ||

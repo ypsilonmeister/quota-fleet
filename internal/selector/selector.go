@@ -5,7 +5,6 @@ package selector
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -200,15 +199,6 @@ func Select(in Input) Result {
 		head += "; role/weight row has no candidate compatible with the explicit fields, widened to all known candidates"
 	}
 
-	if in.ReviewOf != nil {
-		cands = slices.DeleteFunc(cands, func(c Candidate) bool {
-			return CheckReviewLineage(*in.ReviewOf, in.complete(c)) != nil
-		})
-		if len(cands) == 0 {
-			return Result{ReviewBlocked: true, Reason: head + "; no compatible candidate with a distinct review lineage"}
-		}
-	}
-
 	var paceEvals []quota.PoolEvaluation
 	var paceCandidates []Candidate
 	var (
@@ -307,7 +297,7 @@ func Select(in Input) Result {
 		}
 	}
 	if lightReview {
-		return Result{ReviewBlocked: true, Reason: fmt.Sprintf("%s; no available candidate with a distinct review lineage; %s", head, strings.Join(notes, ", "))}
+		return Result{ReviewBlocked: true, Reason: fmt.Sprintf("%s; no available light review candidate; %s", head, strings.Join(notes, ", "))}
 	}
 
 	if allUnmeas || coolingCount > 0 && exhaustedIdx < 0 {

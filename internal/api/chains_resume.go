@@ -186,10 +186,6 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		writeResumeError(w, http.StatusForbidden, "forbidden", "publish is not authorized for this repository", nil)
 		return
 	}
-	if err := def.ValidateReviewLineage(); err != nil {
-		writeResumeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("%v: %v", chain.ErrInvalidDefinition, err), nil)
-		return
-	}
 
 	// --- external state verification (nothing is written before it passes) ---
 	if s.workdirAccess == nil {

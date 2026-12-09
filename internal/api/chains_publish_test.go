@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
@@ -87,8 +86,7 @@ func TestPublishRegistration(t *testing.T) {
 	if repeat := decodeResp[ChainDetailResponse](t, resp); repeat.Run.ID != first.Run.ID {
 		t.Fatalf("duplicate run %+v", repeat.Run)
 	}
-	t.Run("design revision lineage", func(t *testing.T) {
-		ctx := context.Background()
+	t.Run("design revision same model", func(t *testing.T) {
 		d := body()
 		d["start"] = "design"
 		d["request_id"] = "design-revision"
@@ -96,23 +94,6 @@ func TestPublishRegistration(t *testing.T) {
 		steps["design"] = map[string]any{"title": "Design", "agent": "codex", "model": "gpt-6.2-sol", "instructions": "Design"}
 		steps["design_review"] = map[string]any{"title": "Review design", "agent": "codex", "model": "gpt-6.2-astra", "instructions": "{{verdict.path}} {{verdict.nonce}}"}
 		steps["design_fix"] = map[string]any{"title": "Revise design", "agent": "codex", "model": "gpt-6.2-astra", "instructions": "Revise the design"}
-		rejected := doJSON(t, http.MethodPost, endpoint, "publish-token", d)
-		raw, err := io.ReadAll(rejected.Body)
-		rejected.Body.Close()
-		if err != nil || rejected.StatusCode != 400 || !strings.Contains(string(raw), "design_fix → design_review: same review lineage") {
-			t.Fatalf("invalid design revision: HTTP %d, body %s, err %v", rejected.StatusCode, raw, err)
-		}
-		runs, runErr := st.ListChainRunsPage(ctx, store.ListChainRunsFilter{})
-		counts, jobErr := st.CountByStatus(ctx)
-		var jobs int64
-		for _, count := range counts {
-			jobs += count
-		}
-		holds, holdErr := st.ListHeldJobs(ctx, "", 10)
-		if runErr != nil || jobErr != nil || holdErr != nil || len(runs.Runs) != 1 || jobs != 1 || len(holds) != 0 {
-			t.Fatalf("rejection changed runs, jobs, or holds: %v %v %v", runErr, jobErr, holdErr)
-		}
-		steps["design_fix"].(map[string]any)["model"] = "gpt-6.2-sol"
 		accepted := doJSON(t, http.MethodPost, endpoint, "publish-token", d)
 		if accepted.StatusCode != 201 {
 			raw, _ := io.ReadAll(accepted.Body)

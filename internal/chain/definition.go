@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ypsilonmeister/quota-fleet/internal/selector"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
@@ -329,34 +328,6 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		}
 	}
 	return nil
-}
-
-// ValidateReviewLineage checks explicit pairs before admitting a new run.
-func (d *Definition) ValidateReviewLineage() error {
-	if err := validateReviewPair(d.Steps.Implement, d.Steps.Review); err != nil {
-		return fmt.Errorf("implement → review: %w", err)
-	}
-	if d.Start == store.ChainStepDesign {
-		if err := validateReviewPair(d.Steps.Design, d.Steps.DesignReview); err != nil {
-			return fmt.Errorf("design → design_review: %w", err)
-		}
-		if d.Steps.DesignFix != nil {
-			if err := validateReviewPair(d.Steps.DesignFix, d.Steps.DesignReview); err != nil {
-				return fmt.Errorf("design_fix → design_review: %w", err)
-			}
-		}
-	}
-	return nil
-}
-
-func validateReviewPair(implement, review *StepTemplate) error {
-	if implement.Model == "" || review.Model == "" {
-		return nil
-	}
-	return selector.CheckReviewLineage(
-		selector.Candidate{Agent: implement.Agent, Model: implement.Model},
-		selector.Candidate{Agent: review.Agent, Model: review.Model},
-	)
 }
 
 // CanonicalJSON returns the normalized definition and its SHA-256 (definition_hash).

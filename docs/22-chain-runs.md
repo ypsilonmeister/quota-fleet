@@ -44,13 +44,10 @@ steps:
 - 正規化した JSON と SHA-256（`definition_hash`）、`definition_version: 1` を保存し、以後変えない。`request_id` が既存で hash と owner（登録トークン名）が同じなら既存を 200、どちらかが違えば 409。
 - run・seq=1 の `chain_steps`・最初の工程の `jobs` 行（または `held_jobs` 行）・`gate_decisions` を **1 トランザクション**で書く（`Store.CreateChainRun`）。admission が要求を拒否したら 400。
 
-### レビューの系統照合（Issue #61）
+### レビューのモデル指定（Issue #61 / #166）
 
-- 新規登録時、implement → review、design → design_review、design_fix → design_review の各組について、両方に `model` が明示されていれば系統を照合する。同系統、または系統を解決できない組は HTTP 400。既存の `request_id` の再送は従来どおり処理する。
-- Driver はレビューの生成時に、直前に完了したジョブと、Selector 補完後のレビューの実効割当を照合する。実装レビューの親は implement または fix、設計レビューの親は design または design_fix。Selector の off / record / apply のすべてで照合する。違反時はレビューのジョブも保持も作らず、`admission_rejected` と詳細を記録して停止する。
-- モデル ID は大文字・小文字を区別せず、Gemini / Claude / GPT の接頭辞で判定する。レビューの系列表では `gpt-6.2-sol` と `gpt-6.2-astra` を別系統として扱う。系列表にない GPT モデルは GPT 全体に属し、両系列と重なる。クォータの分類は既存のモデルファミリーを使う。
-- モデル未割当（空）や、`agy` の判別不能なモデル ID は系統不明として拒否する。モデル ID が判別不能な場合に既定系統へフォールバックするのは単一系統エージェント（codex → GPT、claude → Claude）に限る。既定系統も判別できなければ独立性を確認できないため拒否する。ホスト上の CLI の既定モデルは取得しない。
-- レビュー生成には、モデルを CLI 引数（`--model {model}` または `-m {model}`）で渡せる起動テンプレート（セッション再開でないこと）が必要。直前の完了済みジョブについては現在の設定ではなく起動時に記録したモデル指定の根拠（`launched_model`）で照合し、記録がない場合は系統不明として拒否する。
+- Issue #166（2026-12-09）で、登録時とレビュー生成時のモデル系統（ファミリー／系列）照合を廃止した。implement / review、design / design_review、design_fix / design_review に同じモデルを含め、任意の組み合わせを指定できる。クォータの分類（`quota.ModelFamily`）は変わらない。
+- レビュー生成には、モデルを CLI 引数（`--model {model}` または `-m {model}`）で渡せる起動テンプレート（セッション再開でないこと）が必要。直前の完了済みジョブについては現在の設定ではなく起動時に記録したモデル指定の根拠（`launched_model`）で照合し、記録がない場合は拒否する。
 - C1 の工程指定に `weight` はなく、Selector では standard 扱い。親付きの独立した `POST /jobs` の light レビューについては [docs/19](19-selector.md) を参照。
 
 ## 3. 工程キーと予約接頭辞
@@ -263,7 +260,7 @@ serve の専用 UID だけが鍵を読めるようにし、ワーカーから鍵
 `QUOTA_FLEET_TOKEN`、接続先は `QUOTA_FLEET_API_URL` または `--url` で渡す。
 
 `steps.json` に工程ごとのエージェントとモデルを指定する。実装とレビュー、
-設計および設計改訂と設計レビューは独立した系統のモデルを選ぶ。既存の設定には
+設計および設計改訂と設計レビューは、独立した系統のモデルを選ぶことを推奨する（必須ではない）。既存の設定には
 `design_fix` の `agent` を追加し、必要に応じて `model` を指定する。個別の
 `acceptance_criteria` はテンプレートの条件に追加される。
 
@@ -347,7 +344,7 @@ quota-fleet chain resume <source_run_id> --request-id <冪等キー> \
 - review / fix では GitHub を読み取り専用の installation token（`pull_requests: read`、`metadata: read`）で読み、repository ID と PR が固定済みの公開先と一致し、OPEN かつ Draft で、head が workdir の HEAD と同じであることを確かめる。HEAD の不一致は常に `head_sha_workdir_mismatch`。
 - fix では head がレビュー済み SHA と同じであること。違えば `head_sha_changed`。`--on-stale reverify` なら review からに戻す。
 - レポート（`design.md`、`design-review.md`、`<round>-review.md`）はリンクを辿らず 1 MiB まで読み、`.qf-chain/<new_run_id>/` に複製して SHA-256 を記録する。v2 のジョブが完了するとき、Shepherd はその時点の `design.md`、`design-review.md`（review はさらに `<round>-review.md`）の SHA-256 を完了と同じトランザクションで `chain_report_digests` に記録する。再開時は checkpoint のジョブの記録と一致する内容だけを使う。必須ファイルは欠損なら `artifact_missing`、記録がなければ `artifact_unverified`、内容が違えば `artifact_changed`。任意ファイルは一致しなければ複製しない。`reverify` で戻れるのは fix のレビュー報告（review へ）と design_fix / implement の `design-review.md`（design_review へ）。`verdict.json` と `publish-target.json` は複製しない。
-- レビュー系統の照合は、元の実装・設計ジョブの起動時モデルを使って通常どおり行う。
+- レビューの起動指定の確認は、元の実装・設計ジョブの起動時モデルを使って通常どおり行う。
 
 ### 新しい run
 
