@@ -226,7 +226,7 @@ func reviewCandidate(parent *store.Job) (*selector.Candidate, error) {
 	return reviewOf, parentLaunchErr
 }
 
-// ValidateReview checks the lineage and launch binding without selecting a target.
+// ValidateReview checks the launch binding of a review and its preceding job without selecting a target.
 func (a *Admission) ValidateReview(params *store.CreateJobParams, parent *store.Job) error {
 	reviewOf, err := reviewCandidate(parent)
 	if err != nil {
@@ -249,9 +249,6 @@ func (a *Admission) checkReview(params *store.CreateJobParams, parent *store.Job
 		if err := a.checkModelLaunch(reviewJob); err != nil {
 			return fmt.Errorf("%w: review lineage unknown: review: %v", store.ErrInvalidInput, err)
 		}
-	}
-	if err := selector.CheckReviewLineage(*reviewOf, selector.Candidate{Agent: params.Agent, Model: params.Model}); err != nil {
-		return fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
 	}
 	return nil
 }

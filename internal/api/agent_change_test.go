@@ -714,7 +714,6 @@ func TestReassignQueuedChainReview(t *testing.T) {
 		}
 		assertAgentChangeCount(t, db, 0)
 	}
-	reject(t, map[string]string{"agent": "codex", "model": "gpt-5.4", "reason": "switch"}, http.StatusBadRequest, "lineage")
 	req := map[string]string{"agent": "agy", "model": "gemini-4-neon-high", "reason": "switch"}
 	setRun := func(t *testing.T, status store.ChainRunStatus, seq int) {
 		t.Helper()

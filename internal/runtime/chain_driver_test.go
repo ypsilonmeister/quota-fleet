@@ -600,20 +600,21 @@ func TestReconcilerReportsStaleChainDriver(t *testing.T) {
 	}
 }
 
-func TestChainReviewLineageUsesEffectiveAssignment(t *testing.T) {
+func TestChainReviewUsesEffectiveAssignment(t *testing.T) {
 	for _, tc := range []struct {
-		name, mode, implementation, review, wantStop string
+		name, mode, implementation, review, wantModel, wantStop string
 	}{
-		{"unspecified models are unresolved", config.SelectorModeOff, "", "", "review lineage unknown"},
-		{"record default is sol", config.SelectorModeRecord, "", "gpt-6.2-astra", ""},
-		{"record ignores selector proposal", config.SelectorModeRecord, "gpt-6.2-sol", "", "same review lineage"},
-		{"apply excludes matching lineage", config.SelectorModeApply, "gpt-6.2-sol", "", "no compatible candidate with a distinct review lineage"},
+		{"unspecified implement model has no launch binding", config.SelectorModeOff, "", "", "", "has no recorded launch-time model binding"},
+		{"explicit unclassified family is admitted", config.SelectorModeOff, "custom-model-x", "custom-model-y", "custom-model-y", ""},
+		{"record default is sol", config.SelectorModeRecord, "", "gpt-6.2-astra", "gpt-6.2-astra", ""},
+		{"record same model is admitted", config.SelectorModeRecord, "gpt-6.2-sol", "", "gpt-6.2-sol", ""},
+		{"apply same model is admitted", config.SelectorModeApply, "gpt-6.2-sol", "", "gpt-6.2-sol", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newChainEnv(t, config.GateModeOff)
 			e.adm = admission.New(admission.Options{SelectorMode: tc.mode})
 			e.drv.adm = e.adm
-			def := e.definition("lineage", 0, "")
+			def := e.definition("review-assign", 0, "")
 			def.Steps.Implement.Model = tc.implementation
 			def.Steps.Review.Model = tc.review
 			run := e.createDefinedRun(def)
@@ -622,8 +623,8 @@ func TestChainReviewLineageUsesEffectiveAssignment(t *testing.T) {
 			s := e.snapshot(run.ID)
 			if tc.wantStop == "" {
 				mustStatus(t, s.Run, store.ChainRunRunning, "")
-				if s.Step.Step != store.ChainStepReview || s.Job.Model != tc.review {
-					t.Fatalf("expected review on %s, got %+v", tc.review, s.Job)
+				if s.Step.Step != store.ChainStepReview || s.Job.Model != tc.wantModel {
+					t.Fatalf("expected review on %s, got %+v", tc.wantModel, s.Job)
 				}
 				return
 			}
@@ -635,21 +636,27 @@ func TestChainReviewLineageUsesEffectiveAssignment(t *testing.T) {
 	}
 }
 
-func TestChainReviewChecksCompletedFixLineage(t *testing.T) {
+func TestChainSameModelReviewFixReview(t *testing.T) {
 	e := newChainEnv(t, config.GateModeOff)
-	def := e.definition("fix-lineage", 0, "")
-	def.Steps.Fix.Model = def.Steps.Review.Model
+	def := e.definition("same-model", 0, "")
+	for _, st := range []*chain.StepTemplate{def.Steps.Implement, def.Steps.Review, def.Steps.Fix} {
+		st.Agent, st.Model = "claude", "claude-opus-5-5"
+	}
 	run := e.createDefinedRun(def)
 	e.finishCurrent(run.ID, "")
 	e.sweep()
+	s := e.snapshot(run.ID)
+	if s.Step.Step != store.ChainStepReview || s.Job.Model != "claude-opus-5-5" {
+		t.Fatalf("expected review on claude-opus-5-5: %+v", s)
+	}
 	e.finishCurrent(run.ID, "changes_needed")
 	e.sweep()
 	e.finishCurrent(run.ID, "")
 	e.sweep()
-	got := e.run(run.ID)
-	mustStatus(t, got, store.ChainRunStopped, store.ChainStopAdmissionRejected)
-	if got.CurrentSeq != 3 || !strings.Contains(got.StopDetail, "same review lineage") {
-		t.Fatalf("expected stop after fix: %+v", got)
+	s = e.snapshot(run.ID)
+	mustStatus(t, s.Run, store.ChainRunRunning, "")
+	if s.Run.CurrentSeq != 4 || s.Step.Step != store.ChainStepReview || s.Job.Model != "claude-opus-5-5" {
+		t.Fatalf("expected second review after fix: %+v %+v", s.Run, s.Step)
 	}
 }
 
