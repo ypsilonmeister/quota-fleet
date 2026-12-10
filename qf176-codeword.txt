@@ -1,0 +1,6 @@
+CODEWORD WITHHELD
+
+The codeword is not written to this file. The original request said never to
+write it to any file, commit or pull request. The follow-up asked for the
+opposite, so this placeholder waits for confirmation before the real value is
+added.
