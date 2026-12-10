@@ -752,27 +752,48 @@ func (d AgentDriver) launchPinsModel(job *store.Job, windows bool) bool {
 	return pinned
 }
 
-// resumeNeedsModel reports whether a resume has to pass the model again. `codex exec resume`
-// without --model runs the turn on the CLI's configured default instead of the session's model
-// (verified with codex 0.175.0; claude keeps the session's model). Only sessions the fleet
-// bound to job.Model qualify.
-func (d AgentDriver) resumeNeedsModel(job *store.Job) bool {
-	return d.Name == "codex" &&
-		(job.SessionSource == store.SessionSourceCaptured || job.SessionSource == store.SessionSourceInherited)
+// managedResume reports whether the fleet bound the job's session to job.Model, so a resume
+// of it is recorded as running that model.
+func managedResume(job *store.Job) bool {
+	return job.SessionSource == store.SessionSourceCaptured || job.SessionSource == store.SessionSourceInherited
 }
 
-// hasModelOption reports whether a command template already selects a model.
-func hasModelOption(tokens []string) bool {
-	return slices.ContainsFunc(tokens, func(t string) bool {
-		return t == "--model" || t == "-m" || strings.HasPrefix(t, "--model=") || strings.HasPrefix(t, "-m=")
-	})
+// resumeNeedsModel reports whether a resume has to pass the model again. `codex exec resume`
+// without --model runs the turn on the CLI's configured default instead of the session's model
+// (verified with codex 0.175.0; claude keeps the session's model).
+func (d AgentDriver) resumeNeedsModel(job *store.Job) bool {
+	return d.Name == "codex" && managedResume(job)
+}
+
+// withoutModelOptions drops a resume template's own model options, so that a managed resume
+// cannot run on a model other than the recorded one. `-m` is a model option of codex only.
+func (d AgentDriver) withoutModelOptions(tokens []string) []string {
+	end := shellOptionEndIndex(tokens)
+	if end < 0 {
+		end = len(tokens)
+	}
+	out := []string{tokens[0]}
+	for i := 1; i < end; i++ {
+		t := strings.Trim(tokens[i], `"'`)
+		switch {
+		case t == "--model" || (d.Name == "codex" && t == "-m"):
+			if i+1 < end && !strings.Contains(tokens[i+1], "{session_id}") {
+				i++
+			}
+		case strings.HasPrefix(t, "--model=") || (d.Name == "codex" && strings.HasPrefix(t, "-m")):
+		default:
+			out = append(out, tokens[i])
+		}
+	}
+	return append(out, tokens[end:]...)
 }
 
 // BuildLaunchCommand constructs the agent invocation line placed inside run.sh.
 // It applies per-host command overrides, template placeholders ({model}, {workdir}, {prompt_file}, {session_id}),
 // conditional sandbox_flag attachment, and stdin/stdout redirections.
-// On resume (when job.SessionID is set and Resume is configured), --model/-m flags are omitted,
-// except where resumeNeedsModel reports that the CLI would otherwise switch models.
+// On resume (when job.SessionID is set and Resume is configured), --model {model} is omitted,
+// except where resumeNeedsModel reports that the CLI would otherwise switch models. A managed
+// resume also drops the template's other model options.
 //
 // Codex gotcha (design §5): Codex reads its prompt from stdin via `< prompt.txt` and MUST NOT
 // have `</dev/null` appended (which would override stdin and feed an empty prompt).
@@ -798,6 +819,9 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 	}
 
 	model := strings.TrimSpace(job.Model)
+	if isResume && model != "" && managedResume(job) {
+		tokens = d.withoutModelOptions(tokens)
+	}
 	if isResume && !d.resumeNeedsModel(job) {
 		model = ""
 	}
@@ -856,7 +880,7 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 	if allowSandbox {
 		sandboxToks = strings.Fields(d.SandboxFlag)
 	}
-	if isResume && model != "" && !hasModelOption(tokens) {
+	if isResume && model != "" {
 		effortToks = append([]string{"--model", shellQuote(model)}, effortToks...)
 	}
 	if isResume && idIndex >= 1 {
@@ -902,7 +926,7 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 // BuildWindowsLaunchCommand constructs the agent invocation line placed inside agent-run.cmd.
 // It uses the same config-driven driver fields as BuildLaunchCommand while applying Windows
 // cmd.exe syntax, separate stdout/stderr log redirections (agent.log and agent.err.log),
-// Codex's stdin `-` argument (without `</dev/null` or `< NUL`), and omitting `--model` on resume.
+// Codex's stdin `-` argument (without `</dev/null` or `< NUL`), and the same resume model rules.
 func (d AgentDriver) BuildWindowsLaunchCommand(job *store.Job, workdir, promptFile, logFile, errLogFile string, allowSandbox bool) (string, error) {
 	if job == nil {
 		return "", ErrNilJob
@@ -923,7 +947,10 @@ func (d AgentDriver) BuildWindowsLaunchCommand(job *store.Job, workdir, promptFi
 	}
 
 	model := strings.TrimSpace(job.Model)
-	if isResume {
+	if isResume && model != "" && managedResume(job) {
+		tokens = d.withoutModelOptions(tokens)
+	}
+	if isResume && !d.resumeNeedsModel(job) {
 		model = ""
 	}
 	sessionID := strings.TrimSpace(job.SessionID)
@@ -973,7 +1000,11 @@ func (d AgentDriver) BuildWindowsLaunchCommand(job *store.Job, workdir, promptFi
 		rawTokens = append(rawTokens, tok)
 	}
 
-	rawTokens = insertBeforeOptionEnd(rawTokens, effortArgs(d.Name, job.Effort), rawOptionEndIndex)
+	options := effortArgs(d.Name, job.Effort)
+	if isResume && model != "" {
+		options = append([]string{"--model", model}, options...)
+	}
+	rawTokens = insertBeforeOptionEnd(rawTokens, options, rawOptionEndIndex)
 
 	if allowSandbox && strings.TrimSpace(d.SandboxFlag) != "" {
 		rawTokens = append(rawTokens, strings.Fields(d.SandboxFlag)...)

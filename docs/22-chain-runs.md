@@ -54,7 +54,7 @@ steps:
 
 fix は直前の implement / fix、design_fix は直前の design / design_fix の最後の `done` ジョブのセッションを引き継いで resume する。引き継ぐのは、そのセッションがモデルを指定した起動で始まっていて、エージェント・ホスト・モデルが同じ場合だけで、それ以外は新規起動になる。review と design_review には引き継がない。
 
-codex の `exec resume` は `--model` がないとセッションのモデルではなく CLI 設定の既定モデルで実行する（codex 0.175.0 で確認）。そのため `session_source` が `captured` か `inherited` の codex の resume には `--model <job.Model>` を付ける。claude はセッションのモデルを保つので付けない。
+codex の `exec resume` は `--model` がないとセッションのモデルではなく CLI 設定の既定モデルで実行する（codex 0.175.0 で確認）。そのため `session_source` が `captured` か `inherited` の codex の resume には `--model <job.Model>` を付ける。claude はセッションのモデルを保つので付けない。どちらも `captured` / `inherited` の resume では、テンプレートに書かれたモデル指定は取り除く（記録するモデルと実行するモデルを揃えるため）。
 
 ## 3. 工程キーと予約接頭辞
 

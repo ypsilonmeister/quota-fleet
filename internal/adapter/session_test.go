@@ -64,8 +64,10 @@ func TestCodexResumeModel(t *testing.T) {
 		{name: "inherited", source: store.SessionSourceInherited, want: "--model 'm'"},
 		{name: "unpinned", source: store.SessionSourceCapturedUnpinned},
 		{name: "api id", source: ""},
-		{name: "template model", source: store.SessionSourceCaptured, resume: "codex exec resume -m {model} {session_id}", want: "-m 'm'"},
-		{name: "template literal", source: store.SessionSourceCaptured, resume: "codex exec resume --model=x {session_id}", want: "--model=x"},
+		{name: "template model", source: store.SessionSourceCaptured, resume: "codex exec resume -m {model} {session_id}", want: "--model 'm'"},
+		{name: "template literal", source: store.SessionSourceCaptured, resume: "codex exec resume --model=x {session_id}", want: "--model 'm'"},
+		{name: "template short literal", source: store.SessionSourceInherited, resume: "codex exec resume -m x {session_id}", want: "--model 'm'"},
+		{name: "unmanaged keeps template", source: "", resume: "codex exec resume --model=x {session_id}", want: "--model=x"},
 	} {
 		d := resumeDriver(t, "codex", "linux", config.AgentConfig{Resume: tc.resume})
 		job := &store.Job{Agent: "codex", Model: "m", SessionID: testSessionID, SessionSource: tc.source}
@@ -86,6 +88,40 @@ func TestCodexResumeModel(t *testing.T) {
 		if strings.Join(models, ",") != tc.want {
 			t.Errorf("%s: model options %q, want %q in %s", tc.name, models, tc.want, got)
 		}
+	}
+}
+
+// A resume template naming another model must neither run it nor have the bound model recorded
+// for it.
+func TestManagedResumeModelMatchesRecord(t *testing.T) {
+	for _, tc := range []struct{ agent, resume, want string }{
+		{"codex", "codex exec resume --model=x {session_id}", "exec resume --model m " + testSessionID},
+		{"codex", "codex exec resume -m x {session_id}", "exec resume --model m " + testSessionID},
+		{"codex", `codex exec resume "-mx" {session_id}`, "exec resume --model m " + testSessionID},
+		{"codex", "codex exec -m x resume --model x {session_id}", "exec resume --model m " + testSessionID},
+		{"claude", "claude -p --model x --resume {session_id}", "-p --resume " + testSessionID},
+	} {
+		r := newSessionRun(t, tc.agent, `echo "$*" > "$FAKE_STATE/args"`+"\n", nil)
+		r.cfg.Agents[tc.agent] = config.AgentConfig{Resume: tc.resume}
+		job := resumeJob(tc.agent)
+		info, err := r.a.Launch(context.Background(), job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForStatus(t, context.Background(), r.a, job, StateExited, 10*time.Second)
+		args, err := os.ReadFile(filepath.Join(r.state, "args"))
+		if err != nil || strings.TrimSpace(string(args)) != tc.want {
+			t.Errorf("%s: args %q, want %q (%v)", tc.resume, args, tc.want, err)
+		}
+		if got := info.Meta[LaunchMetaPinnedModel]; got != "m" {
+			t.Errorf("%s: recorded model %q", tc.resume, got)
+		}
+	}
+
+	win := resumeDriver(t, "codex", "windows", config.AgentConfig{Resume: "codex exec resume --model=x {session_id} -"})
+	got, err := win.BuildWindowsLaunchCommand(resumeJob("codex"), `C:\w`, `C:\w\p.txt`, `C:\w\a.log`, `C:\w\e.log`, false)
+	if err != nil || strings.Contains(got, "--model=x") || !strings.Contains(got, "--model m") {
+		t.Errorf("windows: %s (%v)", got, err)
 	}
 }
 
