@@ -1633,10 +1633,10 @@ function formatTime(iso) {
     });
   }
 
-  function renderPoolBar(percent, label, labelKey, segments, brand, id) {
+  function renderPoolBar(percent, label, labelKey, segments, brand, id, wall) {
     const width = Math.min(100, Math.max(0, percent));
     const svg = poolBarSVG("pool-bar-svg", 10);
-    const fill = svgElement("rect", { class: "pool-bar-fill", width: width, height: 10 });
+    let gradientFill;
     if (brand === "antigravity") {
       const defs = svgElement("defs", {});
       const gradient = svgElement("linearGradient", {
@@ -1647,13 +1647,26 @@ function formatTime(iso) {
       });
       defs.append(gradient);
       svg.append(defs);
-      fill.setAttribute("fill", "url(#" + id + ")");
+      gradientFill = "url(#" + id + ")";
+    }
+    const fill = svgElement("rect", {
+      class: "pool-bar-fill", width: wall ? wall.usable : width, height: 10
+    });
+    if (gradientFill) fill.setAttribute("fill", gradientFill);
+    if (wall) {
+      const blocked = svgElement("rect", {
+        class: "pool-bar-fill pool-bar-blocked", x: 0, width: wall.x, height: 10
+      });
+      if (gradientFill) blocked.setAttribute("fill", gradientFill);
+      svg.append(blocked);
+      fill.setAttribute("x", wall.x);
     }
     svg.append(fill);
     for (let segment = 1; segment < segments; segment++) {
       const x = 100 * segment / segments;
       svg.append(poolBarLine("pool-bar-tick", x, x, 10));
     }
+    if (wall) svg.append(poolBarLine("pool-bar-wall", wall.x, wall.x, 10));
 
     return el("div", {
       className: "pool-bar",
@@ -1662,7 +1675,9 @@ function formatTime(iso) {
       "aria-valuemin": 0,
       "aria-valuemax": 100,
       "aria-valuenow": width,
-      "aria-valuetext": percent + "%"
+      "aria-valuetext": wall ? L("dashboard.shortWeeklyAvailable", {
+        remaining: percent, usable: Math.round(wall.usable * 10) / 10
+      }) : percent + "%"
     }, [
       svg,
       el("div", { className: "pool-bar-overlay" }, [
@@ -1684,9 +1699,15 @@ function formatTime(iso) {
 
     const { percent, window, segments, ratio } = spec.short;
     const connector = poolBarSVG("pool-bar-connector", 48);
-    let dot, caption;
+    let dot, caption, wall;
     if (ratio !== null) {
       const { weekly, short, drop, start } = computePoolRatioPoints(spec.weekly, percent, ratio);
+      if (window === "5h" && short > 0) {
+        const usable = Math.min(short, 100 * weekly / ratio);
+        const x = short - usable;
+        // Ignore floating-point noise when the weekly allowance exactly covers the remainder.
+        if (weekly === 0 || x > 1e-10) wall = { x, usable };
+      }
       connector.append(
         poolBarLine("pool-window-line", start, 100, 48),
         poolBarLine("pool-ratio-line", drop, 0, 48),
@@ -1704,7 +1725,7 @@ function formatTime(iso) {
     }
     bars.append(
       el("div", { className: "pool-bar-connector-wrap" }, [connector, dot, caption]),
-      renderPoolBar(percent, window, "dashboard.shortRemaining", segments, spec.brand, id + "-short")
+      renderPoolBar(percent, window, "dashboard.shortRemaining", segments, spec.brand, id + "-short", wall)
     );
     return bars;
   }

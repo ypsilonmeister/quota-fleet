@@ -704,6 +704,15 @@ html[data-direction="ledger"] .pool-bars {
   stroke: rgba(0, 0, 0, 0.48);
 }
 
+.pool-bar-blocked {
+  opacity: 0.35;
+}
+
+.pool-bar-wall {
+  stroke: var(--pool-ratio-color);
+  stroke-width: 4;
+}
+
 .pool-bar-overlay {
   position: relative;
   display: flex;

@@ -1259,6 +1259,7 @@ func TestUIPoolBarSpecWithNode(t *testing.T) {
 	script := `
 const assert = require("node:assert/strict");
 const { buildPoolBarSpec, computePoolRatioPoints, renderPoolBars } = require("./assets/app.js");
+const i18n = require("./assets/i18n.js");
 const codex = { pool: "codex", weekly_remaining_percent: 62, short_remaining_percent: 0 };
 assert.deepEqual(buildPoolBarSpec({ ...codex, short_weekly_ratio_percent: 15.5 }), {
   brand: "codex", weekly: 62, short: { percent: 0, window: "5h", segments: 5, ratio: 15.5 }
@@ -1382,6 +1383,56 @@ const ids = [weekly, short, second.children[0].children[0], second.children[2].c
     return gradient.attributes.id;
   });
 assert.equal(new Set(ids).size, ids.length);
+
+const limited = { ...pool, weekly_remaining_percent: 2, short_remaining_percent: 89, short_weekly_ratio_percent: 9.2 };
+const [limitedWeekly, limitedConnector, limitedShort] = renderPoolBars(limited, 0).children;
+const [limitedLines, limitedDot] = limitedConnector.children;
+assert.deepEqual(coordinates(limitedLines), [["3.012", "0", "100", "48"], ["0", "0", "0", "48"], ["2", "0", "89", "48"]]);
+assert.equal(limitedDot.style.left, "0%");
+assert.ok(!classes(limitedWeekly.children[0]).includes("pool-bar-wall"));
+
+const limitedSVG = limitedShort.children[0];
+const [blocked, usable] = limitedSVG.children.filter((child) => child.tag === "rect").map((child) => child.attributes);
+const marker = limitedSVG.children.at(-1).attributes;
+const near = (actual, expected) => assert.ok(Math.abs(Number(actual) - expected) < 1e-8, actual);
+assert.equal(blocked.class, "pool-bar-fill pool-bar-blocked");
+assert.equal(blocked.x, "0");
+near(blocked.width, 67.2608695652);
+near(usable.x, 67.2608695652);
+near(usable.width, 21.7391304348);
+assert.equal(blocked.fill, "url(#qf-pool-gradient-0-short)");
+assert.equal(usable.fill, blocked.fill);
+assert.equal(marker.class, "pool-bar-wall");
+near(marker.x1, 67.2608695652);
+assert.equal(marker.x2, marker.x1);
+assert.equal(limitedShort.attributes["aria-valuenow"], "89");
+assert.equal(limitedShort.children[1].children[1].textContent, "89%");
+assert.equal(limitedShort.attributes["aria-valuetext"], "89% 残り、週次制限内で 21.7% 使用可能");
+global.document.documentElement = limitedShort;
+global.document.getElementById = () => null;
+i18n.setLocale("en");
+assert.equal(limitedShort.attributes["aria-valuetext"], "89% remaining, 21.7% usable within the weekly limit");
+
+const exhausted = renderPoolBars({ ...limited, weekly_remaining_percent: 0, short_remaining_percent: 100 }, 0).children[2];
+const exhaustedSVG = exhausted.children[0];
+assert.deepEqual(exhaustedSVG.children.filter((child) => child.tag === "rect").map((rect) => rect.attributes.width), ["100", "0"]);
+assert.equal(exhaustedSVG.children.at(-1).attributes.x1, "100");
+assert.equal(exhausted.attributes["aria-valuetext"], "100% remaining, 0% usable within the weekly limit");
+
+for (const override of [
+  { short_remaining_percent: 0 },
+  { weekly_remaining_percent: 9 },
+  { weekly_remaining_percent: 0.1, short_remaining_percent: 0.1 / 1.1 * 100, short_weekly_ratio_percent: 1.1 },
+  { short_window: "3h" },
+  ...[undefined, null, 0, -1, 101, NaN, Infinity, "9.2"].map((ratio) => ({ short_weekly_ratio_percent: ratio }))
+]) {
+  const input = { ...limited, ...override };
+  const shortBar = renderPoolBars(input, 0).children[2];
+  assert.ok(!classes(shortBar.children[0]).includes("pool-bar-wall"));
+  assert.equal(shortBar.children[0].children.filter((child) => child.tag === "rect").length, 1);
+  assert.equal(shortBar.attributes["aria-valuetext"], input.short_remaining_percent + "%");
+}
+assert.equal(renderPoolBars({ ...limited, unmeasured: true }, 0), null);
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
 		t.Fatalf("pool bar spec: %v\n%s", err, out)
