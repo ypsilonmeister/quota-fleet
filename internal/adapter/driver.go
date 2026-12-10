@@ -752,10 +752,27 @@ func (d AgentDriver) launchPinsModel(job *store.Job, windows bool) bool {
 	return pinned
 }
 
+// resumeNeedsModel reports whether a resume has to pass the model again. `codex exec resume`
+// without --model runs the turn on the CLI's configured default instead of the session's model
+// (verified with codex 0.175.0; claude keeps the session's model). Only sessions the fleet
+// bound to job.Model qualify.
+func (d AgentDriver) resumeNeedsModel(job *store.Job) bool {
+	return d.Name == "codex" &&
+		(job.SessionSource == store.SessionSourceCaptured || job.SessionSource == store.SessionSourceInherited)
+}
+
+// hasModelOption reports whether a command template already selects a model.
+func hasModelOption(tokens []string) bool {
+	return slices.ContainsFunc(tokens, func(t string) bool {
+		return t == "--model" || t == "-m" || strings.HasPrefix(t, "--model=") || strings.HasPrefix(t, "-m=")
+	})
+}
+
 // BuildLaunchCommand constructs the agent invocation line placed inside run.sh.
 // It applies per-host command overrides, template placeholders ({model}, {workdir}, {prompt_file}, {session_id}),
 // conditional sandbox_flag attachment, and stdin/stdout redirections.
-// On resume (when job.SessionID is set and Resume is configured), --model/-m flags are omitted.
+// On resume (when job.SessionID is set and Resume is configured), --model/-m flags are omitted,
+// except where resumeNeedsModel reports that the CLI would otherwise switch models.
 //
 // Codex gotcha (design §5): Codex reads its prompt from stdin via `< prompt.txt` and MUST NOT
 // have `</dev/null` appended (which would override stdin and feed an empty prompt).
@@ -781,7 +798,7 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 	}
 
 	model := strings.TrimSpace(job.Model)
-	if isResume {
+	if isResume && !d.resumeNeedsModel(job) {
 		model = ""
 	}
 	sessionID := strings.TrimSpace(job.SessionID)
@@ -838,6 +855,9 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 	var sandboxToks []string
 	if allowSandbox {
 		sandboxToks = strings.Fields(d.SandboxFlag)
+	}
+	if isResume && model != "" && !hasModelOption(tokens) {
+		effortToks = append([]string{"--model", shellQuote(model)}, effortToks...)
 	}
 	if isResume && idIndex >= 1 {
 		// Options go before the session ID, and before the option that takes it as its value.

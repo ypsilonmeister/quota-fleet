@@ -32,13 +32,13 @@ func TestBuildResumeCommand(t *testing.T) {
 		sandbox           bool
 	}{
 		{name: "codex stdin", agent: "codex", effort: "high", sandbox: true, cfg: config.AgentConfig{SandboxFlag: "--full"},
-			want: "codex exec resume --skip-git-repo-check -c 'model_reasoning_effort=high' --full '" + testSessionID + "' - < '/w/prompt.txt'" + redirect},
+			want: "codex exec resume --skip-git-repo-check --model 'm' -c 'model_reasoning_effort=high' --full '" + testSessionID + "' - < '/w/prompt.txt'" + redirect},
 		{name: "codex argument", agent: "codex", cfg: config.AgentConfig{PromptStyle: "argument"},
-			want: "codex exec resume --skip-git-repo-check '" + testSessionID + `' "$(cat '/w/prompt.txt')" </dev/null` + redirect},
+			want: "codex exec resume --skip-git-repo-check --model 'm' '" + testSessionID + `' "$(cat '/w/prompt.txt')" </dev/null` + redirect},
 		{name: "codex explicit with dash", agent: "codex", cfg: config.AgentConfig{Resume: "codex exec resume --skip-git-repo-check {session_id} -"},
-			want: "codex exec resume --skip-git-repo-check '" + testSessionID + "' - < '/w/prompt.txt'" + redirect},
+			want: "codex exec resume --skip-git-repo-check --model 'm' '" + testSessionID + "' - < '/w/prompt.txt'" + redirect},
 		{name: "codex explicit without dash", agent: "codex", cfg: config.AgentConfig{Resume: "codex exec resume {session_id}"},
-			want: "codex exec resume '" + testSessionID + "' < '/w/prompt.txt'" + redirect},
+			want: "codex exec resume --model 'm' '" + testSessionID + "' < '/w/prompt.txt'" + redirect},
 		{name: "claude", agent: "claude", effort: "high", sandbox: true, cfg: config.AgentConfig{SandboxFlag: "--dangerously-skip-permissions"},
 			want: "claude -p --effort high --dangerously-skip-permissions --resume '" + testSessionID + "' < '/w/prompt.txt'" + redirect},
 		{name: "claude -r", agent: "claude", effort: "high", cfg: config.AgentConfig{Resume: "claude -p -r {session_id}"},
@@ -51,6 +51,40 @@ func TestBuildResumeCommand(t *testing.T) {
 		got, err := d.BuildLaunchCommand(job, "/w", "/w/prompt.txt", "/w/agent.log", tc.sandbox)
 		if err != nil || got != tc.want {
 			t.Errorf("%s:\n got %s\nwant %s (%v)", tc.name, got, tc.want, err)
+		}
+	}
+}
+
+func TestCodexResumeModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, resume string
+		want                 string // model options expected on the resume command
+	}{
+		{name: "captured", source: store.SessionSourceCaptured, want: "--model 'm'"},
+		{name: "inherited", source: store.SessionSourceInherited, want: "--model 'm'"},
+		{name: "unpinned", source: store.SessionSourceCapturedUnpinned},
+		{name: "api id", source: ""},
+		{name: "template model", source: store.SessionSourceCaptured, resume: "codex exec resume -m {model} {session_id}", want: "-m 'm'"},
+		{name: "template literal", source: store.SessionSourceCaptured, resume: "codex exec resume --model=x {session_id}", want: "--model=x"},
+	} {
+		d := resumeDriver(t, "codex", "linux", config.AgentConfig{Resume: tc.resume})
+		job := &store.Job{Agent: "codex", Model: "m", SessionID: testSessionID, SessionSource: tc.source}
+		got, err := d.BuildLaunchCommand(job, "/w", "/w/prompt.txt", "/w/agent.log", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var models []string
+		fields := strings.Fields(got)
+		for i, f := range fields {
+			switch {
+			case f == "--model" || f == "-m":
+				models = append(models, f+" "+fields[i+1])
+			case strings.HasPrefix(f, "--model="):
+				models = append(models, f)
+			}
+		}
+		if strings.Join(models, ",") != tc.want {
+			t.Errorf("%s: model options %q, want %q in %s", tc.name, models, tc.want, got)
 		}
 	}
 }
