@@ -50,6 +50,10 @@ steps:
 - レビュー生成には、モデルを CLI 引数（`--model {model}` または `-m {model}`）で渡せる起動テンプレート（セッション再開でないこと）が必要。直前の完了済みジョブについては現在の設定ではなく起動時に記録したモデル指定の根拠（`launched_model`）で照合し、記録がない場合は拒否する。
 - C1 の工程指定に `weight` はなく、Selector では standard 扱い。親付きの独立した `POST /jobs` の light レビューについては [docs/19](19-selector.md) を参照。
 
+### fix のセッション引き継ぎ（Issue #176）
+
+fix は直前の implement / fix、design_fix は直前の design / design_fix の最後の `done` ジョブのセッションを引き継いで resume する。引き継ぐのは、そのセッションがモデルを指定した起動で始まっていて、エージェント・ホスト・モデルが同じ場合だけで、それ以外は新規起動になる。review と design_review には引き継がない。
+
 ## 3. 工程キーと予約接頭辞
 
 - 工程のジョブ・保持の `request_id` は `chain:<run_id>:<seq>`。分岐名や round を含めないので、同じ seq に 2 つの工程はできない（`chain_steps` の主キー `(run_id, seq)` と `request_id` の UNIQUE）。

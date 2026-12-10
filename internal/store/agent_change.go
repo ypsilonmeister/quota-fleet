@@ -45,7 +45,16 @@ type AgentChange struct {
 	HoldReason, SnapshotSummary string
 }
 
+// DiscardsSession reports whether moving a job from one target to another drops its
+// fleet-recorded session, which belongs to the old agent and model (Issue #176).
+func DiscardsSession(sessionSource string, from, to AgentTarget) bool {
+	return sessionSource != "" && (from.Agent != to.Agent || from.Model != to.Model)
+}
+
+const sessionDiscardedNote = " [session discarded]"
+
 type HeldAgentChange struct {
+	SessionDiscarded bool
 	ReleaseHeldOutcome
 	ChangeID      int64
 	ExistingJobID int64
@@ -119,10 +128,16 @@ func (s *Store) ReassignHeldJob(ctx context.Context, expected *HeldJob, change A
 			if gate != nil {
 				holdReason, summary = out.ReleaseReason, change.SnapshotSummary
 			}
+			payload := `json_set(payload_json, '$.agent', ?, '$.model', ?, '$.pool', ?,
+						'$.alt_pools', json(?), '$.effort', ?)`
+			if DiscardsSession(held.Payload.SessionSource, from, target) {
+				payload = `json_remove(` + payload + `, '$.session_id', '$.session_source')`
+				out.SessionDiscarded = true
+				reason += sessionDiscardedNote
+			}
 			res, err := conn.ExecContext(ctx, `
 				UPDATE held_jobs SET pool = ?, alt_pools = ?,
-					payload_json = json_set(payload_json, '$.agent', ?, '$.model', ?, '$.pool', ?,
-						'$.alt_pools', json(?), '$.effort', ?),
+					payload_json = `+payload+`,
 					reason = ?, snapshot_summary = ?, last_error = '', error_count = 0,
 					version = version + 1, updated_at = ?
 				WHERE id = ? AND status = 'held' AND version = ?
@@ -170,6 +185,8 @@ func (s *Store) ReassignHeldJob(ctx context.Context, expected *HeldJob, change A
 }
 
 type QueuedAgentChange struct {
+	SessionDiscarded bool
+
 	Job      *Job
 	ChangeID int64
 	Gate     *GateDecision
@@ -240,8 +257,14 @@ func (s *Store) ReassignQueuedJob(ctx context.Context, expected *Job, change Age
 		}
 		// retry_after and the rate limit last_error describe the wait on the old target.
 		// rate_limit_retries stays: it is the per-job total and keeps the claim-time Gate on.
+		clearSession := ""
+		if DiscardsSession(current.SessionSource, from, target) {
+			clearSession = "session_id = '', session_source = '', "
+			out.SessionDiscarded = true
+			reason += sessionDiscardedNote
+		}
 		res, err := conn.ExecContext(ctx, `
-			UPDATE jobs SET agent = ?, model = ?, pool = ?, alt_pools = ?, effort = ?,
+			UPDATE jobs SET `+clearSession+`agent = ?, model = ?, pool = ?, alt_pools = ?, effort = ?,
 				retry_after = NULL, last_error = CASE WHEN rate_limit_retries > 0 THEN '' ELSE last_error END,
 				updated_at = ?
 			WHERE id = ? AND status = 'queued'

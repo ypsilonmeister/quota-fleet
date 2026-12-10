@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -36,7 +37,21 @@ type AgentDriver struct {
 	Env                 map[string]string
 	ForceStdinNoDevNull bool
 	WindowsStdinArg     string
+	// ResumeRejectPrefix is the line prefix of the CLI diagnostic that says the session
+	// could not be opened; run.sh then starts a fresh run (Issue #176). Empty disables it.
+	ResumeRejectPrefix string
+	// ResumeStdinArg is the trailing argument that makes the built-in resume template read
+	// the prompt from stdin. It is empty for templates configured in fleet.yaml.
+	ResumeStdinArg string
+	// SessionCapture selects how run.sh recovers the session ID of a run.
+	SessionCapture string
 }
+
+// Session capture methods (AgentDriver.SessionCapture).
+const (
+	sessionCaptureClaude = "claude_project_file"
+	sessionCaptureCodex  = "codex_log_header"
+)
 
 // defaultDriverSpec provides minimal fallback metadata for the 3 built-in agent families
 // (claude, codex, agy). Config values in fleet.yaml always override these fields.
@@ -49,15 +64,22 @@ type defaultDriverSpec struct {
 	promptStyle         PromptStyle
 	forceStdinNoDevNull bool
 	windowsStdinArg     string
+	resumeRejectPrefix  string
+	resumeStdinArg      string
+	// resumeLinuxOnly keeps the built-in resume template off Windows hosts, which have
+	// no fallback to a fresh run.
+	resumeLinuxOnly bool
+	sessionCapture  string
 }
 
 var builtinDriverDefaults = map[string]defaultDriverSpec{
 	"claude": {
-		preflight:      "claude --version",
-		launch:         "claude -p --model {model}",
-		resume:         "claude -p --resume {session_id}",
-		sessionLogGlob: "~/.claude/projects/*/*.jsonl",
-		promptStyle:    PromptStyleStdin,
+		preflight:          "claude --version",
+		launch:             "claude -p --model {model}",
+		resume:             "claude -p --resume {session_id}",
+		promptStyle:        PromptStyleStdin,
+		resumeRejectPrefix: "No conversation found with session ID: ",
+		sessionCapture:     sessionCaptureClaude,
 	},
 	"codex": {
 		preflight:           "codex --version",
@@ -66,6 +88,11 @@ var builtinDriverDefaults = map[string]defaultDriverSpec{
 		promptStyle:         PromptStyleStdin,
 		forceStdinNoDevNull: true,
 		windowsStdinArg:     "-",
+		resume:              "codex exec resume --skip-git-repo-check {session_id}",
+		resumeRejectPrefix:  "Error: thread/resume: thread/resume failed: no rollout found for thread id ",
+		resumeStdinArg:      "-",
+		resumeLinuxOnly:     true,
+		sessionCapture:      sessionCaptureCodex,
 	},
 	"agy": {
 		preflight:   "agy --version",
@@ -90,7 +117,12 @@ func ResolveDriver(cfg *config.Config, host config.HostConfig, agentName string)
 	if def, ok := builtinDriverDefaults[name]; ok {
 		drv.Preflight = def.preflight
 		drv.Launch = def.launch
-		drv.Resume = def.resume
+		if !def.resumeLinuxOnly || !isWindowsHost(host) {
+			drv.Resume = def.resume
+			drv.ResumeStdinArg = def.resumeStdinArg
+		}
+		drv.ResumeRejectPrefix = def.resumeRejectPrefix
+		drv.SessionCapture = def.sessionCapture
 		drv.SessionLogGlob = def.sessionLogGlob
 		if def.promptStyle != "" {
 			drv.PromptStyle = def.promptStyle
@@ -109,6 +141,10 @@ func ResolveDriver(cfg *config.Config, host config.HostConfig, agentName string)
 			}
 			if strings.TrimSpace(ac.Resume) != "" {
 				drv.Resume = strings.TrimSpace(ac.Resume)
+				drv.ResumeStdinArg = ""
+			}
+			if ac.ResumeRejectPrefix != "" {
+				drv.ResumeRejectPrefix = ac.ResumeRejectPrefix
 			}
 			if strings.TrimSpace(ac.SessionLogGlob) != "" {
 				drv.SessionLogGlob = strings.TrimSpace(ac.SessionLogGlob)
@@ -628,10 +664,25 @@ func commandBaseName(exe string) string {
 	return exe
 }
 
+// sessionUUIDPattern is the session ID format both CLIs use (also given to `grep -E` in run.sh).
+const sessionUUIDPattern = `[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}`
+
+var sessionUUIDRe = regexp.MustCompile("^" + sessionUUIDPattern + "$")
+
+// resumeIDOptions lists the options of an agent's CLI that take the session ID as their value.
+func resumeIDOptions(agentName string) []string {
+	if strings.TrimSpace(agentName) == "claude" {
+		return []string{"--resume", "-r"}
+	}
+	return nil
+}
+
 // selectLaunchTemplate chooses the resume template when job.SessionID is set and the driver
-// supports resume, otherwise falling back to the standard launch template.
+// supports resume, otherwise falling back to the standard launch template. An ID recorded by
+// the fleet must also look like a session ID; IDs given through the API are passed as is.
 func (d AgentDriver) selectLaunchTemplate(job *store.Job) (string, bool) {
-	if job != nil && strings.TrimSpace(job.SessionID) != "" && strings.TrimSpace(d.Resume) != "" {
+	if job != nil && strings.TrimSpace(job.SessionID) != "" && strings.TrimSpace(d.Resume) != "" &&
+		(job.SessionSource == "" || sessionUUIDRe.MatchString(strings.TrimSpace(job.SessionID))) {
 		return strings.TrimSpace(d.Resume), true
 	}
 	return strings.TrimSpace(d.Launch), false
@@ -665,11 +716,15 @@ func CheckModelLaunch(cfg *config.Config, job *store.Job) error {
 }
 
 // launchPinsModel reports whether the selected template can pass the job's model
-// as a CLI option. Resumed sessions inherit the model of the original session.
+// as a CLI option. A resumed session keeps the model it was started with, which is known
+// only for sessions the fleet recorded from a model-pinned launch (captured or inherited).
 func (d AgentDriver) launchPinsModel(job *store.Job, windows bool) bool {
 	tmpl, resume := d.selectLaunchTemplate(job)
-	if resume || strings.TrimSpace(job.Model) == "" {
+	if strings.TrimSpace(job.Model) == "" {
 		return false
+	}
+	if resume {
+		return job.SessionSource == store.SessionSourceCaptured || job.SessionSource == store.SessionSourceInherited
 	}
 	tokens := strings.Fields(tmpl)
 	optionEnd := shellOptionEndIndex
@@ -731,6 +786,7 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 	}
 	sessionID := strings.TrimSpace(job.SessionID)
 	usedPromptPlaceholder := false
+	idIndex := -1
 
 	var expanded []string
 	for i := 0; i < len(tokens); i++ {
@@ -754,17 +810,18 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 			tok = strings.ReplaceAll(tok, "{model}", shellQuote(model))
 		}
 		if strings.Contains(tok, "{workdir}") {
-			tok = strings.ReplaceAll(tok, "{workdir}", shellPath(workdir))
+			tok = strings.ReplaceAll(tok, "{workdir}", fleetShellPath(workdir))
 		}
 		if strings.Contains(tok, "{prompt_file}") {
 			usedPromptPlaceholder = true
-			tok = strings.ReplaceAll(tok, "{prompt_file}", shellPath(promptFile))
+			tok = strings.ReplaceAll(tok, "{prompt_file}", fleetShellPath(promptFile))
 		}
 		if strings.Contains(tok, "{session_id}") {
 			if sessionID == "" {
 				continue
 			}
 			tok = strings.ReplaceAll(tok, "{session_id}", shellQuote(sessionID))
+			idIndex = len(expanded)
 		}
 
 		expanded = append(expanded, tok)
@@ -778,10 +835,26 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 			effortToks = append(effortToks, shellQuote(a))
 		}
 	}
-	expanded = insertBeforeOptionEnd(expanded, effortToks, shellOptionEndIndex)
-
-	if allowSandbox && strings.TrimSpace(d.SandboxFlag) != "" {
-		expanded = append(expanded, strings.Fields(d.SandboxFlag)...)
+	var sandboxToks []string
+	if allowSandbox {
+		sandboxToks = strings.Fields(d.SandboxFlag)
+	}
+	if isResume && idIndex >= 1 {
+		// Options go before the session ID, and before the option that takes it as its value.
+		pos := idIndex
+		if pos > 1 && slices.Contains(resumeIDOptions(d.Name), expanded[pos-1]) {
+			pos--
+		}
+		if end := shellOptionEndIndex(expanded); end >= 1 && end < pos {
+			pos = end
+		}
+		expanded = slices.Insert(expanded, pos, append(effortToks, sandboxToks...)...)
+	} else {
+		expanded = insertBeforeOptionEnd(expanded, effortToks, shellOptionEndIndex)
+		expanded = append(expanded, sandboxToks...)
+	}
+	if isResume && d.ResumeStdinArg != "" && d.effectivePromptStyle() == PromptStyleStdin {
+		expanded = append(expanded, d.ResumeStdinArg)
 	}
 
 	cmd := strings.Join(expanded, " ")
@@ -790,17 +863,17 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 	switch d.effectivePromptStyle() {
 	case PromptStyleArgument:
 		if usedPromptPlaceholder {
-			cmd = fmt.Sprintf("%s </dev/null > %s 2>&1", cmd, shellPath(logFile))
+			cmd = fmt.Sprintf("%s </dev/null > %s 2>&1", cmd, fleetShellPath(logFile))
 		} else {
-			cmd = fmt.Sprintf(`%s "$(cat %s)" </dev/null > %s 2>&1`, cmd, shellPath(promptFile), shellPath(logFile))
+			cmd = fmt.Sprintf(`%s "$(cat %s)" </dev/null > %s 2>&1`, cmd, fleetShellPath(promptFile), fleetShellPath(logFile))
 		}
 	default:
 		// Codex always receives prompt.txt on stdin and must NEVER get `</dev/null`.
 		// Other stdin-style agents also receive prompt.txt on stdin unless their template used `{prompt_file}`.
 		if d.ForceStdinNoDevNull || !usedPromptPlaceholder {
-			cmd = fmt.Sprintf("%s < %s > %s 2>&1", cmd, shellPath(promptFile), shellPath(logFile))
+			cmd = fmt.Sprintf("%s < %s > %s 2>&1", cmd, fleetShellPath(promptFile), fleetShellPath(logFile))
 		} else {
-			cmd = fmt.Sprintf("%s </dev/null > %s 2>&1", cmd, shellPath(logFile))
+			cmd = fmt.Sprintf("%s </dev/null > %s 2>&1", cmd, fleetShellPath(logFile))
 		}
 	}
 	return cmd, nil
@@ -1078,6 +1151,16 @@ func shellPath(p string) string {
 		return `"$HOME"/` + shellQuote(rest)
 	}
 	return shellQuote(p)
+}
+
+// fleetShellPath is shellPath for the fleet's own files inside run.sh: `~` expands to the
+// transport's HOME saved in $qf_home, not to a HOME overridden by the agent's env.
+func fleetShellPath(p string) string {
+	if q := shellPath(p); strings.HasPrefix(q, `"$HOME"`) {
+		return `"$qf_home"` + strings.TrimPrefix(q, `"$HOME"`)
+	} else {
+		return q
+	}
 }
 
 // shellEnvValue formats an environment variable value for `export KEY=...` in POSIX sh.

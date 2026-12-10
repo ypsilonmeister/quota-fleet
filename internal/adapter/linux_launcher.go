@@ -27,6 +27,13 @@ const (
 	logFileName      = "agent.log"
 	errLogFileName   = "agent.err.log"
 
+	launchFileName      = "agent.launch"
+	launchTmpFileName   = "agent.launch.tmp"
+	sessionFileName     = "agent.session"
+	sessionTmpFileName  = "agent.session.tmp"
+	startFileName       = "agent.start"
+	rejectedLogFileName = "agent.resume-rejected.log"
+
 	defaultLogTailLines = 100
 	defaultLogMaxBytes  = 16 * 1024
 )
@@ -217,18 +224,37 @@ func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job 
 	if err != nil {
 		return LaunchInfo{}, err
 	}
-	runScript := BuildRunScript(workdir, runDir, spec.Driver, launchCmd)
+	plan := runPlan{
+		claim:   claimDigest(job),
+		command: launchCmd,
+		pinned:  spec.Driver.launchPinsModel(job, false),
+	}
+	if _, resume := spec.Driver.selectLaunchTemplate(job); resume {
+		plan.resume = true
+		if spec.Driver.ResumeRejectPrefix != "" {
+			fresh := *job
+			fresh.SessionID, fresh.SessionSource = "", ""
+			plan.fallbackCommand, err = spec.Driver.BuildLaunchCommand(&fresh, workdir, promptPath, logPath, spec.AllowSandbox)
+			if err != nil {
+				return LaunchInfo{}, err
+			}
+			plan.pinned = spec.Driver.launchPinsModel(&fresh, false)
+			plan.sessionID = strings.TrimSpace(job.SessionID)
+		}
+	}
+	runScript := buildRunScript(workdir, runDir, spec.Driver, plan)
 
 	promptB64 := base64.StdEncoding.EncodeToString([]byte(promptText))
 	scriptB64 := base64.StdEncoding.EncodeToString([]byte(runScript))
 
 	stageCmd := fmt.Sprintf(
-		"mkdir -p %s %s && rm -f %s %s %s && printf '%%s' %s | base64 -d > %s && printf '%%s' %s | base64 -d > %s && chmod 700 %s",
+		"mkdir -p %s %s && rm -f %s %s %s %s && printf '%%s' %s | base64 -d > %s && printf '%%s' %s | base64 -d > %s && chmod 700 %s",
 		shellPath(workdir),
 		shellPath(runDir),
 		shellPath(exitPath),
 		shellPath(exitTmpPath),
 		shellPath(pidPath),
+		shellPathList(runDir, launchFileName, launchTmpFileName, sessionFileName, sessionTmpFileName, startFileName, rejectedLogFileName),
 		shellQuote(promptB64),
 		shellPath(promptPath),
 		shellQuote(scriptB64),
@@ -440,6 +466,11 @@ func (l *linuxLauncher) CollectEvidence(ctx context.Context, host config.HostCon
 		}
 	}
 
+	// 5. Read run.sh's records of what it ran and which session it used (Issue #176).
+	if err := l.collectSessionRecords(ctx, host, job, runDir, &ev); err != nil {
+		return Evidence{}, err
+	}
+
 	return ev, nil
 }
 
@@ -476,30 +507,6 @@ func rateLimitRetryNote(retry int) string {
 	return fmt.Sprintf("[quota-fleet] This is automatic re-run %d of this job: the previous run stopped on a provider usage/rate limit (429). "+
 		"The working directory was kept, so it may contain partial changes or half-written output files (for example summary.md) from the previous run. "+
 		"Before starting, check `git status` and the existing files, keep valid partial work, overwrite incomplete outputs, and make sure every acceptance criterion is met.\n\n", retry)
-}
-
-// BuildRunScript generates the POSIX shell wrapper script (run.sh) that sets per-host env vars,
-// enters workdir, runs the agent command, atomically records the exit code to runDir/agent.exit, and exits.
-// If runDir is empty, it defaults to workdir.
-func BuildRunScript(workdir, runDir string, driver AgentDriver, launchCmd string) string {
-	if strings.TrimSpace(runDir) == "" {
-		runDir = workdir
-	}
-	exitPath := joinRemotePath(runDir, exitFileName)
-	exitTmpPath := joinRemotePath(runDir, exitTmpFileName)
-
-	var lines []string
-	lines = append(lines, "#!/bin/sh")
-	lines = append(lines, "set -u")
-	lines = append(lines, formatEnvExports(driver.Env)...)
-	lines = append(lines, fmt.Sprintf("cd %s || exit 1", shellPath(workdir)))
-	lines = append(lines, fmt.Sprintf("rm -f %s %s", shellPath(exitPath), shellPath(exitTmpPath)))
-	lines = append(lines, launchCmd)
-	lines = append(lines, "rc=$?")
-	lines = append(lines, fmt.Sprintf("printf '%%d\\n' \"$rc\" > %s && mv %s %s",
-		shellPath(exitTmpPath), shellPath(exitTmpPath), shellPath(exitPath)))
-	lines = append(lines, "exit \"$rc\"")
-	return strings.Join(lines, "\n") + "\n"
 }
 
 func filterPorcelainLines(stdout string) []string {

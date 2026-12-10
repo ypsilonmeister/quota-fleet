@@ -396,6 +396,7 @@ func (w *windowsLauncher) CollectEvidence(ctx context.Context, host config.HostC
 	ev := Evidence{
 		Artifacts:      make(map[string]bool, len(w.artifactFiles)),
 		CommandOutputs: make(map[string]string),
+		LaunchRecord:   LaunchRecordUnsupported,
 	}
 
 	// 1. Collect git status --porcelain and git diff --stat when workdir is a git repo/worktree.

@@ -1,0 +1,210 @@
+package adapter
+
+// Session resume support of the Linux launcher (Issue #176): run.sh records what it ran
+// (agent.launch) and the session ID of the run (agent.session), and CollectEvidence reads them.
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/store"
+)
+
+// runPlan is what run.sh runs for one attempt.
+type runPlan struct {
+	claim   string // claimDigest of the attempt
+	command string // resume or fresh invocation
+	resume  bool
+	// fallbackCommand is the fresh invocation run when the CLI rejects sessionID.
+	// Empty disables the fallback.
+	fallbackCommand string
+	sessionID       string
+	// pinned says whether the fresh invocation (command, or fallbackCommand on resume)
+	// passes the model.
+	pinned bool
+}
+
+// BuildRunScript generates the POSIX shell wrapper script (run.sh) that sets per-host env vars,
+// enters workdir, runs the agent command, atomically records the exit code to runDir/agent.exit, and exits.
+// If runDir is empty, it defaults to workdir.
+func BuildRunScript(workdir, runDir string, driver AgentDriver, launchCmd string) string {
+	return buildRunScript(workdir, runDir, driver, runPlan{command: launchCmd})
+}
+
+func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) string {
+	if strings.TrimSpace(runDir) == "" {
+		runDir = workdir
+	}
+	file := func(name string) string { return fleetShellPath(joinRemotePath(runDir, name)) }
+	logFile, exitFile, exitTmp := file(logFileName), file(exitFileName), file(exitTmpFileName)
+	launchFile, launchTmp := file(launchFileName), file(launchTmpFileName)
+	sessionFile, sessionTmp := file(sessionFileName), file(sessionTmpFileName)
+	startFile := file(startFileName)
+
+	pin := LaunchPinnedNo
+	if plan.pinned {
+		pin = LaunchPinnedYes
+	}
+	mode := LaunchModeFresh + " " + pin
+	if plan.resume {
+		mode = LaunchModeResume + " -"
+	}
+
+	lines := []string{"#!/bin/sh", "set -u", "qf_home=${HOME:?}"}
+	lines = append(lines, formatEnvExports(driver.Env)...)
+	lines = append(lines,
+		fmt.Sprintf("cd %s || exit 1", fleetShellPath(workdir)),
+		"qf_cwd_l=$PWD",
+		"qf_cwd_p=$(pwd -P)",
+		fmt.Sprintf("rm -f %s %s %s %s %s %s", exitFile, exitTmp, launchFile, launchTmp, sessionFile, sessionTmp),
+		// The launch record is written before each invocation; without it nothing is run.
+		fmt.Sprintf(`qf_launch() { printf '%%s %%s %%s\n' %s "$1" "$2" > %s && mv -f %s %s; }`,
+			shellQuote(plan.claim), launchTmp, launchTmp, launchFile),
+		"if qf_launch "+mode+"; then",
+		"true > "+startFile,
+		plan.command,
+		"rc=$?",
+		"else",
+		"echo 'quota-fleet: cannot record launch provenance; agent not started' >> "+logFile,
+		"rc=1",
+		"fi",
+	)
+	if plan.fallbackCommand != "" {
+		lines = append(lines,
+			fmt.Sprintf(`if [ "$rc" -eq 1 ] && [ -f %s ]; then`, startFile),
+			fmt.Sprintf(`last=$(tr -d '\r' < %s | awk 'NF { l = $0 } END { print l }')`, logFile),
+			`case "$last" in`,
+			fmt.Sprintf("%s*%s*)", shellQuote(driver.ResumeRejectPrefix), shellQuote(plan.sessionID)),
+			fmt.Sprintf("if qf_launch %s %s; then", LaunchModeFallback, pin),
+			fmt.Sprintf("mv -f %s %s", logFile, file(rejectedLogFileName)),
+			"true > "+startFile,
+			plan.fallbackCommand,
+			"rc=$?",
+			"fi",
+			";;",
+			"esac",
+			"fi",
+		)
+	}
+	if capture := sessionCaptureScript(driver, logFile, startFile); len(capture) > 0 {
+		lines = append(lines, capture...)
+		lines = append(lines,
+			fmt.Sprintf(`if printf '%%s %%s\n' %s "$qf_sid" > %s && mv -f %s %s; then :; else rm -f %s %s; fi`,
+				shellQuote(plan.claim), sessionTmp, sessionTmp, sessionFile, sessionFile, sessionTmp))
+	}
+	lines = append(lines,
+		fmt.Sprintf("printf '%%d\\n' \"$rc\" > %s && mv %s %s", exitTmp, exitTmp, exitFile),
+		"exit \"$rc\"")
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// sessionCaptureScript sets $qf_sid to the session ID of the run, or "-". It runs in the
+// agent's environment, so session files are looked up where the agent wrote them.
+func sessionCaptureScript(driver AgentDriver, logFile, startFile string) []string {
+	isUUID := "grep -E -x -q " + shellQuote(sessionUUIDPattern)
+	switch driver.SessionCapture {
+	case sessionCaptureCodex:
+		return []string{
+			fmt.Sprintf(`qf_sid=$(tr -d '\r' < %s | head -n 40 | sed -n 's/^session id: //p' | head -n 1)`, logFile),
+			fmt.Sprintf(`printf '%%s\n' "$qf_sid" | %s || qf_sid=-`, isUUID),
+		}
+	case sessionCaptureClaude:
+		glob := `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/*.jsonl`
+		if g := strings.TrimSpace(driver.SessionLogGlob); g != "" {
+			if !config.ValidSessionLogGlob(g) {
+				return nil
+			}
+			glob = g
+			if rest, ok := strings.CutPrefix(g, "~/"); ok {
+				glob = `"$HOME"/` + rest
+			}
+		}
+		return []string{
+			// A cwd that JSON would escape cannot be compared literally.
+			`case "$qf_cwd_l" in *'"'*|*'\'*|*[[:cntrl:]]*) qf_cwd_l= ;; esac`,
+			`case "$qf_cwd_p" in *'"'*|*'\'*|*[[:cntrl:]]*) qf_cwd_p= ;; esac`,
+			`qf_sid=-`,
+			`qf_n=0`,
+			`for qf_f in ` + glob + `; do`,
+			`[ -f "$qf_f" ] || continue`,
+			// A host keeps thousands of transcripts: drop older ones without a process each.
+			fmt.Sprintf(`[ "$qf_f" -ot %s ] && continue`, startFile),
+			fmt.Sprintf(`[ -n "$(find "$qf_f" -newer %s 2>/dev/null)" ] || continue`, startFile),
+			`qf_stem=${qf_f##*/}`,
+			`qf_stem=${qf_stem%.jsonl}`,
+			`printf '%s\n' "$qf_stem" | ` + isUUID + ` || continue`,
+			`qf_head=$(head -c 65536 "$qf_f" 2>/dev/null | tr -d '\000')`,
+			`case "$qf_head" in *"\"sessionId\":\"$qf_stem\""*) ;; *) continue ;; esac`,
+			`qf_hit=`,
+			`if [ -n "$qf_cwd_p" ]; then case "$qf_head" in *"\"cwd\":\"$qf_cwd_p\""*) qf_hit=1 ;; esac; fi`,
+			`if [ -n "$qf_cwd_l" ]; then case "$qf_head" in *"\"cwd\":\"$qf_cwd_l\""*) qf_hit=1 ;; esac; fi`,
+			`[ -n "$qf_hit" ] || continue`,
+			`qf_n=$((qf_n + 1))`,
+			`qf_found=$qf_stem`,
+			`done`,
+			// Two candidates cannot be told apart, so none is taken.
+			`if [ "$qf_n" -eq 1 ]; then qf_sid=$qf_found; fi`,
+		}
+	}
+	return nil
+}
+
+// shellPathList quotes the named files of dir for one transport command.
+func shellPathList(dir string, names ...string) string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = shellPath(joinRemotePath(dir, name))
+	}
+	return strings.Join(out, " ")
+}
+
+// collectSessionRecords fills ev from agent.launch and agent.session. Records written by
+// another attempt (the claim digest differs) are not used.
+func (l *linuxLauncher) collectSessionRecords(ctx context.Context, host config.HostConfig, job *store.Job, runDir string, ev *Evidence) error {
+	read := func(name string) (CommandResult, error) {
+		p := shellPath(joinRemotePath(runDir, name))
+		res, err := l.transport.Run(ctx, host, fmt.Sprintf("if [ -f %s ]; then cat < %s; else exit 42; fi", p, p))
+		if err != nil {
+			return res, fmt.Errorf("collect %s: %w", name, err)
+		}
+		return res, nil
+	}
+	res, err := read(launchFileName)
+	if err != nil {
+		return err
+	}
+	claim := claimDigest(job)
+	ev.LaunchRecord = LaunchRecordInvalid
+	switch {
+	case res.ExitCode == 42:
+		ev.LaunchRecord = LaunchRecordMissing
+	case res.ExitCode == 0:
+		f := strings.Fields(res.Stdout)
+		if len(f) != 3 || f[0] != claim {
+			break
+		}
+		fresh := (f[1] == LaunchModeFresh || f[1] == LaunchModeFallback) && (f[2] == LaunchPinnedYes || f[2] == LaunchPinnedNo)
+		if !fresh && !(f[1] == LaunchModeResume && f[2] == "-") {
+			break
+		}
+		ev.LaunchRecord, ev.LaunchMode = LaunchRecordOK, f[1]
+		if fresh {
+			ev.LaunchPinned = f[2]
+		}
+	}
+	if ev.LaunchRecord != LaunchRecordOK {
+		return nil
+	}
+	res, err = read(sessionFileName)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode == 0 {
+		if f := strings.Fields(res.Stdout); len(f) == 2 && f[0] == claim && sessionUUIDRe.MatchString(f[1]) {
+			ev.SessionID = f[1]
+		}
+	}
+	return nil
+}

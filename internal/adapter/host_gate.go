@@ -21,6 +21,11 @@ func launchOutcomeUnknown(operation string, err error) error {
 }
 
 func attemptDirName(job *store.Job) string {
+	return "attempt-" + claimDigest(job)
+}
+
+// claimDigest identifies an attempt by its claim token without writing the token itself.
+func claimDigest(job *store.Job) string {
 	digest := sha256.Sum256([]byte(job.ClaimedBy))
-	return fmt.Sprintf("attempt-%x", digest[:16])
+	return fmt.Sprintf("%x", digest[:16])
 }

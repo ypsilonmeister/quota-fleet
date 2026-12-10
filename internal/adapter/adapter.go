@@ -51,4 +51,28 @@ type Evidence struct {
 	ExitCode        int               `json:"exit_code"`
 	ExitCodeUnknown bool              `json:"exit_code_unknown,omitempty"`
 	Notes           []string          `json:"notes,omitempty"`
+
+	// LaunchRecord says whether run.sh's record of what it actually ran could be read
+	// (Issue #176). Empty when the adapter does not report it.
+	LaunchRecord string `json:"launch_record,omitempty"`
+	// LaunchMode and LaunchPinned are set only when LaunchRecord is LaunchRecordOK.
+	LaunchMode   string `json:"launch_mode,omitempty"`
+	LaunchPinned string `json:"launch_pinned,omitempty"`
+	// SessionID is the session ID recovered from this attempt, if any.
+	SessionID string `json:"session_id,omitempty"`
 }
+
+// Values of Evidence.LaunchRecord, LaunchMode and LaunchPinned.
+const (
+	LaunchRecordOK          = "ok"
+	LaunchRecordMissing     = "missing"
+	LaunchRecordInvalid     = "invalid"
+	LaunchRecordUnsupported = "unsupported"
+
+	LaunchModeFresh    = "fresh"
+	LaunchModeResume   = "resume"
+	LaunchModeFallback = "fallback"
+
+	LaunchPinnedYes = "pinned"
+	LaunchPinnedNo  = "unpinned"
+)

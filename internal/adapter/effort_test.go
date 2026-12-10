@@ -50,7 +50,7 @@ func TestBuildLaunchCommandEffort(t *testing.T) {
 			name:    "claude resume keeps effort, drops model",
 			agent:   "claude",
 			job:     store.Job{ID: 1, Agent: "claude", Model: "claude-opus-5-5", SessionID: "s1", Effort: "low"},
-			wantLin: `claude -p --resume 's1' --effort low < '/w/prompt.txt' > '/w/agent.log' 2>&1`,
+			wantLin: `claude -p --effort low --resume 's1' < '/w/prompt.txt' > '/w/agent.log' 2>&1`,
 			wantWin: `claude -p --resume s1 --effort low < prompt.txt > agent.log 2> agent.err.log`,
 		},
 	}

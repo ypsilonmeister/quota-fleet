@@ -245,8 +245,8 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 
 		for _, want := range []string{
 			"#!/bin/sh",
-			`cd "$HOME"/'agent-work/job-10' || exit 1`,
-			`claude -p --model 'claude-sonnet-4-6' --permission-mode bypassPermissions < "$HOME"/'agent-work/job-10/.fleet/runs/10/prompt.txt' > "$HOME"/'agent-work/job-10/.fleet/runs/10/agent.log' 2>&1`,
+			`cd "$qf_home"/'agent-work/job-10' || exit 1`,
+			`claude -p --model 'claude-sonnet-4-6' --permission-mode bypassPermissions < "$qf_home"/'agent-work/job-10/.fleet/runs/10/prompt.txt' > "$qf_home"/'agent-work/job-10/.fleet/runs/10/agent.log' 2>&1`,
 			`rc=$?`,
 			`agent-work/job-10/.fleet/runs/10/agent.exit.tmp`,
 			`agent-work/job-10/.fleet/runs/10/agent.exit`,
@@ -361,11 +361,11 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 		if !strings.Contains(promptText, "Summarize changes with $HOME and 'quotes'.") {
 			t.Errorf("promptText = %q", promptText)
 		}
-		wantCmd := `"$HOME"/'.local/bin/agy' --print "$(cat "$HOME"/'agent-work/job-12/.fleet/runs/12/prompt.txt')" </dev/null > "$HOME"/'agent-work/job-12/.fleet/runs/12/agent.log' 2>&1`
+		wantCmd := `"$HOME"/'.local/bin/agy' --print "$(cat "$qf_home"/'agent-work/job-12/.fleet/runs/12/prompt.txt')" </dev/null > "$qf_home"/'agent-work/job-12/.fleet/runs/12/agent.log' 2>&1`
 		if !strings.Contains(runSh, wantCmd) {
 			t.Errorf("agy run.sh missing expected launch line %q:\n%s", wantCmd, runSh)
 		}
-		if strings.Contains(runSh, "< \"$HOME\"/'agent-work/job-12/.fleet/runs/12/prompt.txt'") {
+		if strings.Contains(runSh, "< \"$qf_home\"/'agent-work/job-12/.fleet/runs/12/prompt.txt'") {
 			t.Errorf("agy run.sh must not pass prompt via stdin redirection:\n%s", runSh)
 		}
 		if strings.Contains(runSh, "Summarize changes") {
@@ -400,7 +400,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 		}
 
 		_, runSh := extractBase64Payloads(t, fake.Calls()[0].Command)
-		wantCmd := `"$HOME"/'.local/bin/agy' --model 'gemini-2.5-pro' --print "$(cat "$HOME"/'agent-work/job-13/.fleet/runs/13/prompt.txt')" </dev/null > "$HOME"/'agent-work/job-13/.fleet/runs/13/agent.log' 2>&1`
+		wantCmd := `"$HOME"/'.local/bin/agy' --model 'gemini-2.5-pro' --print "$(cat "$qf_home"/'agent-work/job-13/.fleet/runs/13/prompt.txt')" </dev/null > "$qf_home"/'agent-work/job-13/.fleet/runs/13/agent.log' 2>&1`
 		if !strings.Contains(runSh, wantCmd) {
 			t.Errorf("agy run.sh missing expected model launch line %q:\n%s", wantCmd, runSh)
 		}
@@ -433,7 +433,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			t.Fatalf("Launch agy stdin override: %v", err)
 		}
 		_, agyRunSh := extractBase64Payloads(t, fake.Calls()[0].Command)
-		wantAgy := `"$HOME"/'.local/bin/agy' --print < "$HOME"/'agent-work/job-14/.fleet/runs/14/prompt.txt' > "$HOME"/'agent-work/job-14/.fleet/runs/14/agent.log' 2>&1`
+		wantAgy := `"$HOME"/'.local/bin/agy' --print < "$qf_home"/'agent-work/job-14/.fleet/runs/14/prompt.txt' > "$qf_home"/'agent-work/job-14/.fleet/runs/14/agent.log' 2>&1`
 		if !strings.Contains(agyRunSh, wantAgy) {
 			t.Errorf("agy stdin override run.sh missing %q:\n%s", wantAgy, agyRunSh)
 		}
@@ -451,7 +451,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			t.Fatalf("Launch claude argument override: %v", err)
 		}
 		_, claudeRunSh := extractBase64Payloads(t, fake.Calls()[2].Command)
-		wantClaude := `claude -p --model 'claude-sonnet-4-6' --permission-mode bypassPermissions "$(cat "$HOME"/'agent-work/job-15/.fleet/runs/15/prompt.txt')" </dev/null > "$HOME"/'agent-work/job-15/.fleet/runs/15/agent.log' 2>&1`
+		wantClaude := `claude -p --model 'claude-sonnet-4-6' --permission-mode bypassPermissions "$(cat "$qf_home"/'agent-work/job-15/.fleet/runs/15/prompt.txt')" </dev/null > "$qf_home"/'agent-work/job-15/.fleet/runs/15/agent.log' 2>&1`
 		if !strings.Contains(claudeRunSh, wantClaude) {
 			t.Errorf("claude argument override run.sh missing %q:\n%s", wantClaude, claudeRunSh)
 		}
