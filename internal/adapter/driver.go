@@ -767,22 +767,39 @@ func (d AgentDriver) resumeNeedsModel(job *store.Job) bool {
 
 // withoutModelOptions drops a resume template's own model options, so that a managed resume
 // cannot run on a model other than the recorded one. `-m` is a model option of codex only.
-func (d AgentDriver) withoutModelOptions(tokens []string) []string {
-	end := shellOptionEndIndex(tokens)
+// In a POSIX command line an argument is a whole shell word (see shellOptionEndIndex), so a
+// quoted argument that only mentions a model option is kept; on Windows each token is one.
+func (d AgentDriver) withoutModelOptions(tokens []string, windows bool) []string {
+	// wordEnd returns the index after the last token of the argument starting at i.
+	wordEnd := func(i int) int {
+		j := i + 1
+		for !windows && j < len(tokens) && shellWordContinues(strings.Join(tokens[i:j], " ")) {
+			j++
+		}
+		return j
+	}
+	optionEnd := shellOptionEndIndex
+	if windows {
+		optionEnd = rawOptionEndIndex
+	}
+	end := optionEnd(tokens)
 	if end < 0 {
 		end = len(tokens)
 	}
 	out := []string{tokens[0]}
-	for i := 1; i < end; i++ {
-		t := strings.Trim(tokens[i], `"'`)
+	for i, next := 1, 0; i < end; i = next {
+		next = wordEnd(i)
+		t := strings.Trim(strings.Join(tokens[i:next], " "), `"'`)
 		switch {
 		case t == "--model" || (d.Name == "codex" && t == "-m"):
-			if i+1 < end && !strings.Contains(tokens[i+1], "{session_id}") {
-				i++
+			if next < end {
+				if after := wordEnd(next); !strings.Contains(strings.Join(tokens[next:after], " "), "{session_id}") {
+					next = after
+				}
 			}
 		case strings.HasPrefix(t, "--model=") || (d.Name == "codex" && strings.HasPrefix(t, "-m")):
 		default:
-			out = append(out, tokens[i])
+			out = append(out, tokens[i:next]...)
 		}
 	}
 	return append(out, tokens[end:]...)
@@ -820,7 +837,7 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 
 	model := strings.TrimSpace(job.Model)
 	if isResume && model != "" && managedResume(job) {
-		tokens = d.withoutModelOptions(tokens)
+		tokens = d.withoutModelOptions(tokens, false)
 	}
 	if isResume && !d.resumeNeedsModel(job) {
 		model = ""
@@ -948,7 +965,7 @@ func (d AgentDriver) BuildWindowsLaunchCommand(job *store.Job, workdir, promptFi
 
 	model := strings.TrimSpace(job.Model)
 	if isResume && model != "" && managedResume(job) {
-		tokens = d.withoutModelOptions(tokens)
+		tokens = d.withoutModelOptions(tokens, true)
 	}
 	if isResume && !d.resumeNeedsModel(job) {
 		model = ""

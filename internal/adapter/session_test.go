@@ -125,6 +125,31 @@ func TestManagedResumeModelMatchesRecord(t *testing.T) {
 	}
 }
 
+// Removing model options works on whole shell arguments: a quoted argument that mentions one is
+// passed through, and a quoted model value is removed entirely.
+func TestManagedResumeKeepsQuotedArguments(t *testing.T) {
+	for _, tc := range []struct{ agent, resume, want string }{
+		{"claude", "claude -p --append-system-prompt 'Explain --model usage' --model x --resume {session_id}",
+			"-p\n--append-system-prompt\nExplain --model usage\n--resume\n" + testSessionID},
+		{"claude", `claude -p --append-system-prompt "Explain --model=x usage" --model 'a b' --resume {session_id}`,
+			"-p\n--append-system-prompt\nExplain --model=x usage\n--resume\n" + testSessionID},
+		{"codex", `codex exec resume -c 'note=pass -m x here' -m "a b" --model='c d' {session_id}`,
+			"exec\nresume\n-c\nnote=pass -m x here\n--model\nm\n" + testSessionID},
+	} {
+		r := newSessionRun(t, tc.agent, `printf '%s\n' "$@" > "$FAKE_STATE/args"`+"\n", nil)
+		r.cfg.Agents[tc.agent] = config.AgentConfig{Resume: tc.resume}
+		job := resumeJob(tc.agent)
+		if _, err := r.a.Launch(context.Background(), job); err != nil {
+			t.Fatal(err)
+		}
+		waitForStatus(t, context.Background(), r.a, job, StateExited, 10*time.Second)
+		args, err := os.ReadFile(filepath.Join(r.state, "args"))
+		if err != nil || strings.TrimSpace(string(args)) != tc.want {
+			t.Errorf("%s: args %q, want %q (%v)", tc.resume, args, tc.want, err)
+		}
+	}
+}
+
 func TestResumeSelectionAndModelBinding(t *testing.T) {
 	d := resumeDriver(t, "codex", "linux", config.AgentConfig{Launch: "codex exec"})
 	for _, tc := range []struct {
