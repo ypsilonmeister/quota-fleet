@@ -946,8 +946,10 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 	if isResume && idIndex >= 1 {
 		// Options go before the session ID, and before the option that takes it as its value.
 		pos := idIndex
-		if pos > 1 && slices.Contains(resumeIDOptions(d.Name), expanded[pos-1]) {
-			pos--
+		if pos > 1 {
+			if flag, ok := shellWordValue(expanded[pos-1]); ok && slices.Contains(resumeIDOptions(d.Name), flag) {
+				pos--
+			}
 		}
 		if end := shellOptionEndIndex(expanded); end >= 1 && end < pos {
 			pos = end

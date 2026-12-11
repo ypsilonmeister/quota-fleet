@@ -125,6 +125,30 @@ func TestManagedResumeModelMatchesRecord(t *testing.T) {
 	}
 }
 
+// Injected options go before the resume flag however the template quotes it, so the session ID
+// stays its value.
+func TestResumeOptionsPrecedeQuotedResumeFlag(t *testing.T) {
+	for _, flag := range []string{`--re"sume"`, `'--resume'`, `\-r`} {
+		r := newSessionRun(t, "claude", `printf '%s\n' "$@" > "$FAKE_STATE/args"`+"\n", nil)
+		r.cfg.Agents["claude"] = config.AgentConfig{Resume: "claude -p " + flag + " {session_id}"}
+		job := resumeJob("claude")
+		job.Effort = "high"
+		if _, err := r.a.Launch(context.Background(), job); err != nil {
+			t.Fatal(err)
+		}
+		waitForStatus(t, context.Background(), r.a, job, StateExited, 10*time.Second)
+		resume := "--resume"
+		if flag == `\-r` {
+			resume = "-r"
+		}
+		want := "-p\n--effort\nhigh\n" + resume + "\n" + testSessionID
+		args, err := os.ReadFile(filepath.Join(r.state, "args"))
+		if err != nil || strings.TrimSpace(string(args)) != want {
+			t.Errorf("%s: args %q, want %q (%v)", flag, args, want, err)
+		}
+	}
+}
+
 // Removing model options works on whole shell arguments: a quoted argument that mentions one is
 // passed through, and a quoted model value is removed entirely.
 func TestManagedResumeKeepsQuotedArguments(t *testing.T) {
