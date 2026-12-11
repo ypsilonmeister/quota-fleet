@@ -149,6 +149,33 @@ func TestResumeOptionsPrecedeQuotedResumeFlag(t *testing.T) {
 	}
 }
 
+// The session ID reaches the CLI exactly, next to its resume flag and after the injected options,
+// whether the template leaves the placeholder unquoted or quotes it.
+func TestResumeQuotedSessionIDPlaceholder(t *testing.T) {
+	const hostile = `a'b"c$(echo x)` + "`echo y`" + `\$HOME`
+	for _, flag := range []string{"--resume", "-r", `--re"sume"`, `'--resume'`, `\-r`} {
+		for _, placeholder := range []string{"{session_id}", `"{session_id}"`, "'{session_id}'"} {
+			for _, id := range []string{testSessionID, hostile} {
+				r := newSessionRun(t, "claude", `printf '%s\n' "$@" > "$FAKE_STATE/args"`+"\n", nil)
+				r.cfg.Agents["claude"] = config.AgentConfig{Resume: "claude -p " + flag + " " + placeholder, SandboxFlag: "--x"}
+				job := resumeJob("claude")
+				job.Effort = "high"
+				job.SessionID, job.SessionSource = id, "" // an API ID is passed as is
+				r.run(job)
+				name, ok := shellWordValue(flag)
+				if !ok {
+					t.Fatalf("flag %s", flag)
+				}
+				want := "-p\n--effort\nhigh\n--x\n" + name + "\n" + id
+				args, err := os.ReadFile(filepath.Join(r.state, "args"))
+				if err != nil || strings.TrimSpace(string(args)) != want {
+					t.Errorf("%s %s: args %q, want %q (%v)", flag, placeholder, args, want, err)
+				}
+			}
+		}
+	}
+}
+
 // Removing model options works on whole shell arguments: a quoted argument that mentions one is
 // passed through, and a quoted model value is removed entirely.
 func TestManagedResumeKeepsQuotedArguments(t *testing.T) {

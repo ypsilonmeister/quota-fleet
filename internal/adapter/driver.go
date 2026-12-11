@@ -422,30 +422,54 @@ func shellOptionEndIndex(tokens []string) int {
 // shellWordContinues reports whether a shell word that ends where text ends would go on past a
 // following space: an open single or double quote, or a trailing backslash that escapes it.
 func shellWordContinues(text string) bool {
-	inSingle, inDouble := false, false
+	quote, escaped := shellQuoteState(text)
+	return quote != 0 || escaped
+}
+
+// shellQuoteState returns the POSIX shell quoting in effect where text ends: the open quote
+// character (`'` or `"`, 0 when unquoted) and whether a trailing backslash escapes what follows.
+func shellQuoteState(text string) (quote byte, escaped bool) {
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		switch {
-		case inSingle:
+		case quote == '\'':
 			if c == '\'' {
-				inSingle = false
+				quote = 0
 			}
 		case c == '\\':
 			if i+1 >= len(text) {
-				return true
+				return quote, true
 			}
 			i++
-		case inDouble:
+		case quote == '"':
 			if c == '"' {
-				inDouble = false
+				quote = 0
 			}
-		case c == '\'':
-			inSingle = true
-		case c == '"':
-			inDouble = true
+		case c == '\'' || c == '"':
+			quote = c
 		}
 	}
-	return inSingle || inDouble
+	return quote, false
+}
+
+// expandSessionID replaces each {session_id} in token so that the shell yields exactly id,
+// whether the template leaves the placeholder unquoted or puts it in single or double quotes.
+// preceding is the command line before token, which may have left a quote open.
+func expandSessionID(preceding, token, id string) string {
+	parts := strings.Split(token, "{session_id}")
+	out := parts[0]
+	for _, rest := range parts[1:] {
+		switch quote, _ := shellQuoteState(preceding + " " + out); quote {
+		case '\'':
+			out += strings.ReplaceAll(id, "'", `'\''`)
+		case '"':
+			out += strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(id)
+		default:
+			out += shellQuote(id)
+		}
+		out += rest
+	}
+	return out
 }
 
 // isShellOptionEnd reports whether a word of a POSIX shell command line (run.sh) becomes the
@@ -921,7 +945,7 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 			if sessionID == "" {
 				continue
 			}
-			tok = strings.ReplaceAll(tok, "{session_id}", shellQuote(sessionID))
+			tok = expandSessionID(strings.Join(expanded, " "), tok, sessionID)
 			idIndex = len(expanded)
 		}
 
