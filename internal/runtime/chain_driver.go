@@ -3,11 +3,13 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"time"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/admission"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
@@ -254,6 +256,9 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 				StopDetail: fmt.Sprintf("%s step: %v", planned.NextStep, reject)}
 			params.StopOverride = &stop
 		} else {
+			if err := d.inheritSession(ctx, runID, planned.NextStep, &w.Params); err != nil {
+				return err
+			}
 			params.Next = &w
 		}
 	}
@@ -277,6 +282,42 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 	default:
 		d.logger.Printf("chain driver: run %s is %s %s", runID, res.Run.Status, res.Run.StopReason)
 	}
+	return nil
+}
+
+// inheritSession lets a fix step continue the session of the job it fixes (Issue #176).
+// Only a session started with the same agent, host and model is taken over.
+func (d *ChainDriver) inheritSession(ctx context.Context, runID string, step string, p *store.CreateJobParams) error {
+	var lineage []string
+	switch step {
+	case store.ChainStepFix:
+		lineage = []string{store.ChainStepImplement, store.ChainStepFix}
+	case store.ChainStepDesignFix:
+		lineage = []string{store.ChainStepDesign, store.ChainStepDesignFix}
+	default:
+		return nil
+	}
+	prev, err := d.store.LatestChainLineageJob(ctx, runID, lineage...)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if prev.SessionID == "" ||
+		(prev.SessionSource != store.SessionSourceCaptured && prev.SessionSource != store.SessionSourceInherited) ||
+		prev.Agent != p.Agent || prev.Host != p.Host || prev.Model != p.Model ||
+		(p.Model != "" && prev.LaunchedModel != p.Model) {
+		return nil
+	}
+	var host config.HostConfig
+	if d.config != nil {
+		host = d.config.Hosts[p.Host]
+	}
+	if driver, err := adapter.ResolveDriver(d.config, host, p.Agent); err != nil || driver.Resume == "" {
+		return nil
+	}
+	p.SessionID, p.SessionSource = prev.SessionID, store.SessionSourceInherited
 	return nil
 }
 

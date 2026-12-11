@@ -98,7 +98,9 @@ type Job struct {
 	Pool               string
 	AltPools           []string
 	SessionID          string
-	CreatedBy          string
+	// SessionSource says where SessionID came from (see the SessionSource constants).
+	SessionSource string
+	CreatedBy     string
 
 	// Selector record (docs/19). Empty when the Selector did not run (mode off).
 	SelectedAgent   string
@@ -124,6 +126,17 @@ type Job struct {
 	// OnRateLimit is the per-job rate-limit policy: "" (config default), "requeue" or "fail".
 	OnRateLimit string
 }
+
+// Values of jobs.session_source (Issue #176). Empty means unset, or an ID given through the API.
+const (
+	// SessionSourceCaptured: recovered from this job's own model-pinned fresh launch.
+	SessionSourceCaptured = "captured"
+	// SessionSourceCapturedUnpinned: recovered from this job's own fresh launch that did
+	// not pass a model. It is only used to resume the same job.
+	SessionSourceCapturedUnpinned = "captured_unpinned"
+	// SessionSourceInherited: taken from the preceding job of the same chain lineage.
+	SessionSourceInherited = "inherited"
+)
 
 // Per-job rate-limit policies (jobs.on_rate_limit, Issue #56).
 const (
@@ -158,6 +171,7 @@ type CreateJobParams struct {
 	Pool               string        `json:"pool,omitempty"`
 	AltPools           []string      `json:"alt_pools,omitempty"`
 	SessionID          string        `json:"session_id,omitempty"`
+	SessionSource      string        `json:"session_source,omitempty"`
 	CreatedBy          string        `json:"created_by,omitempty"`
 
 	SelectedAgent   string `json:"selected_agent,omitempty"`

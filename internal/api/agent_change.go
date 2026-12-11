@@ -32,12 +32,16 @@ type heldAgentChangeResponse struct {
 	Job           *JobDTO     `json:"job,omitempty"`
 	ReleaseReason string      `json:"release_reason"`
 	ChangeID      int64       `json:"change_id,omitempty"`
+	// SessionDiscarded is set when the change dropped the job's recorded agent session.
+	SessionDiscarded bool `json:"session_discarded,omitempty"`
 }
 
 type queuedAgentChangeResponse struct {
 	Job          *JobDTO          `json:"job"`
 	GateDecision *GateDecisionDTO `json:"gate_decision,omitempty"`
 	ChangeID     int64            `json:"change_id,omitempty"`
+	// SessionDiscarded is set when the change dropped the job's recorded agent session.
+	SessionDiscarded bool `json:"session_discarded,omitempty"`
 }
 
 func readAgentChange(w http.ResponseWriter, r *http.Request) (agentChangeRequest, bool) {
@@ -96,7 +100,7 @@ func (s *Server) handleReassignHeldJob(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := heldAgentChangeResponse{
 		Held: toHeldJobDTO(out.Held, s.nowFn()), Released: out.Released,
-		ReleaseReason: out.ReleaseReason, ChangeID: out.ChangeID,
+		ReleaseReason: out.ReleaseReason, ChangeID: out.ChangeID, SessionDiscarded: out.SessionDiscarded,
 	}
 	if out.Released {
 		resp.Job = toJobDTO(out.Job)
@@ -124,7 +128,7 @@ func (s *Server) handleReassignQueuedJob(w http.ResponseWriter, r *http.Request)
 		s.writeTransitionError(w, r, id, fmt.Errorf("%w: job %d is %s or has already executed", store.ErrConflict, id, job.Status))
 		return
 	}
-	params := store.CreateJobParams{Host: job.Host, SessionID: job.SessionID, ParentID: job.ParentID}
+	params := store.CreateJobParams{Host: job.Host, SessionID: job.SessionID, SessionSource: job.SessionSource, ParentID: job.ParentID}
 	change, status, err := s.prepareAgentChange(ctx, req, job.AgentTarget(), params, job.ChainRunID, job.ChainSeq, "", id)
 	if err != nil {
 		if status != 0 {
@@ -147,6 +151,7 @@ func (s *Server) handleReassignQueuedJob(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, queuedAgentChangeResponse{
 		Job: toJobDTO(out.Job), GateDecision: toGateDecisionDTO(out.Gate), ChangeID: out.ChangeID,
+		SessionDiscarded: out.SessionDiscarded,
 	})
 }
 
@@ -188,6 +193,10 @@ func (s *Server) prepareAgentChange(ctx context.Context, req agentChangeRequest,
 	target.Agent = req.Agent
 	if req.Model != nil {
 		target.Model = strings.TrimSpace(*req.Model)
+	}
+	// A session recorded by the fleet is dropped with the old agent or model.
+	if store.DiscardsSession(params.SessionSource, from, target) {
+		params.SessionID, params.SessionSource = "", ""
 	}
 	if target.Agent != from.Agent {
 		if req.Model == nil || target.Model == "" {

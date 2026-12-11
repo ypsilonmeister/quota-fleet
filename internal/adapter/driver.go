@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -36,7 +37,21 @@ type AgentDriver struct {
 	Env                 map[string]string
 	ForceStdinNoDevNull bool
 	WindowsStdinArg     string
+	// ResumeRejectPrefix is the line prefix of the CLI diagnostic that says the session
+	// could not be opened; run.sh then starts a fresh run (Issue #176). Empty disables it.
+	ResumeRejectPrefix string
+	// ResumeStdinArg is the trailing argument that makes the built-in resume template read
+	// the prompt from stdin. It is empty for templates configured in fleet.yaml.
+	ResumeStdinArg string
+	// SessionCapture selects how run.sh recovers the session ID of a run.
+	SessionCapture string
 }
+
+// Session capture methods (AgentDriver.SessionCapture).
+const (
+	sessionCaptureClaude = "claude_project_file"
+	sessionCaptureCodex  = "codex_log_header"
+)
 
 // defaultDriverSpec provides minimal fallback metadata for the 3 built-in agent families
 // (claude, codex, agy). Config values in fleet.yaml always override these fields.
@@ -49,15 +64,22 @@ type defaultDriverSpec struct {
 	promptStyle         PromptStyle
 	forceStdinNoDevNull bool
 	windowsStdinArg     string
+	resumeRejectPrefix  string
+	resumeStdinArg      string
+	// resumeLinuxOnly keeps the built-in resume template off Windows hosts, which have
+	// no fallback to a fresh run.
+	resumeLinuxOnly bool
+	sessionCapture  string
 }
 
 var builtinDriverDefaults = map[string]defaultDriverSpec{
 	"claude": {
-		preflight:      "claude --version",
-		launch:         "claude -p --model {model}",
-		resume:         "claude -p --resume {session_id}",
-		sessionLogGlob: "~/.claude/projects/*/*.jsonl",
-		promptStyle:    PromptStyleStdin,
+		preflight:          "claude --version",
+		launch:             "claude -p --model {model}",
+		resume:             "claude -p --resume {session_id}",
+		promptStyle:        PromptStyleStdin,
+		resumeRejectPrefix: "No conversation found with session ID: ",
+		sessionCapture:     sessionCaptureClaude,
 	},
 	"codex": {
 		preflight:           "codex --version",
@@ -66,6 +88,11 @@ var builtinDriverDefaults = map[string]defaultDriverSpec{
 		promptStyle:         PromptStyleStdin,
 		forceStdinNoDevNull: true,
 		windowsStdinArg:     "-",
+		resume:              "codex exec resume --skip-git-repo-check {session_id}",
+		resumeRejectPrefix:  "Error: thread/resume: thread/resume failed: no rollout found for thread id ",
+		resumeStdinArg:      "-",
+		resumeLinuxOnly:     true,
+		sessionCapture:      sessionCaptureCodex,
 	},
 	"agy": {
 		preflight:   "agy --version",
@@ -90,7 +117,12 @@ func ResolveDriver(cfg *config.Config, host config.HostConfig, agentName string)
 	if def, ok := builtinDriverDefaults[name]; ok {
 		drv.Preflight = def.preflight
 		drv.Launch = def.launch
-		drv.Resume = def.resume
+		if !def.resumeLinuxOnly || !isWindowsHost(host) {
+			drv.Resume = def.resume
+			drv.ResumeStdinArg = def.resumeStdinArg
+		}
+		drv.ResumeRejectPrefix = def.resumeRejectPrefix
+		drv.SessionCapture = def.sessionCapture
 		drv.SessionLogGlob = def.sessionLogGlob
 		if def.promptStyle != "" {
 			drv.PromptStyle = def.promptStyle
@@ -109,6 +141,10 @@ func ResolveDriver(cfg *config.Config, host config.HostConfig, agentName string)
 			}
 			if strings.TrimSpace(ac.Resume) != "" {
 				drv.Resume = strings.TrimSpace(ac.Resume)
+				drv.ResumeStdinArg = ""
+			}
+			if ac.ResumeRejectPrefix != "" {
+				drv.ResumeRejectPrefix = ac.ResumeRejectPrefix
 			}
 			if strings.TrimSpace(ac.SessionLogGlob) != "" {
 				drv.SessionLogGlob = strings.TrimSpace(ac.SessionLogGlob)
@@ -386,30 +422,54 @@ func shellOptionEndIndex(tokens []string) int {
 // shellWordContinues reports whether a shell word that ends where text ends would go on past a
 // following space: an open single or double quote, or a trailing backslash that escapes it.
 func shellWordContinues(text string) bool {
-	inSingle, inDouble := false, false
+	quote, escaped := shellQuoteState(text)
+	return quote != 0 || escaped
+}
+
+// shellQuoteState returns the POSIX shell quoting in effect where text ends: the open quote
+// character (`'` or `"`, 0 when unquoted) and whether a trailing backslash escapes what follows.
+func shellQuoteState(text string) (quote byte, escaped bool) {
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		switch {
-		case inSingle:
+		case quote == '\'':
 			if c == '\'' {
-				inSingle = false
+				quote = 0
 			}
 		case c == '\\':
 			if i+1 >= len(text) {
-				return true
+				return quote, true
 			}
 			i++
-		case inDouble:
+		case quote == '"':
 			if c == '"' {
-				inDouble = false
+				quote = 0
 			}
-		case c == '\'':
-			inSingle = true
-		case c == '"':
-			inDouble = true
+		case c == '\'' || c == '"':
+			quote = c
 		}
 	}
-	return inSingle || inDouble
+	return quote, false
+}
+
+// expandSessionID replaces each {session_id} in token so that the shell yields exactly id,
+// whether the template leaves the placeholder unquoted or puts it in single or double quotes.
+// preceding is the command line before token, which may have left a quote open.
+func expandSessionID(preceding, token, id string) string {
+	parts := strings.Split(token, "{session_id}")
+	out := parts[0]
+	for _, rest := range parts[1:] {
+		switch quote, _ := shellQuoteState(preceding + " " + out); quote {
+		case '\'':
+			out += strings.ReplaceAll(id, "'", `'\''`)
+		case '"':
+			out += strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(id)
+		default:
+			out += shellQuote(id)
+		}
+		out += rest
+	}
+	return out
 }
 
 // isShellOptionEnd reports whether a word of a POSIX shell command line (run.sh) becomes the
@@ -425,20 +485,32 @@ func isShellOptionEnd(word string) bool {
 // (unquoted or double-quoted `$` / backquote, unquoted glob characters) or has unbalanced quotes,
 // so such a word is never taken for `--`.
 func shellWordValue(word string) (string, bool) {
+	v, literal, ok := unquoteShellWord(word)
+	if !ok || !literal {
+		return "", false
+	}
+	return v, true
+}
+
+// unquoteShellWord applies POSIX quote removal to a single word. literal is false when part of the
+// value is decided only at run time; such characters are kept as written. ok is false for
+// unbalanced quotes or a trailing backslash.
+func unquoteShellWord(word string) (value string, literal, ok bool) {
 	var b strings.Builder
+	literal = true
 	for i := 0; i < len(word); i++ {
 		c := word[i]
 		switch c {
 		case '\\':
 			if i+1 >= len(word) {
-				return "", false
+				return "", false, false
 			}
 			i++
 			b.WriteByte(word[i])
 		case '\'':
 			j := strings.IndexByte(word[i+1:], '\'')
 			if j < 0 {
-				return "", false
+				return "", false, false
 			}
 			b.WriteString(word[i+1 : i+1+j])
 			i += 1 + j
@@ -451,7 +523,7 @@ func shellWordValue(word string) (string, bool) {
 					break
 				}
 				if d == '$' || d == '`' {
-					return "", false
+					literal = false
 				}
 				if d == '\\' && i+1 < len(word) && strings.IndexByte("$`\"\\\n", word[i+1]) >= 0 {
 					i++
@@ -460,15 +532,16 @@ func shellWordValue(word string) (string, bool) {
 				b.WriteByte(d)
 			}
 			if !closed {
-				return "", false
+				return "", false, false
 			}
 		case '$', '`', '*', '?', '[', '~', '{':
-			return "", false
+			literal = false
+			b.WriteByte(c)
 		default:
 			b.WriteByte(c)
 		}
 	}
-	return b.String(), true
+	return b.String(), literal, true
 }
 
 // CheckEffort reports why this driver cannot pass job.Effort to the agent CLI on launch, or nil
@@ -628,10 +701,25 @@ func commandBaseName(exe string) string {
 	return exe
 }
 
+// sessionUUIDPattern is the session ID format both CLIs use (also given to `grep -E` in run.sh).
+const sessionUUIDPattern = `[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}`
+
+var sessionUUIDRe = regexp.MustCompile("^" + sessionUUIDPattern + "$")
+
+// resumeIDOptions lists the options of an agent's CLI that take the session ID as their value.
+func resumeIDOptions(agentName string) []string {
+	if strings.TrimSpace(agentName) == "claude" {
+		return []string{"--resume", "-r"}
+	}
+	return nil
+}
+
 // selectLaunchTemplate chooses the resume template when job.SessionID is set and the driver
-// supports resume, otherwise falling back to the standard launch template.
+// supports resume, otherwise falling back to the standard launch template. An ID recorded by
+// the fleet must also look like a session ID; IDs given through the API are passed as is.
 func (d AgentDriver) selectLaunchTemplate(job *store.Job) (string, bool) {
-	if job != nil && strings.TrimSpace(job.SessionID) != "" && strings.TrimSpace(d.Resume) != "" {
+	if job != nil && strings.TrimSpace(job.SessionID) != "" && strings.TrimSpace(d.Resume) != "" &&
+		(job.SessionSource == "" || sessionUUIDRe.MatchString(strings.TrimSpace(job.SessionID))) {
 		return strings.TrimSpace(d.Resume), true
 	}
 	return strings.TrimSpace(d.Launch), false
@@ -665,11 +753,15 @@ func CheckModelLaunch(cfg *config.Config, job *store.Job) error {
 }
 
 // launchPinsModel reports whether the selected template can pass the job's model
-// as a CLI option. Resumed sessions inherit the model of the original session.
+// as a CLI option. A resumed session keeps the model it was started with, which is known
+// only for sessions the fleet recorded from a model-pinned launch (captured or inherited).
 func (d AgentDriver) launchPinsModel(job *store.Job, windows bool) bool {
 	tmpl, resume := d.selectLaunchTemplate(job)
-	if resume || strings.TrimSpace(job.Model) == "" {
+	if strings.TrimSpace(job.Model) == "" {
 		return false
+	}
+	if resume {
+		return job.SessionSource == store.SessionSourceCaptured || job.SessionSource == store.SessionSourceInherited
 	}
 	tokens := strings.Fields(tmpl)
 	optionEnd := shellOptionEndIndex
@@ -697,10 +789,95 @@ func (d AgentDriver) launchPinsModel(job *store.Job, windows bool) bool {
 	return pinned
 }
 
+// managedResume reports whether the fleet bound the job's session to job.Model, so a resume
+// of it is recorded as running that model.
+func managedResume(job *store.Job) bool {
+	return job.SessionSource == store.SessionSourceCaptured || job.SessionSource == store.SessionSourceInherited
+}
+
+// resumeNeedsModel reports whether a resume has to pass the model again. `codex exec resume`
+// without --model runs the turn on the CLI's configured default instead of the session's model
+// (verified with codex 0.175.0; claude keeps the session's model).
+func (d AgentDriver) resumeNeedsModel(job *store.Job) bool {
+	return d.Name == "codex" && managedResume(job)
+}
+
+// valueOptions lists, per agent, the CLI options whose next argument is their value even when it
+// looks like a model option (`claude --help`, `codex exec resume --help`). Model options are
+// not listed.
+var valueOptions = map[string][]string{
+	"claude": {
+		"--add-dir", "--agent", "--agents", "--allowedTools", "--allowed-tools", "--append-system-prompt",
+		"--append-system-prompt-file", "--autocompact", "--betas", "--debug-file", "--disallowedTools",
+		"--disallowed-tools", "--effort", "--fallback-model", "--file", "--input-format", "--json-schema",
+		"--max-budget-usd", "--max-turns", "--mcp-config", "-n", "--name", "--output-format",
+		"--permission-mode", "--permission-prompt-tool", "--permission-prompts", "--plugin-dir",
+		"--plugin-url", "--session-id", "--setting-sources", "--settings", "--system-prompt",
+		"--system-prompt-file", "--system-prompt-snapshot", "--tools",
+	},
+	"codex": {
+		"--add-dir", "-a", "--ask-for-approval", "-C", "--cd", "-c", "--config", "--color",
+		"--cyber-access-program", "--disable", "--enable", "-i", "--image", "--local-provider",
+		"-o", "--output-last-message", "--output-schema", "-p", "--profile", "-s", "--sandbox",
+		"--thread-source",
+	},
+}
+
+// withoutModelOptions drops a resume template's own model options, so that a managed resume
+// cannot run on a model other than the recorded one. `-m` is a model option of codex only.
+// In a POSIX command line an argument is a whole shell word (see shellOptionEndIndex) and is
+// classified by its value after quote removal (`--mo"del"=x` is a model option), so a quoted
+// argument that only mentions a model option is kept; on Windows each token is one.
+// The value of another option (valueOptions) is kept whatever it looks like.
+func (d AgentDriver) withoutModelOptions(tokens []string, windows bool) []string {
+	// wordEnd returns the index after the last token of the argument starting at i.
+	wordEnd := func(i int) int {
+		j := i + 1
+		for !windows && j < len(tokens) && shellWordContinues(strings.Join(tokens[i:j], " ")) {
+			j++
+		}
+		return j
+	}
+	optionEnd := shellOptionEndIndex
+	if windows {
+		optionEnd = rawOptionEndIndex
+	}
+	end := optionEnd(tokens)
+	if end < 0 {
+		end = len(tokens)
+	}
+	out := []string{tokens[0]}
+	for i, next := 1, 0; i < end; i = next {
+		next = wordEnd(i)
+		word := strings.Join(tokens[i:next], " ")
+		t := strings.Trim(word, `"'`)
+		if v, _, ok := unquoteShellWord(word); ok && !windows {
+			t = v
+		}
+		switch {
+		case slices.Contains(valueOptions[d.Name], t) && next < end:
+			next = wordEnd(next)
+			out = append(out, tokens[i:next]...)
+		case t == "--model" || (d.Name == "codex" && t == "-m"):
+			if next < end {
+				if after := wordEnd(next); !strings.Contains(strings.Join(tokens[next:after], " "), "{session_id}") {
+					next = after
+				}
+			}
+		case strings.HasPrefix(t, "--model=") || (d.Name == "codex" && strings.HasPrefix(t, "-m")):
+		default:
+			out = append(out, tokens[i:next]...)
+		}
+	}
+	return append(out, tokens[end:]...)
+}
+
 // BuildLaunchCommand constructs the agent invocation line placed inside run.sh.
 // It applies per-host command overrides, template placeholders ({model}, {workdir}, {prompt_file}, {session_id}),
 // conditional sandbox_flag attachment, and stdin/stdout redirections.
-// On resume (when job.SessionID is set and Resume is configured), --model/-m flags are omitted.
+// On resume (when job.SessionID is set and Resume is configured), --model {model} is omitted,
+// except where resumeNeedsModel reports that the CLI would otherwise switch models. A managed
+// resume also drops the template's other model options.
 //
 // Codex gotcha (design §5): Codex reads its prompt from stdin via `< prompt.txt` and MUST NOT
 // have `</dev/null` appended (which would override stdin and feed an empty prompt).
@@ -726,11 +903,15 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 	}
 
 	model := strings.TrimSpace(job.Model)
-	if isResume {
+	if isResume && model != "" && managedResume(job) {
+		tokens = d.withoutModelOptions(tokens, false)
+	}
+	if isResume && !d.resumeNeedsModel(job) {
 		model = ""
 	}
 	sessionID := strings.TrimSpace(job.SessionID)
 	usedPromptPlaceholder := false
+	idIndex := -1
 
 	var expanded []string
 	for i := 0; i < len(tokens); i++ {
@@ -754,17 +935,18 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 			tok = strings.ReplaceAll(tok, "{model}", shellQuote(model))
 		}
 		if strings.Contains(tok, "{workdir}") {
-			tok = strings.ReplaceAll(tok, "{workdir}", shellPath(workdir))
+			tok = strings.ReplaceAll(tok, "{workdir}", fleetShellPath(workdir))
 		}
 		if strings.Contains(tok, "{prompt_file}") {
 			usedPromptPlaceholder = true
-			tok = strings.ReplaceAll(tok, "{prompt_file}", shellPath(promptFile))
+			tok = strings.ReplaceAll(tok, "{prompt_file}", fleetShellPath(promptFile))
 		}
 		if strings.Contains(tok, "{session_id}") {
 			if sessionID == "" {
 				continue
 			}
-			tok = strings.ReplaceAll(tok, "{session_id}", shellQuote(sessionID))
+			tok = expandSessionID(strings.Join(expanded, " "), tok, sessionID)
+			idIndex = len(expanded)
 		}
 
 		expanded = append(expanded, tok)
@@ -778,10 +960,31 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 			effortToks = append(effortToks, shellQuote(a))
 		}
 	}
-	expanded = insertBeforeOptionEnd(expanded, effortToks, shellOptionEndIndex)
-
-	if allowSandbox && strings.TrimSpace(d.SandboxFlag) != "" {
-		expanded = append(expanded, strings.Fields(d.SandboxFlag)...)
+	var sandboxToks []string
+	if allowSandbox {
+		sandboxToks = strings.Fields(d.SandboxFlag)
+	}
+	if isResume && model != "" {
+		effortToks = append([]string{"--model", shellQuote(model)}, effortToks...)
+	}
+	if isResume && idIndex >= 1 {
+		// Options go before the session ID, and before the option that takes it as its value.
+		pos := idIndex
+		if pos > 1 {
+			if flag, ok := shellWordValue(expanded[pos-1]); ok && slices.Contains(resumeIDOptions(d.Name), flag) {
+				pos--
+			}
+		}
+		if end := shellOptionEndIndex(expanded); end >= 1 && end < pos {
+			pos = end
+		}
+		expanded = slices.Insert(expanded, pos, append(effortToks, sandboxToks...)...)
+	} else {
+		expanded = insertBeforeOptionEnd(expanded, effortToks, shellOptionEndIndex)
+		expanded = append(expanded, sandboxToks...)
+	}
+	if isResume && d.ResumeStdinArg != "" && d.effectivePromptStyle() == PromptStyleStdin {
+		expanded = append(expanded, d.ResumeStdinArg)
 	}
 
 	cmd := strings.Join(expanded, " ")
@@ -790,17 +993,17 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 	switch d.effectivePromptStyle() {
 	case PromptStyleArgument:
 		if usedPromptPlaceholder {
-			cmd = fmt.Sprintf("%s </dev/null > %s 2>&1", cmd, shellPath(logFile))
+			cmd = fmt.Sprintf("%s </dev/null > %s 2>&1", cmd, fleetShellPath(logFile))
 		} else {
-			cmd = fmt.Sprintf(`%s "$(cat %s)" </dev/null > %s 2>&1`, cmd, shellPath(promptFile), shellPath(logFile))
+			cmd = fmt.Sprintf(`%s "$(cat %s)" </dev/null > %s 2>&1`, cmd, fleetShellPath(promptFile), fleetShellPath(logFile))
 		}
 	default:
 		// Codex always receives prompt.txt on stdin and must NEVER get `</dev/null`.
 		// Other stdin-style agents also receive prompt.txt on stdin unless their template used `{prompt_file}`.
 		if d.ForceStdinNoDevNull || !usedPromptPlaceholder {
-			cmd = fmt.Sprintf("%s < %s > %s 2>&1", cmd, shellPath(promptFile), shellPath(logFile))
+			cmd = fmt.Sprintf("%s < %s > %s 2>&1", cmd, fleetShellPath(promptFile), fleetShellPath(logFile))
 		} else {
-			cmd = fmt.Sprintf("%s </dev/null > %s 2>&1", cmd, shellPath(logFile))
+			cmd = fmt.Sprintf("%s </dev/null > %s 2>&1", cmd, fleetShellPath(logFile))
 		}
 	}
 	return cmd, nil
@@ -809,7 +1012,7 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 // BuildWindowsLaunchCommand constructs the agent invocation line placed inside agent-run.cmd.
 // It uses the same config-driven driver fields as BuildLaunchCommand while applying Windows
 // cmd.exe syntax, separate stdout/stderr log redirections (agent.log and agent.err.log),
-// Codex's stdin `-` argument (without `</dev/null` or `< NUL`), and omitting `--model` on resume.
+// Codex's stdin `-` argument (without `</dev/null` or `< NUL`), and the same resume model rules.
 func (d AgentDriver) BuildWindowsLaunchCommand(job *store.Job, workdir, promptFile, logFile, errLogFile string, allowSandbox bool) (string, error) {
 	if job == nil {
 		return "", ErrNilJob
@@ -830,7 +1033,10 @@ func (d AgentDriver) BuildWindowsLaunchCommand(job *store.Job, workdir, promptFi
 	}
 
 	model := strings.TrimSpace(job.Model)
-	if isResume {
+	if isResume && model != "" && managedResume(job) {
+		tokens = d.withoutModelOptions(tokens, true)
+	}
+	if isResume && !d.resumeNeedsModel(job) {
 		model = ""
 	}
 	sessionID := strings.TrimSpace(job.SessionID)
@@ -880,7 +1086,11 @@ func (d AgentDriver) BuildWindowsLaunchCommand(job *store.Job, workdir, promptFi
 		rawTokens = append(rawTokens, tok)
 	}
 
-	rawTokens = insertBeforeOptionEnd(rawTokens, effortArgs(d.Name, job.Effort), rawOptionEndIndex)
+	options := effortArgs(d.Name, job.Effort)
+	if isResume && model != "" {
+		options = append([]string{"--model", model}, options...)
+	}
+	rawTokens = insertBeforeOptionEnd(rawTokens, options, rawOptionEndIndex)
 
 	if allowSandbox && strings.TrimSpace(d.SandboxFlag) != "" {
 		rawTokens = append(rawTokens, strings.Fields(d.SandboxFlag)...)
@@ -1078,6 +1288,16 @@ func shellPath(p string) string {
 		return `"$HOME"/` + shellQuote(rest)
 	}
 	return shellQuote(p)
+}
+
+// fleetShellPath is shellPath for the fleet's own files inside run.sh: `~` expands to the
+// transport's HOME saved in $qf_home, not to a HOME overridden by the agent's env.
+func fleetShellPath(p string) string {
+	if q := shellPath(p); strings.HasPrefix(q, `"$HOME"`) {
+		return `"$qf_home"` + strings.TrimPrefix(q, `"$HOME"`)
+	} else {
+		return q
+	}
 }
 
 // shellEnvValue formats an environment variable value for `export KEY=...` in POSIX sh.

@@ -187,12 +187,12 @@ func detectInitAgents() []string {
 		{"claude", `  claude:
     preflight: "claude --version"
     launch: "claude -p --model {model}"
-    resume: "claude -p --resume {session_id}"
-    session_log_glob: "~/.claude/projects/*/*.jsonl"`},
+    resume: "claude -p --resume {session_id}"`},
 		{"codex", `  codex:
     preflight: "codex --version"
     launch: "codex exec --skip-git-repo-check --model {model}"
-    session_log_glob: "~/.codex/sessions/*/*.jsonl"`},
+    session_log_glob: "~/.codex/sessions/*/*.jsonl"
+    # resume is left unset on purpose: the built-in default applies on Linux hosts only`},
 		{"agy", `  agy:
     preflight: "agy --version"
     launch: "agy --model {model} --print"

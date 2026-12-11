@@ -128,6 +128,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate jobs.launched_model: %w", err)
 	}
+	if err := ensureJobsColumn(ctx, writeDB, "session_source", `ALTER TABLE jobs ADD COLUMN session_source TEXT NOT NULL DEFAULT ''`); err != nil {
+		writeDB.Close()
+		return nil, fmt.Errorf("migrate jobs.session_source: %w", err)
+	}
 	if err := ensureRateLimitColumns(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate jobs rate-limit columns: %w", err)
@@ -461,21 +465,21 @@ func (s *Store) insertJobTx(
 			claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
 			created_at, updated_at, model, pool, alt_pools, session_id, created_by,
 			selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
-			effort, chain_run_id, chain_seq, on_rate_limit
+			effort, chain_run_id, chain_seq, on_rate_limit, session_source
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?,
 			'', NULL, 0, '', '', NULL,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?
+			?, ?, ?, ?, ?
 		)
 	`,
 		p.RequestID, p.Title, string(status), p.Agent, p.Host, p.Workdir, worktreeSpecJSON, p.TargetRef,
 		p.Instructions, p.AcceptanceCriteria, parentArg,
 		nowStr, nowStr, p.Model, p.Pool, altPoolsJSON, p.SessionID, strings.TrimSpace(p.CreatedBy),
 		p.SelectedAgent, p.SelectedModel, p.SelectedPool, p.SelectionReason, p.SelectionMode,
-		effort, chainRunArg, chainSeqArg, p.OnRateLimit,
+		effort, chainRunArg, chainSeqArg, p.OnRateLimit, p.SessionSource,
 	)
 	if err != nil {
 		return nil, err
@@ -1653,7 +1657,7 @@ const jobColumns = `
 	id, request_id, title, status, agent, host, workdir, worktree_spec, target_ref,
 	instructions, acceptance_criteria, parent_id,
 	claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
-	created_at, updated_at, model, launched_model, pool, alt_pools, session_id, created_by,
+	created_at, updated_at, model, launched_model, pool, alt_pools, session_id, session_source, created_by,
 	selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
 	effort, chain_run_id, chain_seq,
 	rate_limit_retries, retry_after, on_rate_limit,
@@ -1699,7 +1703,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&j.Agent, &j.Host, &j.Workdir, &worktreeSpecStr, &j.TargetRef,
 		&j.Instructions, &j.AcceptanceCriteria, &parentID,
 		&j.ClaimedBy, &claimedAt, &j.Attempts, &j.ResultText, &j.LastError, &deliveredAt,
-		&createdAt, &updatedAt, &j.Model, &j.LaunchedModel, &j.Pool, &altPoolsStr, &j.SessionID, &j.CreatedBy,
+		&createdAt, &updatedAt, &j.Model, &j.LaunchedModel, &j.Pool, &altPoolsStr, &j.SessionID, &j.SessionSource, &j.CreatedBy,
 		&j.SelectedAgent, &j.SelectedModel, &j.SelectedPool, &j.SelectionReason, &j.SelectionMode,
 		&j.Effort, &chainRunID, &chainSeq,
 		&j.RateLimitRetries, &retryAfter, &j.OnRateLimit,

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -718,6 +719,7 @@ type AgentConfig struct {
 	Preflight          string        `yaml:"preflight"`
 	Launch             string        `yaml:"launch"`
 	Resume             string        `yaml:"resume"`
+	ResumeRejectPrefix string        `yaml:"resume_reject_prefix"`
 	SessionLogGlob     string        `yaml:"session_log_glob"`
 	SandboxFlag        string        `yaml:"sandbox_flag"`
 	PromptStyle        string        `yaml:"prompt_style"`
@@ -725,6 +727,13 @@ type AgentConfig struct {
 	ManualUpdate       bool          `yaml:"manual_update"`
 	Models             []ModelConfig `yaml:"models"`
 }
+
+// ValidSessionLogGlob reports whether g can be expanded unquoted by run.sh.
+func ValidSessionLogGlob(g string) bool {
+	return sessionLogGlobRe.MatchString(g)
+}
+
+var sessionLogGlobRe = regexp.MustCompile(`^[A-Za-z0-9/._*?~-]+$`)
 
 // PoolConfig defines a quota pool.
 type PoolConfig struct {
@@ -890,6 +899,9 @@ func (c *Config) Validate() error {
 	for name, a := range c.Agents {
 		if ps := strings.TrimSpace(a.PromptStyle); ps != "" && ps != PromptStyleStdin && ps != PromptStyleArgument {
 			errs = append(errs, fmt.Errorf("agents.%s.prompt_style must be %q or %q (got %q)", name, PromptStyleStdin, PromptStyleArgument, a.PromptStyle))
+		}
+		if g := strings.TrimSpace(a.SessionLogGlob); g != "" && !ValidSessionLogGlob(g) {
+			errs = append(errs, fmt.Errorf("agents.%s.session_log_glob may contain only ASCII letters, digits and /._-*?~ (got %q)", name, g))
 		}
 	}
 

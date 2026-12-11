@@ -259,6 +259,10 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 	} else {
 		ev.ExitCode = state.ExitCode
 	}
+	if !s.recordSession(ctx, current, ev, source) {
+		return nil
+	}
+	job.SessionID, job.SessionSource, job.LaunchedModel = current.SessionID, current.SessionSource, current.LaunchedModel
 
 	var terminalJob *store.Job
 	if !state.ExitCodeUnknown && state.ExitCode != 0 {
