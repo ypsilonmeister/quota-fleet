@@ -461,20 +461,32 @@ func isShellOptionEnd(word string) bool {
 // (unquoted or double-quoted `$` / backquote, unquoted glob characters) or has unbalanced quotes,
 // so such a word is never taken for `--`.
 func shellWordValue(word string) (string, bool) {
+	v, literal, ok := unquoteShellWord(word)
+	if !ok || !literal {
+		return "", false
+	}
+	return v, true
+}
+
+// unquoteShellWord applies POSIX quote removal to a single word. literal is false when part of the
+// value is decided only at run time; such characters are kept as written. ok is false for
+// unbalanced quotes or a trailing backslash.
+func unquoteShellWord(word string) (value string, literal, ok bool) {
 	var b strings.Builder
+	literal = true
 	for i := 0; i < len(word); i++ {
 		c := word[i]
 		switch c {
 		case '\\':
 			if i+1 >= len(word) {
-				return "", false
+				return "", false, false
 			}
 			i++
 			b.WriteByte(word[i])
 		case '\'':
 			j := strings.IndexByte(word[i+1:], '\'')
 			if j < 0 {
-				return "", false
+				return "", false, false
 			}
 			b.WriteString(word[i+1 : i+1+j])
 			i += 1 + j
@@ -487,7 +499,7 @@ func shellWordValue(word string) (string, bool) {
 					break
 				}
 				if d == '$' || d == '`' {
-					return "", false
+					literal = false
 				}
 				if d == '\\' && i+1 < len(word) && strings.IndexByte("$`\"\\\n", word[i+1]) >= 0 {
 					i++
@@ -496,15 +508,16 @@ func shellWordValue(word string) (string, bool) {
 				b.WriteByte(d)
 			}
 			if !closed {
-				return "", false
+				return "", false, false
 			}
 		case '$', '`', '*', '?', '[', '~', '{':
-			return "", false
+			literal = false
+			b.WriteByte(c)
 		default:
 			b.WriteByte(c)
 		}
 	}
-	return b.String(), true
+	return b.String(), literal, true
 }
 
 // CheckEffort reports why this driver cannot pass job.Effort to the agent CLI on launch, or nil
@@ -788,8 +801,9 @@ var valueOptions = map[string][]string{
 
 // withoutModelOptions drops a resume template's own model options, so that a managed resume
 // cannot run on a model other than the recorded one. `-m` is a model option of codex only.
-// In a POSIX command line an argument is a whole shell word (see shellOptionEndIndex), so a
-// quoted argument that only mentions a model option is kept; on Windows each token is one.
+// In a POSIX command line an argument is a whole shell word (see shellOptionEndIndex) and is
+// classified by its value after quote removal (`--mo"del"=x` is a model option), so a quoted
+// argument that only mentions a model option is kept; on Windows each token is one.
 // The value of another option (valueOptions) is kept whatever it looks like.
 func (d AgentDriver) withoutModelOptions(tokens []string, windows bool) []string {
 	// wordEnd returns the index after the last token of the argument starting at i.
@@ -811,7 +825,11 @@ func (d AgentDriver) withoutModelOptions(tokens []string, windows bool) []string
 	out := []string{tokens[0]}
 	for i, next := 1, 0; i < end; i = next {
 		next = wordEnd(i)
-		t := strings.Trim(strings.Join(tokens[i:next], " "), `"'`)
+		word := strings.Join(tokens[i:next], " ")
+		t := strings.Trim(word, `"'`)
+		if v, _, ok := unquoteShellWord(word); ok && !windows {
+			t = v
+		}
 		switch {
 		case slices.Contains(valueOptions[d.Name], t) && next < end:
 			next = wordEnd(next)
