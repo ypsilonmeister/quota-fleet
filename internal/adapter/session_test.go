@@ -135,6 +135,12 @@ func TestManagedResumeKeepsQuotedArguments(t *testing.T) {
 			"-p\n--append-system-prompt\nExplain --model=x usage\n--resume\n" + testSessionID},
 		{"codex", `codex exec resume -c 'note=pass -m x here' -m "a b" --model='c d' {session_id}`,
 			"exec\nresume\n-c\nnote=pass -m x here\n--model\nm\n" + testSessionID},
+		{"claude", "claude -p --append-system-prompt '--model=x is an example' --model x --resume {session_id}",
+			"-p\n--append-system-prompt\n--model=x is an example\n--resume\n" + testSessionID},
+		{"claude", "claude -p '--append-system-prompt' '--model' --model=x --resume {session_id}",
+			"-p\n--append-system-prompt\n--model\n--resume\n" + testSessionID},
+		{"codex", "codex exec resume -c '-m is a note' --enable '--model=x' -mx {session_id}",
+			"exec\nresume\n-c\n-m is a note\n--enable\n--model=x\n--model\nm\n" + testSessionID},
 	} {
 		r := newSessionRun(t, tc.agent, `printf '%s\n' "$@" > "$FAKE_STATE/args"`+"\n", nil)
 		r.cfg.Agents[tc.agent] = config.AgentConfig{Resume: tc.resume}

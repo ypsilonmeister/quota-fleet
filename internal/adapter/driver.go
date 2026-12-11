@@ -765,10 +765,32 @@ func (d AgentDriver) resumeNeedsModel(job *store.Job) bool {
 	return d.Name == "codex" && managedResume(job)
 }
 
+// valueOptions lists, per agent, the CLI options whose next argument is their value even when it
+// looks like a model option (`claude --help`, `codex exec resume --help`). Model options are
+// not listed.
+var valueOptions = map[string][]string{
+	"claude": {
+		"--add-dir", "--agent", "--agents", "--allowedTools", "--allowed-tools", "--append-system-prompt",
+		"--append-system-prompt-file", "--autocompact", "--betas", "--debug-file", "--disallowedTools",
+		"--disallowed-tools", "--effort", "--fallback-model", "--file", "--input-format", "--json-schema",
+		"--max-budget-usd", "--max-turns", "--mcp-config", "-n", "--name", "--output-format",
+		"--permission-mode", "--permission-prompt-tool", "--permission-prompts", "--plugin-dir",
+		"--plugin-url", "--session-id", "--setting-sources", "--settings", "--system-prompt",
+		"--system-prompt-file", "--system-prompt-snapshot", "--tools",
+	},
+	"codex": {
+		"--add-dir", "-a", "--ask-for-approval", "-C", "--cd", "-c", "--config", "--color",
+		"--cyber-access-program", "--disable", "--enable", "-i", "--image", "--local-provider",
+		"-o", "--output-last-message", "--output-schema", "-p", "--profile", "-s", "--sandbox",
+		"--thread-source",
+	},
+}
+
 // withoutModelOptions drops a resume template's own model options, so that a managed resume
 // cannot run on a model other than the recorded one. `-m` is a model option of codex only.
 // In a POSIX command line an argument is a whole shell word (see shellOptionEndIndex), so a
 // quoted argument that only mentions a model option is kept; on Windows each token is one.
+// The value of another option (valueOptions) is kept whatever it looks like.
 func (d AgentDriver) withoutModelOptions(tokens []string, windows bool) []string {
 	// wordEnd returns the index after the last token of the argument starting at i.
 	wordEnd := func(i int) int {
@@ -791,6 +813,9 @@ func (d AgentDriver) withoutModelOptions(tokens []string, windows bool) []string
 		next = wordEnd(i)
 		t := strings.Trim(strings.Join(tokens[i:next], " "), `"'`)
 		switch {
+		case slices.Contains(valueOptions[d.Name], t) && next < end:
+			next = wordEnd(next)
+			out = append(out, tokens[i:next]...)
 		case t == "--model" || (d.Name == "codex" && t == "-m"):
 			if next < end {
 				if after := wordEnd(next); !strings.Contains(strings.Join(tokens[next:after], " "), "{session_id}") {
