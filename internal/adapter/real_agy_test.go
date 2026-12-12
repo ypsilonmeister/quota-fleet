@@ -105,3 +105,40 @@ func TestRealCodexKillAndResume(t *testing.T) {
 		t.Fatalf("resume did not recall: %+v", ev2)
 	}
 }
+
+// TestRealAgyAccountMismatch is V-B2c: a session recorded under one HOME is not resumed
+// under another (QF_REAL_AGY=1). The second HOME reaches the same login through a symlink.
+func TestRealAgyAccountMismatch(t *testing.T) {
+	if os.Getenv("QF_REAL_AGY") != "1" {
+		t.Skip("set QF_REAL_AGY=1")
+	}
+	realHome := os.Getenv("HOME")
+	agy := filepath.Join(realHome, ".local/bin/agy")
+	script := `exec ` + agy + ` "$@"` + "\n"
+	first := newSessionRun(t, "agy", script, map[string]string{"HOME": realHome})
+	job := resumeJob("agy")
+	job.Model, job.SessionID, job.SessionSource = "gemini-4-hydrogen-low", "", ""
+	job.Instructions = "Remember the passphrase PINEAPPLE-77 and reply OK."
+	ev1 := first.run(job)
+	if ev1.SessionID == "" || ev1.AccountFP == "" {
+		t.Fatalf("first run: %+v", ev1)
+	}
+
+	other := t.TempDir()
+	if err := os.Symlink(filepath.Join(realHome, ".gemini"), filepath.Join(other, ".gemini")); err != nil {
+		t.Fatal(err)
+	}
+	second := newSessionRun(t, "agy", script, map[string]string{"HOME": other})
+	next := resumeJob("agy")
+	next.Model, next.SessionID, next.SessionSource, next.SessionAccount = job.Model, ev1.SessionID, "captured", ev1.AccountFP
+	next.Instructions = "Reply OK."
+	ev2 := second.run(next)
+	rec := readTrim(filepath.Join(second.runDir(next), "agent.launch"))
+	t.Logf("agent.launch: %s", rec)
+	t.Logf("first acct %s, second acct %s, mode %s, rejected log %v, new session %s (was %s)",
+		ev1.AccountFP, ev2.AccountFP, ev2.LaunchMode, ev2.RejectedLog, ev2.SessionID, ev1.SessionID)
+	if ev2.LaunchMode != LaunchModeFallback || ev2.RejectedLog || ev2.AccountFP == "" || ev2.AccountFP == ev1.AccountFP ||
+		ev2.SessionID == "" || ev2.SessionID == ev1.SessionID {
+		t.Fatalf("evidence: %+v", ev2)
+	}
+}

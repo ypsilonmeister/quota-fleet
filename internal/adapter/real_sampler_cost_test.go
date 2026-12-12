@@ -3,10 +3,8 @@ package adapter
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestRealSweepCost is V-SAMP: the cost of one sweep over the real /proc of this host with
@@ -34,8 +32,6 @@ func TestRealSweepCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = filepath.Join
-	_ = time.Now
 }
 
 func countProcs() int {
