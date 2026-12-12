@@ -69,12 +69,15 @@ func (l *Launcher) Run(ctx context.Context) error {
 // no queued jobs remain, or ctx is cancelled. Returns the number of jobs launched.
 func (l *Launcher) DrainOnce(ctx context.Context) int {
 	launched := 0
+	// Jobs whose staging was blocked this pass; without prepare_retry there is no backoff, so
+	// they are passed over here and retried on the next tick instead of shadowing younger jobs.
+	skip := map[int64]struct{}{}
 	for {
 		if ctx.Err() != nil {
 			return launched
 		}
 		// Claim atomically persists the claim token in Store BEFORE launching.
-		job, ok, err := l.store.ClaimForLaunch(ctx, l.maxClaimed)
+		job, ok, err := l.store.ClaimForLaunchSkipping(ctx, l.maxClaimed, skip)
 		if err != nil {
 			if ctx.Err() == nil {
 				l.logger.Printf("launcher claim error: %v", err)
@@ -125,24 +128,48 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			continue
 		}
 
-		if err := l.store.BeginLaunch(ctx, job); err != nil {
+		plan, err := l.adapter.PlanLaunch(ctx, job)
+		if err != nil {
+			if ctx.Err() != nil {
+				return launched
+			}
+			// Nothing was recorded or staged yet, so the claim can fail without a launch intent.
+			reason := fmt.Sprintf("launch failed: %v", err)
+			if _, ferr := l.store.Fail(ctx, job.ID, job.ClaimedBy, reason); ferr != nil {
+				l.logger.Printf("launcher fail job #%d after plan error: %v", job.ID, ferr)
+			} else {
+				l.logger.Printf("launcher failed job #%d: %s", job.ID, reason)
+			}
+			continue
+		}
+		if plan.Fenced {
+			stopped, serr := l.store.OperatorStoppedNonces(ctx, job.ID)
+			if serr != nil && ctx.Err() == nil {
+				l.logger.Printf("launcher job #%d operator-stopped lookup error: %v", job.ID, serr)
+			}
+			plan.OperatorStopped = stopped
+		}
+		if err := l.store.BeginLaunch(ctx, job, plan.AttemptInput()); err != nil {
 			if ctx.Err() == nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrTokenMismatch) {
 				l.logger.Printf("launcher persist launch intent for job #%d: %v", job.ID, err)
 			}
 			continue
 		}
 
-		info, err := l.adapter.Launch(ctx, job)
+		info, err := l.adapter.Launch(ctx, job, &plan)
 		if err != nil {
 			if ctx.Err() != nil {
 				return launched
 			}
-			if l.store.PrepareRetryEnabled() && errors.Is(err, adapter.ErrPreparationUnconfirmed) {
+			if (l.store.PrepareRetryEnabled() || errors.Is(err, adapter.ErrStagingBlocked)) && errors.Is(err, adapter.ErrPreparationUnconfirmed) {
 				if _, retryErr := l.store.RetryLaunchStaging(ctx, job); retryErr != nil {
 					l.logger.Printf("launcher hold job #%d after staging error: %v", job.ID, retryErr)
 				}
 				if l.probeHost != nil {
 					l.probeHost(job.Host)
+				}
+				if !l.store.PrepareRetryEnabled() {
+					skip[job.ID] = struct{}{}
 				}
 				continue
 			}

@@ -103,7 +103,10 @@ type LaunchSpec struct {
 // and evidence collection over a Transport.
 type OSLauncher interface {
 	PrepareWorkdir(ctx context.Context, host config.HostConfig, job *store.Job, workdir string) error
-	Launch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec) (LaunchInfo, error)
+	PlanLaunch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec) (LaunchPlan, error)
+	// SupportsLaunchFencing reports whether the launcher implements the launch fencing of docs/22.
+	SupportsLaunchFencing() bool
+	Launch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec, plan LaunchPlan) (LaunchInfo, error)
 	Status(ctx context.Context, host config.HostConfig, job *store.Job, workdir string) (RunState, error)
 	CollectEvidence(ctx context.Context, host config.HostConfig, job *store.Job, workdir string) (Evidence, error)
 }
@@ -207,68 +210,94 @@ func (l *linuxLauncher) PrepareWorkdir(ctx context.Context, host config.HostConf
 	return nil
 }
 
-func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec) (LaunchInfo, error) {
-	runDir, err := linuxRunDir(workdir, job)
-	if err != nil {
-		return LaunchInfo{}, err
-	}
-	promptPath := joinRemotePath(runDir, promptFileName)
-	runShPath := joinRemotePath(runDir, runScriptName)
-	pidPath := joinRemotePath(runDir, pidFileName)
-	exitPath := joinRemotePath(runDir, exitFileName)
-	exitTmpPath := joinRemotePath(runDir, exitTmpFileName)
-	logPath := joinRemotePath(runDir, logFileName)
+func (l *linuxLauncher) SupportsLaunchFencing() bool { return true }
 
-	promptText := BuildPromptText(job)
+func (l *linuxLauncher) PlanLaunch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec) (LaunchPlan, error) {
+	runDir, err := linuxBaseRunDir(workdir, job)
+	if err != nil {
+		return LaunchPlan{}, err
+	}
+	attemptDir, err := linuxAttemptDir(workdir, job)
+	if err != nil {
+		return LaunchPlan{}, err
+	}
+	promptPath := joinRemotePath(attemptDir, promptFileName)
+	logPath := joinRemotePath(attemptDir, logFileName)
 	launchCmd, err := spec.Driver.BuildLaunchCommand(job, workdir, promptPath, logPath, spec.AllowSandbox)
 	if err != nil {
-		return LaunchInfo{}, err
+		return LaunchPlan{}, err
 	}
-	plan := runPlan{
-		claim:   claimDigest(job),
-		command: launchCmd,
-		pinned:  spec.Driver.launchPinsModel(job, false),
+	plan := LaunchPlan{
+		Nonce:         claimDigest(job),
+		AttemptDir:    attemptDir,
+		Fenced:        true,
+		Command:       appendLogRedirect(launchCmd, logPath),
+		Mode:          LaunchModeFresh,
+		Pinned:        spec.Driver.launchPinsModel(job, false),
+		CaptureMethod: spec.Driver.SessionCapture,
+		CaptureTarget: spec.Driver.SessionLogGlob,
+	}
+	if job.FreshOnly && strings.TrimSpace(job.SessionID) != "" {
+		plan.SessionPolicy = store.SessionPolicyReviewerFreshOnly
+	}
+	if plan.Pinned {
+		plan.Model = strings.TrimSpace(job.Model)
 	}
 	if _, resume := spec.Driver.selectLaunchTemplate(job); resume {
-		plan.resume = true
+		plan.Mode = LaunchModeResume
 		if spec.Driver.ResumeRejectPrefix != "" {
 			fresh := *job
 			fresh.SessionID, fresh.SessionSource = "", ""
-			plan.fallbackCommand, err = spec.Driver.BuildLaunchCommand(&fresh, workdir, promptPath, logPath, spec.AllowSandbox)
+			fallbackCmd, err := spec.Driver.BuildLaunchCommand(&fresh, workdir, promptPath, logPath, spec.AllowSandbox)
 			if err != nil {
-				return LaunchInfo{}, err
+				return LaunchPlan{}, err
 			}
-			plan.pinned = spec.Driver.launchPinsModel(&fresh, false)
-			plan.sessionID = strings.TrimSpace(job.SessionID)
+			plan.FallbackCommand = appendLogRedirect(fallbackCmd, logPath)
+			plan.FallbackPinned = spec.Driver.launchPinsModel(&fresh, false)
+			if plan.FallbackPinned {
+				plan.FallbackModel = strings.TrimSpace(job.Model)
+			}
+			plan.ResumeSessionID = strings.TrimSpace(job.SessionID)
 		}
 	}
-	runScript := buildRunScript(workdir, runDir, spec.Driver, plan)
+	bindPlan(&plan, host, workdir, runDir)
+	return plan, nil
+}
 
-	promptB64 := base64.StdEncoding.EncodeToString([]byte(promptText))
-	scriptB64 := base64.StdEncoding.EncodeToString([]byte(runScript))
-
-	stageCmd := fmt.Sprintf(
-		"mkdir -p %s %s && rm -f %s %s %s %s && printf '%%s' %s | base64 -d > %s && printf '%%s' %s | base64 -d > %s && chmod 700 %s",
-		shellPath(workdir),
-		shellPath(runDir),
-		shellPath(exitPath),
-		shellPath(exitTmpPath),
-		shellPath(pidPath),
-		shellPathList(runDir, launchFileName, launchTmpFileName, sessionFileName, sessionTmpFileName, startFileName, rejectedLogFileName),
-		shellQuote(promptB64),
-		shellPath(promptPath),
-		shellQuote(scriptB64),
-		shellPath(runShPath),
-		shellPath(runShPath),
-	)
-	// A rate-limit re-run keeps the previous log and drops this step's stale verdict first.
-	prep, err := linuxRetryPrepCommand(workdir, runDir, job)
+func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec, plan LaunchPlan) (LaunchInfo, error) {
+	if plan.Command == "" || plan.AttemptDir == "" {
+		var err error
+		if plan, err = l.PlanLaunch(ctx, host, job, workdir, spec); err != nil {
+			return LaunchInfo{}, err
+		}
+	}
+	baseDir, err := linuxBaseRunDir(workdir, job)
 	if err != nil {
 		return LaunchInfo{}, err
 	}
-	if prep != "" {
-		stageCmd = prep + " && " + stageCmd
+	attemptDir := plan.AttemptDir
+	runShPath := joinRemotePath(attemptDir, runScriptName)
+	pidPath := joinRemotePath(attemptDir, pidFileName)
+
+	runScript := buildRunScript(workdir, attemptDir, spec.Driver, runPlan{
+		claim:           plan.Nonce,
+		command:         plan.Command,
+		resume:          plan.Mode == LaunchModeResume,
+		fallbackCommand: plan.FallbackCommand,
+		sessionID:       plan.ResumeSessionID,
+		pinned:          plan.runPinned(),
+		fenced:          true,
+	})
+	promptB64 := base64.StdEncoding.EncodeToString([]byte(BuildPromptText(job)))
+	scriptB64 := base64.StdEncoding.EncodeToString([]byte(runScript))
+
+	// A rate-limit re-run drops this step's stale verdict first (after the exclusion check:
+	// it touches the workdir).
+	prep, err := linuxRetryPrepCommand(workdir, baseDir, job)
+	if err != nil {
+		return LaunchInfo{}, err
 	}
+	stageCmd := linuxFencedStageScript(workdir, baseDir, attemptDir, plan.Nonce, plan.OperatorStopped, prep, promptB64, scriptB64)
 	stageRes, err := l.transport.Run(ctx, host, stageCmd)
 	if err != nil {
 		return LaunchInfo{}, preparationTransportError("stage prompt.txt and run.sh", err)
@@ -276,13 +305,21 @@ func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job 
 	if stageRes.ExitCode != 0 {
 		return LaunchInfo{}, fmt.Errorf("stage prompt.txt and run.sh failed (exit %d): %s", stageRes.ExitCode, strings.TrimSpace(stageRes.Stderr))
 	}
+	switch out := strings.TrimSpace(stageRes.Stdout); {
+	case out == stageOK:
+	case strings.HasPrefix(out, stageBlocked):
+		// Another attempt of this job may still be running: nothing was staged or started.
+		return LaunchInfo{}, preparationTransportError("stage prompt.txt and run.sh",
+			fmt.Errorf("%w: %s", ErrStagingBlocked, strings.TrimPrefix(out, stageBlocked)))
+	default:
+		return LaunchInfo{}, fmt.Errorf("stage prompt.txt and run.sh: unexpected output %q", out)
+	}
 
-	// Detach via setsid + nohup so the agent survives SSH disconnect; record PID in per-job agent.pid.
-	detachCmd := fmt.Sprintf(
-		"setsid nohup sh %s >/dev/null 2>&1 </dev/null & pid=$!; printf '%%d\\n' \"$pid\" > %s; printf '%%d\\n' \"$pid\"",
-		shellPath(runShPath),
-		shellPath(pidPath),
-	)
+	// Detach via setsid + nohup so the agent survives SSH disconnect. The nonce is in the
+	// exec-time environment of run.sh and everything it starts; agent.pid holds the PID and
+	// the start time that tell a reused PID apart.
+	detachCmd := linuxFencedDetachCommand(plan.Nonce, runShPath, pidPath)
+	pauseBeforeDetach(ctx)
 	launchRes, err := l.transport.Run(ctx, host, detachCmd)
 	if err != nil {
 		return LaunchInfo{}, launchOutcomeUnknown("detach launch", err)
@@ -305,36 +342,23 @@ func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job 
 			"agent":           job.Agent,
 			"host":            job.Host,
 			"workdir":         workdir,
-			"run_dir":         runDir,
+			"run_dir":         baseDir,
+			"attempt_dir":     attemptDir,
 			"sandbox_relaxed": strconv.FormatBool(spec.AllowSandbox),
 		},
 	}, nil
 }
 
 func (l *linuxLauncher) Status(ctx context.Context, host config.HostConfig, job *store.Job, workdir string) (RunState, error) {
-	runDir, err := linuxRunDir(workdir, job)
+	attemptDir, err := linuxAttemptDir(workdir, job)
 	if err != nil {
 		return RunState{}, err
 	}
-	exitPath := joinRemotePath(runDir, exitFileName)
-	pidPath := joinRemotePath(runDir, pidFileName)
-
-	cmd := fmt.Sprintf(
-		"if [ -f %s ]; then "+
-			"if { printf 'EXITED:'; cat; } 2>/dev/null < %s; then :; "+
-			"else printf 'MISSING:unreadable_exit_file\\n'; fi; "+
-			"elif [ -f %s ]; then "+
-			"if raw=\"$(LC_ALL=C tr '\\000' '?' 2>/dev/null < %s)\"; then "+
-			"set -f; IFS=$(printf ' \\t\\r\\nx'); IFS=${IFS%%x}; set -- $raw; "+
-			"if [ \"$#\" -ne 1 ]; then printf 'MISSING:invalid_pid:%%s\\n' \"$*\"; "+
-			"else pid=\"$1\"; case \"$pid\" in ''|0*|*[!0123456789]*|??????????*) printf 'MISSING:invalid_pid:%%s\\n' \"$pid\" ;; "+
-			"*) if [ \"$pid\" -gt 0 ] && kill -0 \"$pid\" 2>/dev/null; then printf 'RUNNING:%%s\\n' \"$pid\"; "+
-			"else printf 'MISSING:pid_dead:%%s\\n' \"$pid\"; fi ;; esac; fi; "+
-			"else printf 'MISSING:unreadable_pid_file\\n'; fi; "+
-			"else printf 'MISSING:no_files\\n'; fi",
-		shellPath(exitPath), shellPath(exitPath),
-		shellPath(pidPath), shellPath(pidPath),
-	)
+	legacyDir, err := linuxRunDir(workdir, job)
+	if err != nil {
+		return RunState{}, err
+	}
+	cmd := linuxStatusScript(attemptDir, legacyDir, claimDigest(job))
 
 	res, err := l.transport.Run(ctx, host, cmd)
 	if err != nil {
@@ -361,10 +385,15 @@ func (l *linuxLauncher) Status(ctx context.Context, host config.HostConfig, job 
 			Detail:   fmt.Sprintf("agent.exit=%d", code),
 		}, nil
 	case strings.HasPrefix(stdout, "RUNNING:"):
-		pid := strings.TrimSpace(strings.TrimPrefix(stdout, "RUNNING:"))
+		pid, note, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(stdout, "RUNNING:")), ":")
+		detail := "pid=" + pid
+		if note != "" {
+			// pid_unverified: the start time could not be checked (no /proc or an old agent.pid).
+			detail += " " + note
+		}
 		return RunState{
 			State:  StateRunning,
-			Detail: "pid=" + pid,
+			Detail: detail,
 		}, nil
 	case strings.HasPrefix(stdout, "MISSING:"):
 		detail := strings.TrimSpace(strings.TrimPrefix(stdout, "MISSING:"))
@@ -377,8 +406,25 @@ func (l *linuxLauncher) Status(ctx context.Context, host config.HostConfig, job 
 	}
 }
 
+// attemptFilesDir is where the files of job's current attempt are: its attempt directory,
+// or, for a run that began before launch fencing, the old per-job run directory.
+func (l *linuxLauncher) attemptFilesDir(ctx context.Context, host config.HostConfig, job *store.Job, workdir string) (string, error) {
+	attemptDir, err := linuxAttemptDir(workdir, job)
+	if err != nil {
+		return "", err
+	}
+	res, err := l.transport.Run(ctx, host, fmt.Sprintf("if [ -d %s ]; then printf 1; else printf 0; fi", shellPath(attemptDir)))
+	if err != nil {
+		return "", fmt.Errorf("locate attempt directory: %w", err)
+	}
+	if res.ExitCode == 0 && strings.TrimSpace(res.Stdout) == "1" {
+		return attemptDir, nil
+	}
+	return linuxRunDir(workdir, job)
+}
+
 func (l *linuxLauncher) CollectEvidence(ctx context.Context, host config.HostConfig, job *store.Job, workdir string) (Evidence, error) {
-	runDir, err := linuxRunDir(workdir, job)
+	runDir, err := l.attemptFilesDir(ctx, host, job, workdir)
 	if err != nil {
 		return Evidence{}, err
 	}

@@ -400,3 +400,20 @@ func TestSessionOutcomeFreshOnlyKeepsStoredSession(t *testing.T) {
 		}
 	}
 }
+
+// T-B4-1: a fallback run's launch-time model comes from the attempt record, so a later change
+// of the job's model or of the templates cannot rewrite what was planned.
+func TestSessionOutcomeFallbackModelFromAttempt(t *testing.T) {
+	job := &store.Job{Model: "changed-later", SessionID: "old", SessionSource: store.SessionSourceCaptured}
+	ev := adapter.Evidence{LaunchRecord: adapter.LaunchRecordOK, LaunchMode: adapter.LaunchModeFallback, LaunchPinned: adapter.LaunchPinnedYes}
+	att := &store.LaunchAttempt{LaunchAttemptInput: store.LaunchAttemptInput{FallbackPinned: true, FallbackModel: "planned"}}
+	out, required := sessionOutcomeFor(job, ev, att)
+	if !required || out.LaunchedModel == nil || *out.LaunchedModel != "planned" {
+		t.Fatalf("with attempt: %+v required=%v", out, required)
+	}
+	// No attempt row (an attempt that began before the upgrade): the old rule.
+	out, _ = sessionOutcomeFor(job, ev, nil)
+	if out.LaunchedModel == nil || *out.LaunchedModel != "changed-later" {
+		t.Fatalf("without attempt: %+v", out)
+	}
+}

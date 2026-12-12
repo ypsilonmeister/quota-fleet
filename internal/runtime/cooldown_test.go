@@ -63,7 +63,7 @@ func TestShepherdCooldownDetection(t *testing.T) {
 			}
 			mock := adapter.NewMock(adapter.MockOptions{})
 			mock.SetJobBehavior(job.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: tc.report, ErrLogTail: tc.stderr}})
-			if _, err := mock.Launch(ctx, job); err != nil {
+			if _, err := mock.Launch(ctx, job, nil); err != nil {
 				t.Fatal(err)
 			}
 			eval := &scriptedEvaluator{handler: func(int) (evaluator.Result, error) { return evaluator.Result{Passed: !tc.evaluatorFails}, nil }}

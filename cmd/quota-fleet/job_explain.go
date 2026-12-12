@@ -140,7 +140,13 @@ func printExplainSubject(w io.Writer, d *store.ExplainSubject) {
 				if e.NotBefore != nil {
 					fmt.Fprintf(w, " not before %s", e.NotBefore.Format(time.RFC3339Nano))
 				}
+				if e.Error != "" {
+					fmt.Fprintf(w, " last revoke error: %s", e.Error)
+				}
 				fmt.Fprintln(w)
+				if e.Next != "" {
+					fmt.Fprintf(w, "      next: %s\n", e.Next)
+				}
 			}
 		}
 	}

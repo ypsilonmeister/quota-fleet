@@ -312,7 +312,7 @@ func TestWindowsAdapterLaunchWMIAndDrivers(t *testing.T) {
 			Instructions: "\xef\xbb\xbf日本語のプロンプト\r\nテスト実行してください",
 		}
 
-		info, err := a.Launch(ctx, job)
+		info, err := a.Launch(ctx, job, nil)
 		if err != nil {
 			t.Fatalf("Launch claude: %v", err)
 		}
@@ -394,7 +394,7 @@ func TestWindowsAdapterLaunchWMIAndDrivers(t *testing.T) {
 			Instructions: "Fix review findings.",
 		}
 
-		info, err := a.Launch(ctx, job)
+		info, err := a.Launch(ctx, job, nil)
 		if err != nil {
 			t.Fatalf("Launch claude resume: %v", err)
 		}
@@ -427,7 +427,7 @@ func TestWindowsAdapterLaunchWMIAndDrivers(t *testing.T) {
 			Instructions: "Implement feature and run tests.",
 		}
 
-		info, err := a.Launch(ctx, job)
+		info, err := a.Launch(ctx, job, nil)
 		if err != nil {
 			t.Fatalf("Launch codex: %v", err)
 		}
@@ -463,7 +463,7 @@ func TestWindowsAdapterLaunchWMIAndDrivers(t *testing.T) {
 			Instructions: "Run in plain non-git workdir.",
 		}
 
-		if _, err := a.Launch(ctx, job); err != nil {
+		if _, err := a.Launch(ctx, job, nil); err != nil {
 			t.Fatalf("Launch codex builtin default: %v", err)
 		}
 
@@ -491,7 +491,7 @@ func TestWindowsAdapterLaunchWMIAndDrivers(t *testing.T) {
 			Instructions: "Read only check.",
 		}
 
-		info, err := a.Launch(ctx, job)
+		info, err := a.Launch(ctx, job, nil)
 		if err != nil {
 			t.Fatalf("Launch unisolated codex: %v", err)
 		}
@@ -518,7 +518,7 @@ func TestWindowsAdapterLaunchWMIAndDrivers(t *testing.T) {
 			Model:        "gemini-2.5-pro",
 			Instructions: "Summarize the repo.",
 		}
-		info, err := a.Launch(ctx, job)
+		info, err := a.Launch(ctx, job, nil)
 		if err != nil {
 			t.Fatalf("Launch agy: %v", err)
 		}
@@ -550,7 +550,7 @@ func TestWindowsAdapterLaunchWMIAndDrivers(t *testing.T) {
 			Workdir:      `C:\Users\worker\agent-work\job-205`,
 			Instructions: "hello",
 		}
-		if _, err := a.Launch(ctx, job); err == nil || !strings.Contains(err.Error(), "ReturnValue=2") {
+		if _, err := a.Launch(ctx, job, nil); err == nil || !strings.Contains(err.Error(), "ReturnValue=2") {
 			t.Fatalf("expected WMI launch error containing ReturnValue=2, got %v", err)
 		}
 	})
@@ -605,7 +605,7 @@ func TestWindowsAdapterDenyPaths(t *testing.T) {
 			if err := a.PrepareWorkdir(ctx, tc.job); !errors.Is(err, ErrDeniedPath) {
 				t.Errorf("PrepareWorkdir = %v, want ErrDeniedPath", err)
 			}
-			if _, err := a.Launch(ctx, tc.job); !errors.Is(err, ErrDeniedPath) {
+			if _, err := a.Launch(ctx, tc.job, nil); !errors.Is(err, ErrDeniedPath) {
 				t.Errorf("Launch = %v, want ErrDeniedPath", err)
 			}
 			if _, err := a.Status(ctx, tc.job); !errors.Is(err, ErrDeniedPath) {

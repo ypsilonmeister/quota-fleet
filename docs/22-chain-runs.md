@@ -191,6 +191,8 @@ chains:
 - `chain_runs.check_failures` を追加（`next_check_at` の指数バックオフ用）。
 - `held_jobs.cancel_reason` は Issue #30 の列を使う前提だったが、main に未導入のため本変更で追加した（同名・同型。#30 側とは列追加が冪等なので衝突しない）。
 - 停滞の起点は工程の `created_at`。
+- review / design_review の工程は、`session_id` を持っていても常に新規セッションで起動する（Issue #177）。起動時に強制し、`launch_attempts.session_policy=reviewer_fresh_only` を記録する。回収した ID は `jobs.session_id` ではなく `launch_attempts.session_id` に入る。`POST /jobs` は、作成したジョブがその工程で `session_id` を持つとき、応答の `warnings` に `session_id ignored for reviewer step` を入れて 201 を返す（`POST /jobs` はチェーン工程を作れないため、この警告は工程の ID を持つジョブがこの経路で返る場合の防御）。
+- 各 attempt のログは `.fleet/runs/<job_id>/attempts/<nonce>/agent.log`（Linux）。`agent.retry-<n>.log` は Windows のみ。起動のフェンシングと `job resolve-stopped` は [docs/24-host-gate.md](24-host-gate.md)。
 - **未実装**: 通知の Web Push 送出（ファイル / Webhook の Notifier のみ）、UI のチェーン表示。
 
 ### MCP からのチェーン操作

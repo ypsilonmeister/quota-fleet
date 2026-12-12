@@ -104,7 +104,7 @@ func TestManagedResumeModelMatchesRecord(t *testing.T) {
 		r := newSessionRun(t, tc.agent, `echo "$*" > "$FAKE_STATE/args"`+"\n", nil)
 		r.cfg.Agents[tc.agent] = config.AgentConfig{Resume: tc.resume}
 		job := resumeJob(tc.agent)
-		info, err := r.a.Launch(context.Background(), job)
+		info, err := r.a.Launch(context.Background(), job, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func TestResumeOptionsPrecedeQuotedResumeFlag(t *testing.T) {
 		r.cfg.Agents["claude"] = config.AgentConfig{Resume: "claude -p " + flag + " {session_id}"}
 		job := resumeJob("claude")
 		job.Effort = "high"
-		if _, err := r.a.Launch(context.Background(), job); err != nil {
+		if _, err := r.a.Launch(context.Background(), job, nil); err != nil {
 			t.Fatal(err)
 		}
 		waitForStatus(t, context.Background(), r.a, job, StateExited, 10*time.Second)
@@ -201,7 +201,7 @@ func TestManagedResumeKeepsQuotedArguments(t *testing.T) {
 		r := newSessionRun(t, tc.agent, `printf '%s\n' "$@" > "$FAKE_STATE/args"`+"\n", nil)
 		r.cfg.Agents[tc.agent] = config.AgentConfig{Resume: tc.resume}
 		job := resumeJob(tc.agent)
-		if _, err := r.a.Launch(context.Background(), job); err != nil {
+		if _, err := r.a.Launch(context.Background(), job, nil); err != nil {
 			t.Fatal(err)
 		}
 		waitForStatus(t, context.Background(), r.a, job, StateExited, 10*time.Second)
@@ -299,7 +299,7 @@ func newSessionRun(t *testing.T, agent, script string, env map[string]string) *s
 func (r *sessionRun) run(job *store.Job) Evidence {
 	r.t.Helper()
 	ctx := context.Background()
-	if _, err := r.a.Launch(ctx, job); err != nil {
+	if _, err := r.a.Launch(ctx, job, nil); err != nil {
 		r.t.Fatal(err)
 	}
 	waitForStatus(r.t, ctx, r.a, job, StateExited, 10*time.Second)
@@ -312,7 +312,7 @@ func (r *sessionRun) run(job *store.Job) Evidence {
 
 func (r *sessionRun) runDir(job *store.Job) string {
 	id := "700"
-	return filepath.Join(r.home, "agent-work", "job-"+id, ".fleet", "runs", id)
+	return filepath.Join(r.home, "agent-work", "job-"+id, ".fleet", "runs", id, "attempts", store.ClaimNonce(job.ClaimedBy))
 }
 
 func resumeJob(agent string) *store.Job {
@@ -335,7 +335,7 @@ func TestRunScriptResumeFallback(t *testing.T) {
 		{"rejection followed by a rate limit", reject + "; echo usage_limit_reached >&2; exit 1", false, "1"},
 		{"quoted and foreign rejections", `echo "> Error: thread/resume: thread/resume failed: no rollout found for thread id ` + testSessionID +
 			`"; echo "Error: thread/resume: thread/resume failed: no rollout found for thread id ` + freshID + `"; exit 1`, false, "1"},
-		{"launch record not writable at fallback", `mkdir "$(dirname "$(ls -d "$HOME"/agent-work/job-700/.fleet/runs/700/run.sh)")"/agent.launch.tmp; ` + reject + "; exit 1", false, "1"},
+		{"launch record not writable at fallback", `mkdir "$(dirname "$(ls -d "$HOME"/agent-work/job-700/.fleet/runs/700/attempts/*/run.sh)")"/agent.launch.tmp; ` + reject + "; exit 1", false, "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSessionRun(t, "codex", `case "$*" in *resume*) `+tc.resume+` ;; esac
@@ -354,6 +354,9 @@ echo "session id: `+freshID+`" >&2
 			wantMode := LaunchModeResume
 			if tc.fallback {
 				wantMode = LaunchModeFallback
+				if lg, _ := os.ReadFile(filepath.Join(r.runDir(job), "agent.log")); !strings.HasPrefix(string(lg), "quota-fleet: launch ") {
+					t.Fatalf("fallback agent.log lost its launch header: %q", lg)
+				}
 				if ev.SessionID != freshID || ev.LaunchPinned != LaunchPinnedYes {
 					t.Fatalf("evidence: %+v", ev)
 				}
@@ -368,7 +371,8 @@ echo "session id: `+freshID+`" >&2
 func TestRunScriptDoesNotStartWithoutLaunchRecord(t *testing.T) {
 	r := newSessionRun(t, "codex", `: > "$FAKE_STATE/started"`+"\n", nil)
 	job := resumeJob("codex")
-	runDir := r.runDir(job)
+	// An unfenced run.sh (BuildRunScript) in the per-job run directory itself.
+	runDir := filepath.Dir(filepath.Dir(r.runDir(job)))
 	d, err := ResolveDriver(r.cfg, r.cfg.Hosts["w"], "codex")
 	if err != nil {
 		t.Fatal(err)
@@ -405,7 +409,7 @@ func TestCollectEvidenceIgnoresRecordsOfAnotherAttempt(t *testing.T) {
 	other := *job
 	other.ClaimedBy = "claim-2"
 	ev, err := r.a.CollectEvidence(context.Background(), &other)
-	if err != nil || ev.LaunchRecord != LaunchRecordInvalid || ev.SessionID != "" {
+	if err != nil || ev.LaunchRecord == LaunchRecordOK || ev.SessionID != "" {
 		t.Fatalf("stale records used: %+v, %v", ev, err)
 	}
 }

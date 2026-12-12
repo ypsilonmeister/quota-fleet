@@ -194,7 +194,7 @@ func TestJobLogResolvesPreviousTrackedAttempt(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim: %t %v", ok, err)
 	}
-	if err := st.BeginLaunch(ctx, job); err != nil {
+	if err := st.BeginLaunch(ctx, job, store.LaunchAttemptInput{}); err != nil {
 		t.Fatal(err)
 	}
 	path := fmt.Sprintf("%s/jobs/%d/log", ts.URL, job.ID)

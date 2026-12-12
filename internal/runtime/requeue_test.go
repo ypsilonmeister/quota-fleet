@@ -120,7 +120,7 @@ func (e *requeueRuntimeEnv) claim() *store.Job {
 func (e *requeueRuntimeEnv) runRateLimited(j *store.Job) *store.Job {
 	e.t.Helper()
 	e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{ErrLogTail: "usage_limit_reached"}})
-	if _, err := e.mock.Launch(e.ctx, j); err != nil {
+	if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 		e.t.Fatal(err)
 	}
 	return e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -264,7 +264,7 @@ func TestReconcilerReportsRequeueAndStall(t *testing.T) {
 	}
 	j := e.claim()
 	e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{ExitCode: 1, Evidence: &adapter.Evidence{ErrLogTail: "usage_limit_reached"}})
-	if _, err := e.mock.Launch(e.ctx, j); err != nil {
+	if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().Add(time.Hour)
@@ -400,7 +400,7 @@ func TestShepherdCodexCooldownUsesShortResetOffset(t *testing.T) {
 			}
 			msg := "ERROR: You've hit your usage limit. Try again at " + reset.Format(tc.layout) + "."
 			e.mock.SetJobBehavior(job.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
-			if _, err := e.mock.Launch(e.ctx, claimed); err != nil {
+			if _, err := e.mock.Launch(e.ctx, claimed, nil); err != nil {
 				t.Fatal(err)
 			}
 			got := e.shepherd.finishExitedJobFrom(e.ctx, claimed, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -455,7 +455,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 		wantDeadline := wantAt.Add(time.Minute).UTC()
 		msg := "ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at " + wantAt.Format("3:04 PM") + "."
 		e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
-		if _, err := e.mock.Launch(e.ctx, j); err != nil {
+		if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -499,7 +499,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 				j := e.claim()
 				before := time.Now().UTC()
 				e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: tc.msg}})
-				if _, err := e.mock.Launch(e.ctx, j); err != nil {
+				if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 					t.Fatal(err)
 				}
 				got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -538,7 +538,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 				}
 				j := e.claim()
 				e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: tc.report}})
-				if _, err := e.mock.Launch(e.ctx, j); err != nil {
+				if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 					t.Fatal(err)
 				}
 				got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -571,7 +571,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 				t.Fatalf("retry %d: claim = %+v", retry, j)
 			}
 			e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
-			if _, err := e.mock.Launch(e.ctx, j); err != nil {
+			if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 				t.Fatal(err)
 			}
 			got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -592,7 +592,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 			t.Fatalf("final claim = %+v", j)
 		}
 		e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
-		if _, err := e.mock.Launch(e.ctx, j); err != nil {
+		if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -631,7 +631,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 		wantDeadline := wantAt.Add(time.Minute).UTC()
 		msg := "You've hit your usage limit. Try again at " + wantAt.Format("3:04 PM") + "."
 		e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
-		if _, err := e.mock.Launch(e.ctx, j); err != nil {
+		if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -656,7 +656,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 		j := e.claim()
 		before := time.Now().UTC()
 		e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: "You've hit your usage limit. Try again in 0.001s."}})
-		if _, err := e.mock.Launch(e.ctx, j); err != nil {
+		if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -686,7 +686,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 			e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{
 				FinalReport: "docs/x.md:3:Codex prints You've hit your usage limit. Try again at " + at + "\nexit status 1",
 			}})
-			if _, err := e.mock.Launch(e.ctx, j); err != nil {
+			if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 				t.Fatal(err)
 			}
 			got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -711,7 +711,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 			e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{
 				FinalReport: "Codex prints You've hit your usage limit. Try again at " + at + "\nexit status 1",
 			}})
-			if _, err := e.mock.Launch(e.ctx, j); err != nil {
+			if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 				t.Fatal(err)
 			}
 			got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -736,7 +736,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 			e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{
 				FinalReport: "ERROR: You've hit your usage limit. Try again at " + at + ".",
 			}})
-			if _, err := e.mock.Launch(e.ctx, j); err != nil {
+			if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 				t.Fatal(err)
 			}
 			got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -762,7 +762,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 			e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{
 				FinalReport: "ERROR: You've hit your usage limit. Try again at " + beyond7d + ".",
 			}})
-			if _, err := e.mock.Launch(e.ctx, j); err != nil {
+			if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 				t.Fatal(err)
 			}
 			got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -794,7 +794,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 		wantDeadline := wantAt.Add(time.Minute).UTC()
 		msg := "ERROR: You\u2019ve hit your usage limit. Try again at " + wantAt.Format("Jan 2, 2006 3:04 PM") + "."
 		e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{FinalReport: msg}})
-		if _, err := e.mock.Launch(e.ctx, j); err != nil {
+		if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCode: 1}, "shepherd")
@@ -827,7 +827,7 @@ func TestShepherdCodexUsageLimitRequeueAndRetryAfter(t *testing.T) {
 		}
 		j := e.claim()
 		e.mock.SetJobBehavior(j.ID, adapter.MockBehavior{Evidence: &adapter.Evidence{}})
-		if _, err := e.mock.Launch(e.ctx, j); err != nil {
+		if _, err := e.mock.Launch(e.ctx, j, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := e.shepherd.finishExitedJobFrom(e.ctx, j, adapter.RunState{ExitCodeUnknown: true}, "shepherd")

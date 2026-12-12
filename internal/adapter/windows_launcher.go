@@ -194,7 +194,33 @@ func buildOwnerFixupCommand(host config.HostConfig, targets []string) string {
 	return wrapPowerShellCommand(strings.Join(stmts, "; "))
 }
 
-func (w *windowsLauncher) Launch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec) (LaunchInfo, error) {
+func (w *windowsLauncher) SupportsLaunchFencing() bool { return false }
+
+// PlanLaunch describes the attempt for the launch_attempts record. The Windows launcher has
+// no launch fencing, so the plan has no attempt directory and is not fenced.
+func (w *windowsLauncher) PlanLaunch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec) (LaunchPlan, error) {
+	plan := LaunchPlan{
+		Nonce:         claimDigest(job),
+		Mode:          LaunchModeFresh,
+		Pinned:        spec.Driver.launchPinsModel(job, true),
+		CaptureMethod: spec.Driver.SessionCapture,
+		CaptureTarget: spec.Driver.SessionLogGlob,
+	}
+	if plan.Pinned {
+		plan.Model = strings.TrimSpace(job.Model)
+	}
+	if job.FreshOnly && strings.TrimSpace(job.SessionID) != "" {
+		plan.SessionPolicy = store.SessionPolicyReviewerFreshOnly
+	}
+	if _, resume := spec.Driver.selectLaunchTemplate(job); resume {
+		plan.Mode = LaunchModeResume
+		plan.ResumeSessionID = strings.TrimSpace(job.SessionID)
+	}
+	bindPlan(&plan, host, workdir, "")
+	return plan, nil
+}
+
+func (w *windowsLauncher) Launch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec, _ LaunchPlan) (LaunchInfo, error) {
 	winWorkdir := normalizeWindowsPath(workdir)
 	winRunDir, err := windowsRunDir(winWorkdir, job)
 	if err != nil {

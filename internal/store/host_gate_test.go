@@ -74,7 +74,7 @@ func TestHostGateIsolationRecoveryAndCapacity(t *testing.T) {
 	for i := range 3 {
 		j := hostGateJob(t, st, fmt.Sprintf("a%d", i), "a", nil)
 		j = hostGateClaim(t, st, j.ID, 3)
-		if err := st.BeginLaunch(ctx, j); err != nil {
+		if err := st.BeginLaunch(ctx, j, LaunchAttemptInput{}); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.AcknowledgeLaunch(ctx, j); err != nil {
@@ -263,7 +263,7 @@ func TestHostGatePreparationRetryAndUncertainLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := hostGateClaim(t, st, parent.ID, 3)
-	if err := st.BeginLaunch(ctx, j); err != nil {
+	if err := st.BeginLaunch(ctx, j, LaunchAttemptInput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Close(); err != nil {
@@ -450,7 +450,7 @@ func TestJobLaunchAttempt(t *testing.T) {
 		t.Fatalf("missing attempt = %q, %t, %v", token, tracked, err)
 	}
 	job = hostGateClaim(t, st, job.ID, 1)
-	if err := st.BeginLaunch(ctx, job); err != nil {
+	if err := st.BeginLaunch(ctx, job, LaunchAttemptInput{}); err != nil {
 		t.Fatal(err)
 	}
 	if token, tracked, err := st.JobLaunchAttempt(ctx, job.ID); token != job.ClaimedBy || !tracked || err != nil {

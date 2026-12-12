@@ -683,8 +683,8 @@ func launchViaSSHAdapter(t *testing.T, e *chainEnv, cfg *config.Config, runID st
 		if !strings.Contains(call.Command, "run.sh") || !strings.Contains(call.Command, "base64 -d") {
 			continue
 		}
-		// Second base64 payload in stageCmd is run.sh.
-		parts := strings.Split(call.Command, "printf '%s' '")
+		// Second base64 payload in the stage script is run.sh (undo the sh -c quoting layer).
+		parts := strings.Split(strings.ReplaceAll(call.Command, `'\''`, `'`), "printf '%s' '")
 		if len(parts) < 3 {
 			continue
 		}

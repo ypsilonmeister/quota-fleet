@@ -137,10 +137,10 @@ func TestWorkspaceReleasePaths(t *testing.T) {
 			}
 			forged := *claimed
 			forged.WorkspaceHoldID = "forged"
-			if err := st.BeginLaunch(ctx, &forged); !errors.Is(err, ErrConflict) {
+			if err := st.BeginLaunch(ctx, &forged, LaunchAttemptInput{}); !errors.Is(err, ErrConflict) {
 				t.Fatalf("BeginLaunch with mismatched hold = %v", err)
 			}
-			if err := st.BeginLaunch(ctx, claimed); err != nil {
+			if err := st.BeginLaunch(ctx, claimed, LaunchAttemptInput{}); err != nil {
 				t.Fatal(err)
 			}
 			switch terminal {
@@ -223,7 +223,7 @@ func TestWorkspaceResetReleasesHoldAndRejectsStaleAttempts(t *testing.T) {
 			owner := createWorkspaceJob(t, st, "owner", "alpha", "/repo", "refs/heads/main", nil)
 			attempt := requireWorkspaceClaim(t, st, owner.ID)
 			if phase != "preparing" {
-				if err := st.BeginLaunch(ctx, attempt); err != nil {
+				if err := st.BeginLaunch(ctx, attempt, LaunchAttemptInput{}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -274,7 +274,7 @@ func TestWorkspacePreparationRetryReleasesHold(t *testing.T) {
 			var queued *Job
 			var err error
 			if mode == "staging" {
-				if err := st.BeginLaunch(ctx, attempt); err != nil {
+				if err := st.BeginLaunch(ctx, attempt, LaunchAttemptInput{}); err != nil {
 					t.Fatal(err)
 				}
 				queued, err = st.RetryLaunchStaging(ctx, attempt)
@@ -462,7 +462,7 @@ func TestWorkspaceChainCancellationKeepsClaimAndHold(t *testing.T) {
 	if _, err := st.CancelChainRun(ctx, run.ID, "stop parent"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.BeginLaunch(ctx, claimed); !errors.Is(err, ErrConflict) {
+	if err := st.BeginLaunch(ctx, claimed, LaunchAttemptInput{}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("BeginLaunch after parent cancellation = %v", err)
 	}
 	if _, err := st.ResetMissing(ctx, claimed, "preparing", true); !errors.Is(err, ErrLaunchUnconfirmed) {

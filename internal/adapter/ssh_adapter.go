@@ -69,27 +69,65 @@ func (a *SSHAdapter) PrepareWorkdir(ctx context.Context, job *store.Job) error {
 	return launcher.PrepareWorkdir(ctx, host, job, workdir)
 }
 
-// Launch writes prompt.txt and run.sh, then detaches the configured agent process on the worker host.
-func (a *SSHAdapter) Launch(ctx context.Context, job *store.Job) (LaunchInfo, error) {
-	if err := ctx.Err(); err != nil {
-		return LaunchInfo{}, err
-	}
+// launchTarget resolves what PlanLaunch and Launch share for job.
+func (a *SSHAdapter) launchTarget(job *store.Job) (config.HostConfig, OSLauncher, string, LaunchSpec, bool, string, error) {
 	host, launcher, workdir, err := a.resolveTarget(job)
 	if err != nil {
-		return LaunchInfo{}, err
+		return host, nil, "", LaunchSpec{}, false, "", err
 	}
 	if err := checkDeniedPaths(host, job, workdir); err != nil {
-		return LaunchInfo{}, err
+		return host, nil, "", LaunchSpec{}, false, "", err
 	}
 	driver, err := ResolveDriver(a.cfg, host, job.Agent)
 	if err != nil {
-		return LaunchInfo{}, err
+		return host, nil, "", LaunchSpec{}, false, "", err
 	}
 	allowSandbox, reason := SandboxDecision(host, job, workdir)
-	info, err := launcher.Launch(ctx, host, job, workdir, LaunchSpec{
-		Driver:       driver,
-		AllowSandbox: allowSandbox,
-	})
+	return host, launcher, workdir, LaunchSpec{Driver: driver, AllowSandbox: allowSandbox}, allowSandbox, reason, nil
+}
+
+// PlanLaunch decides the invocation, fallback and recorded metadata of the job's attempt.
+func (a *SSHAdapter) PlanLaunch(ctx context.Context, job *store.Job) (LaunchPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return LaunchPlan{}, err
+	}
+	host, launcher, workdir, spec, _, _, err := a.launchTarget(job)
+	if err != nil {
+		return LaunchPlan{}, err
+	}
+	plan, err := launcher.PlanLaunch(ctx, host, job, workdir, spec)
+	if err != nil {
+		return LaunchPlan{}, err
+	}
+	plan.Fenced = launcher.SupportsLaunchFencing()
+	return plan, nil
+}
+
+// SupportsLaunchFencing reports whether the launcher of job's host implements launch fencing.
+func (a *SSHAdapter) SupportsLaunchFencing(job *store.Job) bool {
+	_, launcher, _, err := a.resolveTarget(job)
+	return err == nil && launcher.SupportsLaunchFencing()
+}
+
+// Launch writes prompt.txt and run.sh, then detaches the configured agent process on the worker host.
+func (a *SSHAdapter) Launch(ctx context.Context, job *store.Job, plan *LaunchPlan) (LaunchInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return LaunchInfo{}, err
+	}
+	host, launcher, workdir, spec, allowSandbox, reason, err := a.launchTarget(job)
+	if err != nil {
+		return LaunchInfo{}, err
+	}
+	var p LaunchPlan
+	if plan != nil {
+		p = *plan
+	} else if p, err = launcher.PlanLaunch(ctx, host, job, workdir, spec); err != nil {
+		return LaunchInfo{}, err
+	} else {
+		p.Fenced = launcher.SupportsLaunchFencing()
+	}
+	driver := spec.Driver
+	info, err := launcher.Launch(ctx, host, job, workdir, spec, p)
 	if err != nil {
 		return info, err
 	}

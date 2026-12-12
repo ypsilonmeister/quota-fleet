@@ -850,7 +850,7 @@ func TestShepherdNonZeroExitFailsWithoutEvaluator(t *testing.T) {
 			ExitCode:    2,
 		},
 	})
-	if _, err := mockAdapter.Launch(ctx, claimedFail); err != nil {
+	if _, err := mockAdapter.Launch(ctx, claimedFail, nil); err != nil {
 		t.Fatalf("Launch jFail: %v", err)
 	}
 
@@ -896,7 +896,7 @@ func TestShepherdNonZeroExitFailsWithoutEvaluator(t *testing.T) {
 		ExitAfterPolls: 1,
 		ExitCode:       0,
 	})
-	if _, err := mockAdapter.Launch(ctx, claimedOK); err != nil {
+	if _, err := mockAdapter.Launch(ctx, claimedOK, nil); err != nil {
 		t.Fatalf("Launch jOK: %v", err)
 	}
 
@@ -943,7 +943,7 @@ func TestShepherdNonZeroExitFailsWithoutEvaluator(t *testing.T) {
 			Notes:           []string{"exit code unknown"},
 		},
 	})
-	if _, err := mockAdapter.Launch(ctx, claimedUnk); err != nil {
+	if _, err := mockAdapter.Launch(ctx, claimedUnk, nil); err != nil {
 		t.Fatalf("Launch jUnk: %v", err)
 	}
 
@@ -1135,7 +1135,7 @@ func TestShepherdEvaluationErrorRetriesAndFailsAtLimit(t *testing.T) {
 		ExitAfterPolls: 1,
 		ExitCode:       0,
 	})
-	if _, err := mockAdapter.Launch(ctx, claimed); err != nil {
+	if _, err := mockAdapter.Launch(ctx, claimed, nil); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
 
@@ -1251,7 +1251,7 @@ func TestShepherdEvaluationRetryCounterResetsOnSuccess(t *testing.T) {
 		t.Fatalf("Claim j1: ok=%v err=%v", ok, err)
 	}
 	mockAdapter.SetJobBehavior(j1.ID, adapter.MockBehavior{ExitAfterPolls: 1, ExitCode: 0})
-	if _, err := mockAdapter.Launch(ctx, c1); err != nil {
+	if _, err := mockAdapter.Launch(ctx, c1, nil); err != nil {
 		t.Fatalf("Launch j1: %v", err)
 	}
 
@@ -1295,7 +1295,7 @@ func TestShepherdEvaluationRetryCounterResetsOnSuccess(t *testing.T) {
 		t.Fatalf("Claim j2: ok=%v err=%v", ok, err)
 	}
 	mockAdapter.SetJobBehavior(j2.ID, adapter.MockBehavior{ExitAfterPolls: 1, ExitCode: 0})
-	if _, err := mockAdapter.Launch(ctx, c2); err != nil {
+	if _, err := mockAdapter.Launch(ctx, c2, nil); err != nil {
 		t.Fatalf("Launch j2: %v", err)
 	}
 

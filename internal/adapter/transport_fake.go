@@ -100,7 +100,16 @@ func (f *FakeTransport) Run(ctx context.Context, host config.HostConfig, cmd str
 		}
 	}
 	if handler != nil {
-		return handler(ctx, host, cmd)
+		res, err := handler(ctx, host, cmd)
+		if err == nil && res.ExitCode == 0 && res.Stdout == "" && isStageScript(cmd) {
+			// A handler that has nothing to say about staging: the worker staged the attempt.
+			res.Stdout = stageOK + "\n"
+		}
+		return res, err
+	}
+	if isStageScript(cmd) && defErr == nil && defRes.ExitCode == 0 && defRes.Stdout == "" {
+		// A worker that stages the attempt (see linuxFencedStageScript) answers STAGE_OK.
+		return CommandResult{Stdout: stageOK + "\n"}, nil
 	}
 	return defRes, defErr
 }
@@ -119,4 +128,9 @@ func (f *FakeTransport) Reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = nil
+}
+
+// isStageScript reports whether cmd is the fenced stage script of the Linux launcher.
+func isStageScript(cmd string) bool {
+	return strings.Contains(cmd, stageOK+`\n`) && strings.Contains(cmd, stageBlocked)
 }

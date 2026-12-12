@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -9,6 +8,10 @@ import (
 )
 
 var ErrPreparationUnconfirmed = errors.New("preparation outcome unknown")
+
+// ErrStagingBlocked wraps ErrPreparationUnconfirmed: another attempt of the job may still run,
+// so nothing was staged. It is always held and retried, whatever host_gate.prepare_retry says.
+var ErrStagingBlocked = errors.New("staging blocked by another attempt")
 var ErrPreparationRepair = errors.New("worktree requires inspection")
 var ErrLaunchOutcomeUnknown = errors.New("launch outcome unknown")
 
@@ -26,6 +29,5 @@ func attemptDirName(job *store.Job) string {
 
 // claimDigest identifies an attempt by its claim token without writing the token itself.
 func claimDigest(job *store.Job) string {
-	digest := sha256.Sum256([]byte(job.ClaimedBy))
-	return fmt.Sprintf("%x", digest[:16])
+	return store.ClaimNonce(job.ClaimedBy)
 }

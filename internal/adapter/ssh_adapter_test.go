@@ -78,7 +78,8 @@ func testFleetConfig() *config.Config {
 func extractBase64Payloads(t *testing.T, stageCmd string) (string, string) {
 	t.Helper()
 	re := regexp.MustCompile(`printf '%s' '([A-Za-z0-9+/=]*)' \| base64 -d`)
-	matches := re.FindAllStringSubmatch(stageCmd, -1)
+	// The fenced stage script travels inside sh -c '...': undo that quoting layer.
+	matches := re.FindAllStringSubmatch(strings.ReplaceAll(stageCmd, `'\''`, `'`), -1)
 	if len(matches) != 2 {
 		t.Fatalf("expected 2 base64 payloads in stage command, got %d:\n%s", len(matches), stageCmd)
 	}
@@ -216,7 +217,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Instructions: "\xef\xbb\xbf日本語の指示文\r\nテストを通してね",
 		}
 
-		info, err := a.Launch(ctx, job)
+		info, err := a.Launch(ctx, job, nil)
 		if err != nil {
 			t.Fatalf("Launch claude: %v", err)
 		}
@@ -246,19 +247,22 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 		for _, want := range []string{
 			"#!/bin/sh",
 			`cd "$qf_home"/'agent-work/job-10' || exit 1`,
-			`claude -p --model 'claude-sonnet-4-6' --permission-mode bypassPermissions < "$qf_home"/'agent-work/job-10/.fleet/runs/10/prompt.txt' > "$qf_home"/'agent-work/job-10/.fleet/runs/10/agent.log' 2>&1`,
+			`claude -p --model 'claude-sonnet-4-6' --permission-mode bypassPermissions < "$qf_home"/'agent-work/job-10/.fleet/runs/10/attempts/e3b0c44298fc1c149afbf4c8996fb924/prompt.txt' >> "$qf_home"/'agent-work/job-10/.fleet/runs/10/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.log' 2>&1`,
 			`rc=$?`,
-			`agent-work/job-10/.fleet/runs/10/agent.exit.tmp`,
-			`agent-work/job-10/.fleet/runs/10/agent.exit`,
+			`agent-work/job-10/.fleet/runs/10/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.exit.tmp`,
+			`agent-work/job-10/.fleet/runs/10/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.exit`,
 		} {
 			if !strings.Contains(runSh, want) {
 				t.Errorf("claude run.sh missing %q:\n%s", want, runSh)
 			}
 		}
 
-		if !strings.Contains(calls[1].Command, `setsid nohup sh "$HOME"/'agent-work/job-10/.fleet/runs/10/run.sh'`) ||
-			!strings.Contains(calls[1].Command, `agent-work/job-10/.fleet/runs/10/agent.pid`) {
+		if !strings.Contains(calls[1].Command, `setsid nohup sh "$HOME"/'agent-work/job-10/.fleet/runs/10/attempts/e3b0c44298fc1c149afbf4c8996fb924/run.sh'`) ||
+			!strings.Contains(calls[1].Command, `agent-work/job-10/.fleet/runs/10/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.pid`) {
 			t.Errorf("unexpected detach command: %s", calls[1].Command)
+		}
+		if info.Meta["attempt_dir"] != "~/agent-work/job-10/.fleet/runs/10/attempts/e3b0c44298fc1c149afbf4c8996fb924" {
+			t.Errorf("attempt_dir = %q", info.Meta["attempt_dir"])
 		}
 		if info.Meta["run_dir"] != "~/agent-work/job-10/.fleet/runs/10" {
 			t.Errorf("run_dir = %q, want ~/agent-work/job-10/.fleet/runs/10", info.Meta["run_dir"])
@@ -280,7 +284,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Instructions: "Review the diff carefully.",
 		}
 
-		info, err := a.Launch(ctx, job)
+		info, err := a.Launch(ctx, job, nil)
 		if err != nil {
 			t.Fatalf("Launch codex: %v", err)
 		}
@@ -294,7 +298,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 		if !strings.Contains(runSh, `export PATH="$HOME/.config/nvm/versions/node/v24.18.1/bin:$PATH"`) {
 			t.Errorf("codex run.sh missing nvm PATH export:\n%s", runSh)
 		}
-		wantCmd := `codex exec --dangerously-bypass-approvals-and-sandbox < '/home/worker/agent-work/job-11/.fleet/runs/11/prompt.txt' > '/home/worker/agent-work/job-11/.fleet/runs/11/agent.log' 2>&1`
+		wantCmd := `codex exec --dangerously-bypass-approvals-and-sandbox < '/home/worker/agent-work/job-11/.fleet/runs/11/attempts/e3b0c44298fc1c149afbf4c8996fb924/prompt.txt' >> '/home/worker/agent-work/job-11/.fleet/runs/11/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.log' 2>&1`
 		if !strings.Contains(runSh, wantCmd) {
 			t.Errorf("codex run.sh missing expected launch line %q:\n%s", wantCmd, runSh)
 		}
@@ -322,12 +326,12 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Instructions: "Run in plain non-git workdir.",
 		}
 
-		if _, err := a.Launch(ctx, job); err != nil {
+		if _, err := a.Launch(ctx, job, nil); err != nil {
 			t.Fatalf("Launch codex builtin default: %v", err)
 		}
 
 		_, runSh := extractBase64Payloads(t, fake.Calls()[0].Command)
-		wantCmd := `codex exec --skip-git-repo-check < '/home/worker/agent-work/job-111/.fleet/runs/111/prompt.txt' > '/home/worker/agent-work/job-111/.fleet/runs/111/agent.log' 2>&1`
+		wantCmd := `codex exec --skip-git-repo-check < '/home/worker/agent-work/job-111/.fleet/runs/111/attempts/e3b0c44298fc1c149afbf4c8996fb924/prompt.txt' >> '/home/worker/agent-work/job-111/.fleet/runs/111/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.log' 2>&1`
 		if !strings.Contains(runSh, wantCmd) {
 			t.Errorf("codex builtin default run.sh missing %q:\n%s", wantCmd, runSh)
 		}
@@ -352,7 +356,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Instructions: "Summarize changes with $HOME and 'quotes'.",
 		}
 
-		if _, err := a.Launch(ctx, job); err != nil {
+		if _, err := a.Launch(ctx, job, nil); err != nil {
 			t.Fatalf("Launch agy: %v", err)
 		}
 
@@ -361,11 +365,11 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 		if !strings.Contains(promptText, "Summarize changes with $HOME and 'quotes'.") {
 			t.Errorf("promptText = %q", promptText)
 		}
-		wantCmd := `"$HOME"/'.local/bin/agy' --print "$(cat "$qf_home"/'agent-work/job-12/.fleet/runs/12/prompt.txt')" </dev/null > "$qf_home"/'agent-work/job-12/.fleet/runs/12/agent.log' 2>&1`
+		wantCmd := `"$HOME"/'.local/bin/agy' --print "$(cat "$qf_home"/'agent-work/job-12/.fleet/runs/12/attempts/e3b0c44298fc1c149afbf4c8996fb924/prompt.txt')" </dev/null >> "$qf_home"/'agent-work/job-12/.fleet/runs/12/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.log' 2>&1`
 		if !strings.Contains(runSh, wantCmd) {
 			t.Errorf("agy run.sh missing expected launch line %q:\n%s", wantCmd, runSh)
 		}
-		if strings.Contains(runSh, "< \"$qf_home\"/'agent-work/job-12/.fleet/runs/12/prompt.txt'") {
+		if strings.Contains(runSh, "< \"$qf_home\"/'agent-work/job-12/.fleet/runs/12/attempts/e3b0c44298fc1c149afbf4c8996fb924/prompt.txt'") {
 			t.Errorf("agy run.sh must not pass prompt via stdin redirection:\n%s", runSh)
 		}
 		if strings.Contains(runSh, "Summarize changes") {
@@ -395,12 +399,12 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Instructions: "Check tests.",
 		}
 
-		if _, err := a.Launch(ctx, job); err != nil {
+		if _, err := a.Launch(ctx, job, nil); err != nil {
 			t.Fatalf("Launch agy with model: %v", err)
 		}
 
 		_, runSh := extractBase64Payloads(t, fake.Calls()[0].Command)
-		wantCmd := `"$HOME"/'.local/bin/agy' --output-format json --model 'gemini-2.5-pro' --print "$(cat "$qf_home"/'agent-work/job-13/.fleet/runs/13/prompt.txt')" </dev/null > "$qf_home"/'agent-work/job-13/.fleet/runs/13/agent.log' 2>&1`
+		wantCmd := `"$HOME"/'.local/bin/agy' --output-format json --model 'gemini-2.5-pro' --print "$(cat "$qf_home"/'agent-work/job-13/.fleet/runs/13/attempts/e3b0c44298fc1c149afbf4c8996fb924/prompt.txt')" </dev/null >> "$qf_home"/'agent-work/job-13/.fleet/runs/13/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.log' 2>&1`
 		if !strings.Contains(runSh, wantCmd) {
 			t.Errorf("agy run.sh missing expected model launch line %q:\n%s", wantCmd, runSh)
 		}
@@ -429,11 +433,11 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Workdir:      "~/agent-work/job-14",
 			Instructions: "hello",
 		}
-		if _, err := a.Launch(ctx, agyJob); err != nil {
+		if _, err := a.Launch(ctx, agyJob, nil); err != nil {
 			t.Fatalf("Launch agy stdin override: %v", err)
 		}
 		_, agyRunSh := extractBase64Payloads(t, fake.Calls()[0].Command)
-		wantAgy := `"$HOME"/'.local/bin/agy' --print < "$qf_home"/'agent-work/job-14/.fleet/runs/14/prompt.txt' > "$qf_home"/'agent-work/job-14/.fleet/runs/14/agent.log' 2>&1`
+		wantAgy := `"$HOME"/'.local/bin/agy' --print < "$qf_home"/'agent-work/job-14/.fleet/runs/14/attempts/e3b0c44298fc1c149afbf4c8996fb924/prompt.txt' >> "$qf_home"/'agent-work/job-14/.fleet/runs/14/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.log' 2>&1`
 		if !strings.Contains(agyRunSh, wantAgy) {
 			t.Errorf("agy stdin override run.sh missing %q:\n%s", wantAgy, agyRunSh)
 		}
@@ -447,11 +451,11 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Model:        "claude-sonnet-4-6",
 			Instructions: "hello",
 		}
-		if _, err := a.Launch(ctx, claudeJob); err != nil {
+		if _, err := a.Launch(ctx, claudeJob, nil); err != nil {
 			t.Fatalf("Launch claude argument override: %v", err)
 		}
 		_, claudeRunSh := extractBase64Payloads(t, fake.Calls()[2].Command)
-		wantClaude := `claude -p --model 'claude-sonnet-4-6' --permission-mode bypassPermissions "$(cat "$qf_home"/'agent-work/job-15/.fleet/runs/15/prompt.txt')" </dev/null > "$qf_home"/'agent-work/job-15/.fleet/runs/15/agent.log' 2>&1`
+		wantClaude := `claude -p --model 'claude-sonnet-4-6' --permission-mode bypassPermissions "$(cat "$qf_home"/'agent-work/job-15/.fleet/runs/15/attempts/e3b0c44298fc1c149afbf4c8996fb924/prompt.txt')" </dev/null >> "$qf_home"/'agent-work/job-15/.fleet/runs/15/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.log' 2>&1`
 		if !strings.Contains(claudeRunSh, wantClaude) {
 			t.Errorf("claude argument override run.sh missing %q:\n%s", wantClaude, claudeRunSh)
 		}
@@ -623,7 +627,7 @@ func TestSSHAdapterSandboxFlagPolicy(t *testing.T) {
 			fake.OnContains("setsid nohup", CommandResult{Stdout: "1234\n"}, nil)
 			a := NewSSHAdapter(cfg, SSHAdapterOptions{Transport: fake})
 
-			if _, err := a.Launch(ctx, tc.job); err != nil {
+			if _, err := a.Launch(ctx, tc.job, nil); err != nil {
 				t.Fatalf("Launch: %v", err)
 			}
 			_, runSh := extractBase64Payloads(t, fake.Calls()[0].Command)
@@ -650,8 +654,8 @@ func TestSSHAdapterStatusThreeStates(t *testing.T) {
 		t.Fatalf("Status running = (%+v, %v)", st, err)
 	}
 	if !strings.Contains(fake.Calls()[0].Command, "kill -0") ||
-		!strings.Contains(fake.Calls()[0].Command, "agent-work/job-30/.fleet/runs/30/agent.exit") ||
-		!strings.Contains(fake.Calls()[0].Command, "agent-work/job-30/.fleet/runs/30/agent.pid") {
+		!strings.Contains(fake.Calls()[0].Command, "agent-work/job-30/.fleet/runs/30/attempts/e3b0c44298fc1c149afbf4c8996fb924") ||
+		!strings.Contains(fake.Calls()[0].Command, "agent.exit") || !strings.Contains(fake.Calls()[0].Command, "agent.pid") {
 		t.Errorf("expected per-job paths and kill -0 in status probe command: %s", fake.Calls()[0].Command)
 	}
 
@@ -709,6 +713,7 @@ func TestSSHAdapterCollectEvidence(t *testing.T) {
 		fake.OnContains("status --porcelain", CommandResult{
 			Stdout: " M internal/adapter/ssh_adapter.go\n?? .fleet/\n?? .fleet/runs/40/agent.log\n?? prompt.txt\n?? run.sh\n?? agent.log\n?? agent.exit\n?? agent.pid\n?? summary.md\n",
 		}, nil)
+		fake.OnContains("printf 1; else printf 0", CommandResult{Stdout: "1"}, nil)
 		fake.OnContains("printf '1:", CommandResult{
 			Stdout: "1:agent.log\n1:agent.exit\n1:summary.md\n0:result.txt\n",
 		}, nil)
@@ -747,15 +752,15 @@ func TestSSHAdapterCollectEvidence(t *testing.T) {
 
 		// Verify run artifacts were queried under .fleet/runs/40 while deliverables stayed in workdir.
 		calls := fake.Calls()
-		if !strings.Contains(calls[1].Command, "'/home/worker/agent-work/job-40/.fleet/runs/40/agent.log'") ||
-			!strings.Contains(calls[1].Command, "'/home/worker/agent-work/job-40/summary.md'") {
-			t.Errorf("artifact check paths unexpected: %s", calls[1].Command)
+		if !strings.Contains(calls[2].Command, "'/home/worker/agent-work/job-40/.fleet/runs/40/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.log'") ||
+			!strings.Contains(calls[2].Command, "'/home/worker/agent-work/job-40/summary.md'") {
+			t.Errorf("artifact check paths unexpected: %s", calls[2].Command)
 		}
-		if !strings.Contains(calls[2].Command, "'/home/worker/agent-work/job-40/.fleet/runs/40/agent.log'") {
-			t.Errorf("log tail command did not use per-job runDir: %s", calls[2].Command)
+		if !strings.Contains(calls[3].Command, "'/home/worker/agent-work/job-40/.fleet/runs/40/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.log'") {
+			t.Errorf("log tail command did not use the attempt directory: %s", calls[3].Command)
 		}
-		if !strings.Contains(calls[3].Command, "'/home/worker/agent-work/job-40/.fleet/runs/40/agent.exit'") {
-			t.Errorf("exit read command did not use per-job runDir: %s", calls[3].Command)
+		if !strings.Contains(calls[4].Command, "'/home/worker/agent-work/job-40/.fleet/runs/40/attempts/e3b0c44298fc1c149afbf4c8996fb924/agent.exit'") {
+			t.Errorf("exit read command did not use the attempt directory: %s", calls[4].Command)
 		}
 	})
 
@@ -807,7 +812,7 @@ func TestSSHAdapterUnsupportedOSReturnsError(t *testing.T) {
 	if err := a.PrepareWorkdir(ctx, bsdJob); !errors.Is(err, ErrUnsupportedOS) {
 		t.Errorf("PrepareWorkdir(freebsd) = %v, want ErrUnsupportedOS", err)
 	}
-	if _, err := a.Launch(ctx, bsdJob); !errors.Is(err, ErrUnsupportedOS) {
+	if _, err := a.Launch(ctx, bsdJob, nil); !errors.Is(err, ErrUnsupportedOS) {
 		t.Errorf("Launch(freebsd) = %v, want ErrUnsupportedOS", err)
 	}
 	if _, err := a.Status(ctx, bsdJob); !errors.Is(err, ErrUnsupportedOS) {
@@ -938,7 +943,7 @@ func TestSSHAdapterLaunchRecordsPinnedModel(t *testing.T) {
 				Agent:        tc.agent,
 				Model:        tc.model,
 				Instructions: "hi",
-			})
+			}, nil)
 			if err != nil {
 				t.Fatalf("Launch: %v", err)
 			}

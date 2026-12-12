@@ -157,6 +157,8 @@ type CreateJobRequest struct {
 type CreateJobResponse struct {
 	Job     *JobDTO `json:"job"`
 	Created bool    `json:"created"`
+	// Warnings are notes about an accepted request, e.g. a session_id a reviewer step ignores.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ListJobsResponse is returned by GET /jobs.

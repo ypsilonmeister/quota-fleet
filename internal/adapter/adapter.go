@@ -11,7 +11,14 @@ import (
 // job store transitions directly.
 type Adapter interface {
 	PrepareWorkdir(ctx context.Context, job *store.Job) error
-	Launch(ctx context.Context, job *store.Job) (LaunchInfo, error)
+	// PlanLaunch decides what Launch will stage for job's claim. The launcher records the
+	// plan (BeginLaunch) before it calls Launch with the same plan.
+	PlanLaunch(ctx context.Context, job *store.Job) (LaunchPlan, error)
+	// SupportsLaunchFencing reports whether job's launcher implements the launch fencing
+	// of docs/22 (attempt directories and owner markers).
+	SupportsLaunchFencing(job *store.Job) bool
+	// Launch stages and detaches plan. A nil plan plans the launch first.
+	Launch(ctx context.Context, job *store.Job, plan *LaunchPlan) (LaunchInfo, error)
 	Status(ctx context.Context, job *store.Job) (RunState, error)
 	CollectEvidence(ctx context.Context, job *store.Job) (Evidence, error)
 }
@@ -60,6 +67,9 @@ type Evidence struct {
 	LaunchPinned string `json:"launch_pinned,omitempty"`
 	// SessionID is the session ID recovered from this attempt, if any.
 	SessionID string `json:"session_id,omitempty"`
+	// RejectedLog is true when the attempt kept agent.resume-rejected.log (the CLI rejected
+	// the resumed session and run.sh fell back to a fresh one).
+	RejectedLog bool `json:"rejected_log,omitempty"`
 }
 
 // Values of Evidence.LaunchRecord, LaunchMode and LaunchPinned.

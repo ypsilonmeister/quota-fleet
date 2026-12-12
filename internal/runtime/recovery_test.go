@@ -340,7 +340,7 @@ func TestReconcilerRecoversMissedCompletionWithoutRelaunch(t *testing.T) {
 
 		writePerJobArtifacts(t, workdir, jCorrupt.ID, "corrupt-exit\n", "partial\n", "")
 		runningJob, _ := st.GetJob(ctx, jRunning.ID)
-		info, err := sshAdapter.Launch(ctx, runningJob)
+		info, err := sshAdapter.Launch(ctx, runningJob, nil)
 		if err != nil {
 			t.Fatalf("Launch sibling running job: %v", err)
 		}
@@ -437,7 +437,7 @@ func TestReconcilerRecoversMissedCompletionWithoutRelaunch(t *testing.T) {
 		if err != nil || !ok || claimed.ID != job.ID {
 			t.Fatalf("Claim: ok=%v err=%v", ok, err)
 		}
-		if _, err := mockAdapter.Launch(ctx, claimed); err != nil {
+		if _, err := mockAdapter.Launch(ctx, claimed, nil); err != nil {
 			t.Fatalf("Launch: %v", err)
 		}
 		mockAdapter.FinishJob(job.ID, 0)
@@ -888,8 +888,16 @@ func (a *staggeredStatusAdapter) PrepareWorkdir(ctx context.Context, job *store.
 	return a.base.PrepareWorkdir(ctx, job)
 }
 
-func (a *staggeredStatusAdapter) Launch(ctx context.Context, job *store.Job) (adapter.LaunchInfo, error) {
-	return a.base.Launch(ctx, job)
+func (a *staggeredStatusAdapter) PlanLaunch(ctx context.Context, job *store.Job) (adapter.LaunchPlan, error) {
+	return a.base.PlanLaunch(ctx, job)
+}
+
+func (a *staggeredStatusAdapter) SupportsLaunchFencing(job *store.Job) bool {
+	return a.base.SupportsLaunchFencing(job)
+}
+
+func (a *staggeredStatusAdapter) Launch(ctx context.Context, job *store.Job, plan *adapter.LaunchPlan) (adapter.LaunchInfo, error) {
+	return a.base.Launch(ctx, job, plan)
 }
 
 func (a *staggeredStatusAdapter) Status(ctx context.Context, job *store.Job) (adapter.RunState, error) {

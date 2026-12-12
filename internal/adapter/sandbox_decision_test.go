@@ -95,7 +95,7 @@ func TestSSHAdapterLaunchSandboxNote(t *testing.T) {
 			fake := NewFakeTransport()
 			fake.OnContains("setsid nohup", CommandResult{Stdout: "1234\n"}, nil)
 			a := NewSSHAdapter(cfg, SSHAdapterOptions{Transport: fake})
-			info, err := a.Launch(ctx, tc.job)
+			info, err := a.Launch(ctx, tc.job, nil)
 			if err != nil {
 				t.Fatalf("Launch: %v", err)
 			}

@@ -1067,6 +1067,8 @@ type CreateJobOutput struct {
 	Reason          string         `json:"reason,omitempty"`
 	SnapshotSummary string         `json:"snapshot_summary,omitempty"`
 	HeldJob         map[string]any `json:"held_job,omitempty"`
+	// Warnings are notes the API attached to an accepted request (Issue #177).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (c *Client) CreateJob(ctx context.Context, in CreateJobInput) (*CreateJobOutput, error) {
@@ -1086,16 +1088,18 @@ func (c *Client) CreateJob(ctx context.Context, in CreateJobInput) (*CreateJobOu
 		switch status {
 		case http.StatusOK, http.StatusCreated:
 			var resp struct {
-				Job     map[string]any `json:"job"`
-				Created bool           `json:"created"`
+				Job      map[string]any `json:"job"`
+				Created  bool           `json:"created"`
+				Warnings []string       `json:"warnings"`
 			}
 			if err := decodeJSONStream(r, &resp); err != nil {
 				return err
 			}
 			result = &CreateJobOutput{
-				Held:    false,
-				Created: resp.Created,
-				Job:     resp.Job,
+				Held:     false,
+				Created:  resp.Created,
+				Job:      resp.Job,
+				Warnings: resp.Warnings,
 			}
 			return nil
 

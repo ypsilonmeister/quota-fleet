@@ -36,6 +36,14 @@ type MockBehavior struct {
 	ExitCodeUnknown bool
 	// Evidence, if non-nil, overrides the default Evidence returned by CollectEvidence.
 	Evidence *Evidence
+	// Revoke is what RevokeAttempt reports (Owner defaults to revoked, created).
+	Revoke *RevokeResult
+	// RevokeErr, if non-nil, is returned by RevokeAttempt (an unreachable worker).
+	RevokeErr error
+	// MarkStoppedErr, if non-nil, is returned by MarkStopped.
+	MarkStoppedErr error
+	// Fenced makes SupportsLaunchFencing report true (the mock plays a Linux launcher).
+	Fenced bool
 	// LaunchMeta entries are added to the LaunchInfo.Meta returned by Launch.
 	LaunchMeta map[string]string
 }
@@ -68,6 +76,9 @@ type MockAdapter struct {
 	totalStatus   int
 	activeRunning int
 	maxRunning    int
+	revokeCalls   []string
+	stopped       []string
+	recordedPIDs  []AttemptProcess
 }
 
 // NewMock constructs a MockAdapter with the provided options.
@@ -152,8 +163,31 @@ func (m *MockAdapter) PrepareWorkdir(ctx context.Context, job *store.Job) error 
 	return beh.PrepareErr
 }
 
+// PlanLaunch returns a plan that records the claim's nonce and the mock's fencing mode.
+func (m *MockAdapter) PlanLaunch(ctx context.Context, job *store.Job) (LaunchPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return LaunchPlan{}, err
+	}
+	if job == nil {
+		return LaunchPlan{}, ErrNilJob
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return LaunchPlan{Nonce: claimDigest(job), Mode: LaunchModeFresh, Fenced: m.behaviorLocked(job.ID).Fenced}, nil
+}
+
+// SupportsLaunchFencing reports MockBehavior.Fenced.
+func (m *MockAdapter) SupportsLaunchFencing(job *store.Job) bool {
+	if job == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.behaviorLocked(job.ID).Fenced
+}
+
 // Launch marks the job as running in memory and returns synthetic LaunchInfo.
-func (m *MockAdapter) Launch(ctx context.Context, job *store.Job) (LaunchInfo, error) {
+func (m *MockAdapter) Launch(ctx context.Context, job *store.Job, _ *LaunchPlan) (LaunchInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return LaunchInfo{}, err
 	}
@@ -358,4 +392,65 @@ func cloneEvidence(ev Evidence) Evidence {
 		}
 	}
 	return out
+}
+
+// RevokeAttempt reports MockBehavior.Revoke (by default: the attempt was revoked now).
+func (m *MockAdapter) RevokeAttempt(ctx context.Context, job *store.Job, nonce string) (RevokeResult, error) {
+	if err := ctx.Err(); err != nil {
+		return RevokeResult{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.revokeCalls = append(m.revokeCalls, nonce)
+	beh := m.behaviorLocked(job.ID)
+	if beh.RevokeErr != nil {
+		return RevokeResult{}, beh.RevokeErr
+	}
+	if beh.Revoke != nil {
+		return *beh.Revoke, nil
+	}
+	return RevokeResult{Owner: ownerRevoked, Created: true, Stopped: true}, nil
+}
+
+// MarkStopped records the nonce, or returns MockBehavior.MarkStoppedErr.
+func (m *MockAdapter) MarkStopped(ctx context.Context, job *store.Job, nonce string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.behaviorLocked(job.ID).MarkStoppedErr; err != nil {
+		return err
+	}
+	m.stopped = append(m.stopped, nonce)
+	return nil
+}
+
+// RecordAttemptPID records the process.
+func (m *MockAdapter) RecordAttemptPID(ctx context.Context, job *store.Job, nonce string, proc AttemptProcess) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.recordedPIDs = append(m.recordedPIDs, proc)
+	return nil
+}
+
+// RevokeCalls returns the nonces RevokeAttempt was called with.
+func (m *MockAdapter) RevokeCalls() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.revokeCalls...)
+}
+
+// StoppedMarks returns the nonces MarkStopped succeeded for.
+func (m *MockAdapter) StoppedMarks() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.stopped...)
+}
+
+// RecordedPIDs returns the processes passed to RecordAttemptPID.
+func (m *MockAdapter) RecordedPIDs() []AttemptProcess {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]AttemptProcess(nil), m.recordedPIDs...)
 }

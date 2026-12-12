@@ -226,6 +226,7 @@ func (r *Reconciler) reconcileStaleClaimed(ctx context.Context) error {
 			if ctx.Err() == nil {
 				noteHostStatusError(ctx, r.store, job, r.probeHost, r.logger)
 				r.logger.Printf("reconciler status check error for job #%d: %v", job.ID, err)
+				r.reportUnreachableIntent(ctx, job, phase, err, now)
 			}
 			continue
 		}
@@ -269,6 +270,10 @@ func (r *Reconciler) reconcileStaleClaimed(ctx context.Context) error {
 			continue
 		}
 		if state.State != adapter.StateMissing {
+			continue
+		}
+
+		if r.reconcileFencedMissing(ctx, job, state, phase, now) {
 			continue
 		}
 

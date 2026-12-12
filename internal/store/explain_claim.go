@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
@@ -215,6 +216,11 @@ func (r explainRead) execution(d *ExplainSubject, j *Job) error {
 		}
 		addExplain(&d.Unknowns, "execution", "execution_unknown", "unknown", e)
 	}
+	if phase == "intent" {
+		if err := r.launchUnconfirmed(d, j, unknown); err != nil {
+			return err
+		}
+	}
 	var attempts int
 	var next int64
 	err = r.tx.QueryRowContext(r.ctx, `SELECT attempts,next_attempt_at FROM state_check_runs
@@ -226,5 +232,28 @@ func (r explainRead) execution(d *ExplainSubject, j *Job) error {
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
+	return nil
+}
+
+// launchUnconfirmed explains a fenced attempt whose launch could not be settled: the worker
+// could not be asked, so the claim is kept because its CLI may still start.
+func (r explainRead) launchUnconfirmed(d *ExplainSubject, j *Job, unknown bool) error {
+	nonce := ClaimNonce(j.ClaimedBy)
+	var fenced bool
+	var revokeErr string
+	err := r.tx.QueryRowContext(r.ctx, `SELECT fenced, revoke_error FROM launch_attempts WHERE job_id=? AND nonce=?`,
+		j.ID, nonce).Scan(&fenced, &revokeErr)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (!fenced || (!unknown && revokeErr == ""))) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	label := nonce
+	addExplain(&d.Unknowns, "execution", "launch_unconfirmed", "resolve_stopped", ExplainEvidence{
+		Source: "launch_attempts", ObservedAt: nil, ClaimedAt: j.ClaimedAt, Classification: "launch_unconfirmed",
+		Label: &label, Nonce: nonce, Error: revokeErr,
+		Next: fmt.Sprintf("restore the worker connection (it is retried automatically); if the worker process is gone, run `quota-fleet job resolve-stopped %d`", j.ID),
+	})
 	return nil
 }

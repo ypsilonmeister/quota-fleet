@@ -73,7 +73,7 @@ func TestRetryBoundaryCharacterization(t *testing.T) {
 					t.Fatalf("claim = %+v", claimed)
 				}
 				e.mock.SetJobBehavior(job.ID, adapter.MockBehavior{Evidence: &ev})
-				if _, err := e.mock.Launch(e.ctx, claimed); err != nil {
+				if _, err := e.mock.Launch(e.ctx, claimed, nil); err != nil {
 					t.Fatal(err)
 				}
 				got := e.shepherd.finishExitedJobFrom(e.ctx, claimed, state, "shepherd")

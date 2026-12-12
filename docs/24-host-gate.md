@@ -89,6 +89,51 @@ report-only に戻しても、追跡済みの未確定試行には照合が必�
 健全なホストでも運用照合待ちの claim は全体枠を使う。枠が埋まると fleet の
 新規 claim が止まるため、実行の停止を確認してから `resolve-stopped-claim` を使う。
 
+## Launch fencing（Issue #177、Linux ワーカー）
+
+Linux ワーカーでは、試行（attempt）ごとに専用ディレクトリを作り、CLI を起動する権利を
+原子的に取り合う。意図の永続化と同じトランザクションで `launch_attempts` に
+計画（モード、モデル、fallback、回収方法、接続先のスナップショット、nonce）を書く。
+
+```
+<workdir>/.fleet/runs/<job_id>/
+  attempts/<nonce>/        nonce は claim ごとに一意（claim token の digest）
+    run.sh prompt.txt agent.pid agent.log agent.exit agent.launch agent.session ...
+    owner      シンボリックリンク。run（run.sh が起動権を取った）か revoked（fleet が取り消した）
+    done       run.sh が agent.exit を書いた後に作る
+    stopped    fleet が「CLI は止まっている」と確認した記録
+  current -> attempts/<nonce>   人間向けの案内。fleet 自身は読まない
+```
+
+- **起動権**: run.sh は CLI の前に `ln -s run owner` を試みる。失敗（取り消し済み）なら CLI を
+  起動せず `revoked-ack` を書いて終了する。`agent.exit` は書かない。`owner` は作成後に
+  誰も消さない・置き換えない。
+- **staging の排他**: 新しい attempt は、同じジョブの他の attempt がすべて「`owner` 不在
+  （取り消して進む）／`revoked`／`run` かつ `done` か `stopped`」のいずれかであることを
+  確認してから workdir に触る。`run` のまま終わっていない attempt があれば中止して
+  再試行に回す。フェンシング導入前の旧形式（`agent.pid` が直下にある）の実行中の
+  attempt も同様に待つ。
+- **生存判定**: `agent.pid` は `"<pid> <starttime>"`。`/proc/<pid>/stat` の起動時刻が
+  一致し、`/proc/<pid>/environ` の `QF_LAUNCH_NONCE` が attempt の nonce と一致して初めて実行中。
+  PID の再利用は `pid_dead`、他の起動の環境を持つ一致は `pid_mismatch`（reset せず通知）。
+  `/proc` が読めないか旧形式の `agent.pid` は `kill -0` に落ち、詳細に `pid_unverified` が付く。
+- **reconciler**: Missing を観測すると、ワーカー上で取り消しを1コマンドで試みる。
+  起動権を取れていなければ取り消して再キュー（`outcome=revoked`）、起動済みで
+  PID の記録だけが失われていれば記録し直して追跡を続け、起動済みでプロセスが無く
+  `done` も無ければ中断として `stopped` を書いてから再キュー（`outcome=interrupted`）する。
+  `stopped` を書けなければ reset しない。`attempts_cap` 到達時は reset しない。
+- **launch_unconfirmed**: ワーカーに接続できず取り消しを確認できない intent は保持する。
+  `quota-fleet job explain <id>` が nonce、最後の取り消し失敗理由、次の手段を表示する。
+  `stale_claimed_after` の3倍を超えると `launch_unconfirmed_stuck` を1回通知する。ワーカー上で
+  CLI が止まっていることを確認したら `quota-fleet job resolve-stopped <id>` で宣言する
+  （`outcome=operator_stopped`）。**宣言の責任は運用者にある**: 次の attempt は古い attempt の
+  終了を待たずに進む。
+- **ログ**: 各 attempt のログは `attempts/<nonce>/agent.log`（先頭行 `quota-fleet: launch <nonce>`）。
+  Linux では `agent.retry-<n>.log` への退避をしない。Windows は従来のまま。
+- **制限**: Windows のフェンシングは対象外（`fenced=0` で従来の挙動）。観測・取り消しは現在の
+  `hosts.<h>.ssh` で接続するため、claim 中のジョブがあるホストの `ssh` を変えない。
+  endpoint／アカウントの束縛（`endpoint_changed`）と agy の FD サンプラーは後続の変更で入る。
+
 ## 運用 API
 
 | 操作 | スコープ | 結果 |

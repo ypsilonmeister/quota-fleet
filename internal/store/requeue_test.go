@@ -763,7 +763,7 @@ func TestWorkspaceRateLimitRequeueReleasesHold(t *testing.T) {
 	e := newRequeueEnv(t, true, 3)
 	job := e.add(CreateJobParams{RequestID: "owner", Pool: "p", Host: "alpha", Workdir: "/repo", TargetRef: "refs/heads/main"})
 	attempt := requireWorkspaceClaim(t, e.st, job.ID)
-	if err := e.st.BeginLaunch(e.ctx, attempt); err != nil {
+	if err := e.st.BeginLaunch(e.ctx, attempt, LaunchAttemptInput{}); err != nil {
 		t.Fatal(err)
 	}
 	out := e.hit(attempt)
@@ -779,7 +779,7 @@ func TestWorkspaceRateLimitRequeueRollsBackOnReleaseFailure(t *testing.T) {
 	e := newRequeueEnv(t, true, 3)
 	job := e.add(CreateJobParams{RequestID: "owner", Pool: "p", Host: "alpha", Workdir: "/repo", TargetRef: "refs/heads/main"})
 	attempt := requireWorkspaceClaim(t, e.st, job.ID)
-	if err := e.st.BeginLaunch(e.ctx, attempt); err != nil {
+	if err := e.st.BeginLaunch(e.ctx, attempt, LaunchAttemptInput{}); err != nil {
 		t.Fatal(err)
 	}
 	rejectWorkspaceRelease(t, e.st)

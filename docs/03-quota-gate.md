@@ -172,10 +172,11 @@ All keys can be overridden under `pools.<pool>.requeue`. A pool that sets
   A step of a chain run that is no longer running is cancelled instead.
 - The workdir is kept. The prompt of a re-run starts with a short note that
   the previous run stopped on a rate limit and partial work may be present.
-  Before a re-run, the previous `agent.log` (and `agent.err.log` on Windows) in
-  `.fleet/runs/<job_id>/` is renamed to `agent.retry-<n>.log`
-  (`agent.err.retry-<n>.log`). Host Gate tracked attempts keep their logs in
-  their own `.fleet/runs/<job_id>/attempt-<hash>/` directories. For a chain
+  On Windows, before a re-run the previous `agent.log` and `agent.err.log` in
+  `.fleet/runs/<job_id>/` are renamed to `agent.retry-<n>.log`
+  (`agent.err.retry-<n>.log`). On Linux every attempt writes its own
+  `.fleet/runs/<job_id>/attempts/<nonce>/agent.log` and nothing is renamed
+  (docs/24 "Launch fencing"). For a chain
   step, the verdict file (`.qf-chain/<run_id>/<seq>/verdict.json`) is removed.
   The step keeps its verdict nonce, so a verdict left by the interrupted run
   would otherwise be accepted.

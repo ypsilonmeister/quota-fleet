@@ -290,4 +290,31 @@ CREATE TABLE IF NOT EXISTS host_gate_preparations (
 	failures INTEGER NOT NULL,
 	repair INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS launch_attempts (
+	job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+	nonce TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	planned_mode TEXT NOT NULL,
+	planned_model TEXT NOT NULL DEFAULT '',
+	pinned INTEGER NOT NULL DEFAULT 0,
+	fallback_model TEXT NOT NULL DEFAULT '',
+	fallback_pinned INTEGER NOT NULL DEFAULT 0,
+	resume_session_id TEXT NOT NULL DEFAULT '',
+	session_policy TEXT NOT NULL DEFAULT '',
+	capture_method TEXT NOT NULL DEFAULT '',
+	capture_target TEXT NOT NULL DEFAULT '',
+	binding_json TEXT NOT NULL DEFAULT '',
+	endpoint_fp TEXT NOT NULL DEFAULT '',
+	account_fp TEXT NOT NULL DEFAULT '',
+	attempt_dir TEXT NOT NULL DEFAULT '',
+	fenced INTEGER NOT NULL DEFAULT 0,
+	observed_mode TEXT NOT NULL DEFAULT '',
+	session_id TEXT NOT NULL DEFAULT '',
+	rejected_log INTEGER NOT NULL DEFAULT 0,
+	outcome TEXT NOT NULL DEFAULT '',
+	revoke_error TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (job_id, nonce)
+);
+CREATE INDEX IF NOT EXISTS idx_launch_attempts_job_created ON launch_attempts(job_id, created_at);
 `
