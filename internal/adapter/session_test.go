@@ -354,6 +354,9 @@ echo "session id: `+freshID+`" >&2
 			wantMode := LaunchModeResume
 			if tc.fallback {
 				wantMode = LaunchModeFallback
+				if lg, _ := os.ReadFile(filepath.Join(r.runDir(job), "agent.log")); !strings.HasPrefix(string(lg), "quota-fleet: launch ") {
+					t.Fatalf("fallback agent.log lost its launch header: %q", lg)
+				}
 				if ev.SessionID != freshID || ev.LaunchPinned != LaunchPinnedYes {
 					t.Fatalf("evidence: %+v", ev)
 				}

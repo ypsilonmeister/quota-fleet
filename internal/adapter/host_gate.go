@@ -8,6 +8,10 @@ import (
 )
 
 var ErrPreparationUnconfirmed = errors.New("preparation outcome unknown")
+
+// ErrStagingBlocked wraps ErrPreparationUnconfirmed: another attempt of the job may still run,
+// so nothing was staged. It is always held and retried, whatever host_gate.prepare_retry says.
+var ErrStagingBlocked = errors.New("staging blocked by another attempt")
 var ErrPreparationRepair = errors.New("worktree requires inspection")
 var ErrLaunchOutcomeUnknown = errors.New("launch outcome unknown")
 

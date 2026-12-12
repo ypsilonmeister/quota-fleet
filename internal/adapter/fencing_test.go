@@ -120,6 +120,13 @@ func TestStageExclusionRules(t *testing.T) {
 			}
 		}
 	})
+	t.Run("rule 3: run and agent.exit counts as ended", func(t *testing.T) {
+		f := newFenceRig(t)
+		f.attempt("old", ownerRun, "agent.exit")
+		if got := f.stage("new"); got != stageOK {
+			t.Fatalf("stage = %q", got)
+		}
+	})
 	t.Run("rule 4: run without done or stopped blocks", func(t *testing.T) {
 		f := newFenceRig(t)
 		f.attempt("old", ownerRun)

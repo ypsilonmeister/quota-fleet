@@ -158,12 +158,17 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			if ctx.Err() != nil {
 				return launched
 			}
-			if l.store.PrepareRetryEnabled() && errors.Is(err, adapter.ErrPreparationUnconfirmed) {
+			if (l.store.PrepareRetryEnabled() || errors.Is(err, adapter.ErrStagingBlocked)) && errors.Is(err, adapter.ErrPreparationUnconfirmed) {
 				if _, retryErr := l.store.RetryLaunchStaging(ctx, job); retryErr != nil {
 					l.logger.Printf("launcher hold job #%d after staging error: %v", job.ID, retryErr)
 				}
 				if l.probeHost != nil {
 					l.probeHost(job.Host)
+				}
+				if !l.store.PrepareRetryEnabled() {
+					// No backoff applies without prepare_retry: end this pass so the same
+					// job is not claimed again at once; the next tick retries it.
+					return launched
 				}
 				continue
 			}

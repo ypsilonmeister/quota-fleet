@@ -100,7 +100,7 @@ func linuxFencedStageScript(workdir, baseDir, attemptDir, nonce string, operator
 	line(`case "$qf_o" in`)
 	line(`revoked) continue ;;`)
 	line(`run)`)
-	line(`if [ -e "$qf_x/done" ] || [ -e "$qf_x/stopped" ]; then continue; fi`)
+	line(`if [ -e "$qf_x/done" ] || [ -e "$qf_x/stopped" ] || [ -e "$qf_x/agent.exit" ]; then continue; fi`)
 	// Rule 4': the operator declared this attempt stopped.
 	line(`case "$qf_op" in *" $qf_n "*) if : > "$qf_x/stopped"; then continue; fi ;; esac`)
 	line(`qf_blocked="$qf_n:run_not_finished"; break ;;`)

@@ -586,3 +586,22 @@ func TestHostGateUnreachableNotifiedAfterRecoveryDuringBlockedWebhook(t *testing
 		t.Fatal("host_unreachable notification was dropped after recovery during blocked webhook")
 	}
 }
+
+// S1: a staging blocked by another attempt is held and retried even when host_gate.prepare_retry
+// is off; failing the job there would burn an attempt for a launch that never started.
+func TestBlockedStagingHeldWithoutPrepareRetry(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{Hosts: map[string]config.HostConfig{"linux": {OS: "linux"}}}
+	st := openHostGateRuntimeStore(t, cfg)
+	job, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "job", Title: "job", Host: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := fmt.Errorf("stage prompt.txt and run.sh: %w: %w: old", adapter.ErrPreparationUnconfirmed, adapter.ErrStagingBlocked)
+	worker := adapter.NewMock(adapter.MockOptions{Default: adapter.MockBehavior{LaunchErr: blocked}})
+	NewLauncher(LauncherOptions{Store: st, Adapter: worker, MaxClaimed: 3, Logger: discardLogger()}).DrainOnce(ctx)
+	got, err := st.GetJob(ctx, job.ID)
+	if err != nil || got.Status != store.StatusQueued {
+		t.Fatalf("blocked staging: %#v %v", got, err)
+	}
+}

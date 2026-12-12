@@ -94,11 +94,17 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 		fallback := []string{
 			fmt.Sprintf("if qf_launch %s %s; then", LaunchModeFallback, pin),
 			fmt.Sprintf("mv -f %s %s", logFile, file(rejectedLogFileName)),
-			"true > " + startFile,
+		}
+		if plan.fenced {
+			// The log was moved aside; keep the launch header so the log still names its attempt.
+			fallback = append(fallback, fmt.Sprintf("echo %s >> %s", shellQuote("quota-fleet: launch "+plan.claim), logFile))
+		}
+		fallback = append(fallback,
+			"true > "+startFile,
 			plan.fallbackCommand,
 			"rc=$?",
 			"fi",
-		}
+		)
 		lines = append(lines, fmt.Sprintf(`if [ "$rc" -eq 1 ] && [ -f %s ]; then`, startFile))
 		lines = append(lines, rejectBlock(driver, plan.sessionID, logFile, fallback)...)
 		lines = append(lines, "fi")

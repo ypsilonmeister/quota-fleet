@@ -310,7 +310,7 @@ func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job 
 	case strings.HasPrefix(out, stageBlocked):
 		// Another attempt of this job may still be running: nothing was staged or started.
 		return LaunchInfo{}, preparationTransportError("stage prompt.txt and run.sh",
-			fmt.Errorf("blocked by %s", strings.TrimPrefix(out, stageBlocked)))
+			fmt.Errorf("%w: %s", ErrStagingBlocked, strings.TrimPrefix(out, stageBlocked)))
 	default:
 		return LaunchInfo{}, fmt.Errorf("stage prompt.txt and run.sh: unexpected output %q", out)
 	}
