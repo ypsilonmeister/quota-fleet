@@ -92,6 +92,13 @@ func samplerFunctions(driver AgentDriver) []string {
 		`qf_sampler() {`,
 		`qf_skip=`,
 		`qf_t_start=$(date +%s)`,
+	}
+	if driver.SessionCapture == sessionCaptureAgy {
+		// The physical conversation directory is looked up once, not by every sweep.
+		d := agyConversationDir(driver)
+		loop = append(loop, `qf_cd=$(cd `+d+` 2>/dev/null && pwd -P) || qf_cd=`+d)
+	}
+	loop = append(loop,
 		`if [ -z "${qf_me:-}" ]; then read -r qf_me_st < /proc/self/stat || return 0; qf_me=${qf_me_st%% *}; fi`,
 		`while :; do`,
 		// The sampler lives only as long as its run.sh: same pid and same start time.
@@ -101,7 +108,7 @@ func samplerFunctions(driver AgentDriver) []string {
 		`[ "$#" -ge 20 ] || return 0`,
 		`shift 19`,
 		`[ "$1" = "$qf_t0" ] || return 0`,
-		`if [ -e "$qf_dir/` + exitFileName + `" ] || [ -e "$qf_dir/` + doneFileName + `" ]; then return 0; fi`,
+		`if [ -e "$qf_dir/`+exitFileName+`" ] || [ -e "$qf_dir/`+doneFileName+`" ]; then return 0; fi`,
 		`qf_now=$(date +%s)`,
 		`if [ $((qf_now - qf_t_start)) -ge "$qf_max" ]; then return 0; fi`,
 		`qf_sweep`,
@@ -112,7 +119,7 @@ func samplerFunctions(driver AgentDriver) []string {
 		`if [ $((qf_now - qf_t_start)) -lt 30 ]; then sleep 0.5; else sleep 2; fi`,
 		`done`,
 		`}`,
-	}
+	)
 	return append(sweep, loop...)
 }
 
@@ -121,7 +128,6 @@ func samplerFunctions(driver AgentDriver) []string {
 // <conversations>/<UUID>.db open. Descendants (tool runs) inherit the nonce but not the
 // database, and are told apart by their argv as well.
 func agySweep(driver AgentDriver, uuid string) []string {
-	glob := agyConversationDir(driver)
 	return []string{
 		`qf_sweep() {`,
 		`qf_found=`,
@@ -129,7 +135,6 @@ func agySweep(driver AgentDriver, uuid string) []string {
 		`qf_nu=0`,
 		`qf_nl='`,
 		`'`,
-		`qf_cd=$(cd ` + glob + ` 2>/dev/null && pwd -P) || qf_cd=` + glob,
 		`for qf_p in "$qf_proc"/[0-9]*; do`,
 		`qf_pid=${qf_p##*/}`,
 		// run.sh and the sampler itself carry the nonce but are not the CLI.

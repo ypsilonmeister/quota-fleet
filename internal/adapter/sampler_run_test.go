@@ -236,3 +236,32 @@ func TestSamplerKeepsExitCode(t *testing.T) {
 		})
 	}
 }
+
+// T-A-8: a template that drops the environment (env -i) hides the nonce from the sampler, which
+// then finds no candidate. The post-run capture (report, then the database scan) and the
+// liveness/exit bookkeeping of run.sh are not affected.
+func TestSamplerWithoutNonceLeavesPostRunCaptureAlone(t *testing.T) {
+	inner := func(tail string) string {
+		return `if [ "${1:-}" != --inner ]; then exec env -i HOME="$HOME" PATH="$PATH" sh "$0" --inner; fi` + "\n" +
+			holdDB(runUUIDMain, 2) + tail
+	}
+	for _, tc := range []struct {
+		name, tail string
+	}{
+		{"CLI report", `echo '{"conversation_id":"` + runUUIDMain + `","status":"OK","response":"x","num_turns":1}'` + "\n"},
+		{"database scan", "echo not json\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newAgyRun(t, inner(tc.tail))
+			job := resumeJob("agy")
+			job.SessionID, job.SessionSource = "", ""
+			ev := r.run(job) // waits for StateExited, so run.sh's own tracking still works
+			if _, err := os.Stat(filepath.Join(r.runDir(job), sessionCandFileName)); err == nil {
+				t.Fatal("a candidate was written for a process without the nonce")
+			}
+			if ev.SessionID != runUUIDMain || ev.SessionFromCandidate || ev.LaunchRecord != LaunchRecordOK || ev.ExitCode != 0 {
+				t.Fatalf("evidence: %+v", ev)
+			}
+		})
+	}
+}

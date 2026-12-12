@@ -278,7 +278,7 @@ func TestSamplerEndsWithItsRunScript(t *testing.T) {
 	t.Run("time limit", func(t *testing.T) {
 		f := newFakeProc(t)
 		d := f.sampler(agyDriver(t, f), 2)()
-		if d < 2*time.Second || d > 6*time.Second {
+		if d < time.Second || d > 6*time.Second { // whole-second clock: 1.x s is a 2 s limit
 			t.Fatalf("stopped after %v, want about 2s", d)
 		}
 	})
