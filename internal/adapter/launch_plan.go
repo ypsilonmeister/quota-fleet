@@ -38,6 +38,9 @@ type LaunchPlan struct {
 	// Binding is the JSON snapshot of the execution target and EndpointFP its fingerprint.
 	Binding    string
 	EndpointFP string
+	// ExpectedAccount is the account fingerprint run.sh compares before it resumes: the
+	// account that recorded the session. Empty means no comparison.
+	ExpectedAccount string
 	// OperatorStopped lists attempts of the job an operator declared stopped (the
 	// launcher reads it from the store; the adapter never reads the database).
 	OperatorStopped []string
@@ -60,6 +63,7 @@ func (p LaunchPlan) AttemptInput() store.LaunchAttemptInput {
 		CaptureTarget:   p.CaptureTarget,
 		BindingJSON:     p.Binding,
 		EndpointFP:      p.EndpointFP,
+		ExpectedAccount: p.ExpectedAccount,
 	}
 }
 
@@ -92,6 +96,18 @@ func bindPlan(plan *LaunchPlan, host config.HostConfig, workdir, runDir string) 
 	if raw, err := json.Marshal(b); err == nil {
 		plan.Binding = string(raw)
 	}
+	plan.EndpointFP = endpointFingerprint(host, workdir)
+}
+
+// endpointFingerprint identifies the execution target of an attempt: where commands run and
+// in which workdir. Credentials are not part of it.
+func endpointFingerprint(host config.HostConfig, workdir string) string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{host.Transport, host.SSH, host.OS, workdir}, "|")))
-	plan.EndpointFP = fmt.Sprintf("%x", sum[:16])
+	return fmt.Sprintf("%x", sum[:16])
+}
+
+// EndpointFingerprinter is implemented by an adapter that can tell where a job would run
+// according to the current configuration.
+type EndpointFingerprinter interface {
+	CurrentEndpointFP(job *store.Job) (string, error)
 }

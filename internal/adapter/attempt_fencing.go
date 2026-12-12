@@ -51,8 +51,8 @@ type attemptFencerLauncher interface {
 	recordAttemptPID(ctx context.Context, host config.HostConfig, job *store.Job, workdir, nonce string, proc AttemptProcess) error
 }
 
-func (a *SSHAdapter) fencer(job *store.Job) (attemptFencerLauncher, config.HostConfig, string, error) {
-	host, launcher, workdir, err := a.resolveTarget(job)
+func (a *SSHAdapter) fencer(ctx context.Context, job *store.Job) (attemptFencerLauncher, config.HostConfig, string, error) {
+	host, launcher, workdir, err := a.resolveTarget(ctx, job)
 	if err != nil {
 		return nil, host, "", err
 	}
@@ -68,7 +68,7 @@ func (a *SSHAdapter) fencer(job *store.Job) (attemptFencerLauncher, config.HostC
 
 // RevokeAttempt implements AttemptFencer.
 func (a *SSHAdapter) RevokeAttempt(ctx context.Context, job *store.Job, nonce string) (RevokeResult, error) {
-	f, host, workdir, err := a.fencer(job)
+	f, host, workdir, err := a.fencer(ctx, job)
 	if err != nil {
 		return RevokeResult{}, err
 	}
@@ -77,7 +77,7 @@ func (a *SSHAdapter) RevokeAttempt(ctx context.Context, job *store.Job, nonce st
 
 // MarkStopped implements AttemptFencer.
 func (a *SSHAdapter) MarkStopped(ctx context.Context, job *store.Job, nonce string) error {
-	f, host, workdir, err := a.fencer(job)
+	f, host, workdir, err := a.fencer(ctx, job)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func (a *SSHAdapter) MarkStopped(ctx context.Context, job *store.Job, nonce stri
 
 // RecordAttemptPID implements AttemptFencer.
 func (a *SSHAdapter) RecordAttemptPID(ctx context.Context, job *store.Job, nonce string, proc AttemptProcess) error {
-	f, host, workdir, err := a.fencer(job)
+	f, host, workdir, err := a.fencer(ctx, job)
 	if err != nil {
 		return err
 	}

@@ -56,6 +56,23 @@ fix は直前の implement / fix、design_fix は直前の design / design_fix �
 
 codex の `exec resume` は `--model` がないとセッションのモデルではなく CLI 設定の既定モデルで実行する（codex 0.175.0 で確認）。そのため `session_source` が `captured` か `inherited` の codex の resume には `--model <job.Model>` を付ける。claude はセッションのモデルを保つので付けない。どちらも `captured` / `inherited` の resume では、テンプレートに書かれたモデル指定は取り除く（記録するモデルと実行するモデルを揃えるため）。
 
+### 中断からの resume とセッションの束縛（Issue #177 段階5・6）
+
+**サンプラーと `agent.session.cand`。** fenced な attempt の run.sh は、CLI を起動する直前に背景のサンプラーを起動し、セッション ID を見つけたら `attempts/<nonce>/agent.session.cand`（`<nonce> <UUID|->` の1行）に書いて終了する。CLI の終了コードと前景の動作は変わらない。
+
+- agy: run.sh 起動後に始まり nonce（`QF_LAUNCH_NONCE`）を環境に持つプロセスのうち、argv[0] または argv[1] の basename がコマンド名（`agy`、host override の `command`）のものが開いている `<conversations>/<UUID>.db` を `/proc` から読む。ツール実行の子孫は nonce を継ぐが `.db` を開かず argv も違うので除外される。**最初に観測したスイープ**の UUID がちょうど1つならそれ、2つ以上（subagent の会話を同じスイープで初めて見た）なら `-`。subagent の会話は主会話の約3秒後に同じプロセスが開く（agy 1.5.30 の実地確認）。
+- codex: `agent.log` の先頭 40 行の `session id:`。claude: `agent.start` より新しい transcript で `sessionId` と cwd が一致するもの（2つ以上なら `-`）。
+- サンプラーは run.sh が終われば終了し、run.sh だけが kill された場合も、各スイープの前に run.sh の pid と start time を確かめて自分で終了する（上限 10 分）。stdout / stderr は `/dev/null`。`/proc` が無いホストと、`env -i` などで nonce が落ちる起動では空振りする（終了後の回収は動く）。
+- 終了後の決定規則: agy は CLI 自身の報告（最終行 JSON の `conversation_id`）→ cand → `.db` 走査。報告と cand が食い違えば報告を採り、`agent.log` に `quota-fleet: session candidate … differs from reported …` を書く。codex / claude は従来の回収が `-` のときだけ cand を使う。fallback に入るときは cand を消してからサンプラーを起動し直す。
+- 中断（run.sh ごと kill）で `agent.session` が無いとき、`CollectEvidence` は cand を読む（claim が一致し UUID のときだけ。`Evidence.SessionFromCandidate`）。`RequeueInterrupted` が `captured` として保存するので、次の attempt はそのセッションを resume する。
+
+**エンドポイントとアカウントの束縛。** セッションは、記録した attempt の実行先とアカウントの指紋とともに保存される（`jobs.session_endpoint` / `session_account`、空は「比較しない」）。
+
+- 実行先: `endpoint_fp` は `transport` / `ssh` / `os` / `workdir` の指紋（鍵などの認証情報は含まない）。保存された `session_endpoint` が現在の指紋と違えば fresh で計画し、attempt 行に `session_policy=endpoint_mismatch` を記録する（reviewer の fresh-only → endpoint → account の順）。
+- アカウント: run.sh は `id -u`・`$HOME`・CLI の状態ディレクトリ（claude: `CLAUDE_CONFIG_DIR`、codex: `CODEX_HOME`、agy: conversations ディレクトリ）の物理パスから指紋 `qf_acct` を作り、`agent.launch` の4番目のフィールド（`acct=<hex>`、`sha256sum` が無ければ空）として記録する。resume の attempt は、記録されたアカウントと違えば resume を起動せずに fallback の fresh 起動へ進み（拒否ログは作らない）、attempt 行に `session_policy=account_mismatch` を記録する。判定は `launch_attempts.expected_account` との比較で、`jobs.session_account` の書き換え順序に依存しない。fallback の無い起動（`resume_reject_prefix` が空）は、アカウントが記録されていれば resume せず `account_unverifiable` で fresh にする。
+- `agent.launch` の4フィールド形式は、段階4までの旧バイナリでは不正（`LaunchRecordInvalid`）として扱われ、その attempt のセッションと起動時モデルは信用されず消去される。ロールバック時の注意。
+- 既知の制限: 同じパスのまま中身（ログイン先）だけを入れ替えたアカウントは検出しない（CLI の拒否と fallback に任せる）。endpoint 不一致の fresh が ID を回収できなければ古い `session_id` / `session_endpoint` が残り、次の attempt も fresh になる。サンプラーは、主会話を開く前（起動から約2秒）に中断された attempt と、10 分を超えて会話を開く CLI の cand を持たない。comm が同じまま argv の先頭2つにコマンド名を持たない形から持つ形へ exec するラッパーはサンプラーに見落とされる。
+
 ## 3. 工程キーと予約接頭辞
 
 - 工程のジョブ・保持の `request_id` は `chain:<run_id>:<seq>`。分岐名や round を含めないので、同じ seq に 2 つの工程はできない（`chain_steps` の主キー `(run_id, seq)` と `request_id` の UNIQUE）。

@@ -222,7 +222,7 @@ func TestRunScriptRevokedAttemptDoesNotStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, launcher, workdir, spec, _, _, err := r.a.launchTarget(oldJob)
+	host, launcher, workdir, spec, _, _, err := r.a.launchTarget(context.Background(), oldJob)
 	if err != nil {
 		t.Fatal(err)
 	}

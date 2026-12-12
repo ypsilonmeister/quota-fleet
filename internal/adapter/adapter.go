@@ -67,6 +67,11 @@ type Evidence struct {
 	LaunchPinned string `json:"launch_pinned,omitempty"`
 	// SessionID is the session ID recovered from this attempt, if any.
 	SessionID string `json:"session_id,omitempty"`
+	// SessionFromCandidate is true when SessionID came from agent.session.cand: the attempt
+	// was interrupted before run.sh recorded the session, and the sampler had seen it.
+	SessionFromCandidate bool `json:"session_from_candidate,omitempty"`
+	// AccountFP is the account fingerprint run.sh recorded in agent.launch (Issue #177).
+	AccountFP string `json:"account_fp,omitempty"`
 	// RejectedLog is true when the attempt kept agent.resume-rejected.log (the CLI rejected
 	// the resumed session and run.sh fell back to a fresh one).
 	RejectedLog bool `json:"rejected_log,omitempty"`

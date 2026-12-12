@@ -100,7 +100,11 @@ type Job struct {
 	SessionID          string
 	// SessionSource says where SessionID came from (see the SessionSource constants).
 	SessionSource string
-	CreatedBy     string
+	// SessionEndpoint and SessionAccount are the endpoint and account fingerprints of the
+	// attempt that recorded SessionID (Issue #177). Empty means unknown: not compared.
+	SessionEndpoint string
+	SessionAccount  string
+	CreatedBy       string
 
 	// Selector record (docs/19). Empty when the Selector did not run (mode off).
 	SelectedAgent   string
@@ -176,6 +180,8 @@ type CreateJobParams struct {
 	AltPools           []string      `json:"alt_pools,omitempty"`
 	SessionID          string        `json:"session_id,omitempty"`
 	SessionSource      string        `json:"session_source,omitempty"`
+	SessionEndpoint    string        `json:"session_endpoint,omitempty"`
+	SessionAccount     string        `json:"session_account,omitempty"`
 	CreatedBy          string        `json:"created_by,omitempty"`
 
 	SelectedAgent   string `json:"selected_agent,omitempty"`

@@ -128,7 +128,8 @@ func (s *Server) handleReassignQueuedJob(w http.ResponseWriter, r *http.Request)
 		s.writeTransitionError(w, r, id, fmt.Errorf("%w: job %d is %s or has already executed", store.ErrConflict, id, job.Status))
 		return
 	}
-	params := store.CreateJobParams{Host: job.Host, SessionID: job.SessionID, SessionSource: job.SessionSource, ParentID: job.ParentID}
+	params := store.CreateJobParams{Host: job.Host, SessionID: job.SessionID, SessionSource: job.SessionSource,
+		SessionEndpoint: job.SessionEndpoint, SessionAccount: job.SessionAccount, ParentID: job.ParentID}
 	change, status, err := s.prepareAgentChange(ctx, req, job.AgentTarget(), params, job.ChainRunID, job.ChainSeq, "", id)
 	if err != nil {
 		if status != 0 {
@@ -196,7 +197,7 @@ func (s *Server) prepareAgentChange(ctx context.Context, req agentChangeRequest,
 	}
 	// A session recorded by the fleet is dropped with the old agent or model.
 	if store.DiscardsSession(params.SessionSource, from, target) {
-		params.SessionID, params.SessionSource = "", ""
+		params.SessionID, params.SessionSource, params.SessionEndpoint, params.SessionAccount = "", "", "", ""
 	}
 	if target.Agent != from.Agent {
 		if req.Model == nil || target.Model == "" {

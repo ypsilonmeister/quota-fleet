@@ -270,3 +270,82 @@ func TestReconcilerInterruptedAtAttemptsCap(t *testing.T) {
 		t.Fatalf("reports = %v", r.reportKinds())
 	}
 }
+
+// T-A-15: an interrupted attempt that never wrote agent.session still hands its session to the
+// next attempt when the sampler had seen it (the evidence comes from agent.session.cand).
+func TestReconcilerKeepsSessionFromCandidate(t *testing.T) {
+	const id = "12121212-2222-3333-4444-555555555555"
+	beh := lostDetach
+	beh.Revoke = &adapter.RevokeResult{Owner: "run"}
+	beh.Evidence = &adapter.Evidence{LaunchRecord: adapter.LaunchRecordOK, LaunchMode: adapter.LaunchModeFresh,
+		LaunchPinned: adapter.LaunchPinnedYes, SessionID: id, SessionFromCandidate: true}
+	r := newFencedRig(t, beh, 3)
+	r.reconcile()
+	if r.status() != store.StatusQueued {
+		t.Fatalf("status = %s, want queued", r.status())
+	}
+	job, err := r.st.GetJob(r.ctx, r.job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.SessionID != id || job.SessionSource != store.SessionSourceCaptured {
+		t.Fatalf("session = %q (%s)", job.SessionID, job.SessionSource)
+	}
+	if a := r.attempt(); a.SessionID != id || a.Outcome != store.AttemptOutcomeInterrupted {
+		t.Fatalf("attempt: %+v", a)
+	}
+}
+
+type endpointMock struct {
+	*adapter.MockAdapter
+	fp string
+}
+
+func (e endpointMock) CurrentEndpointFP(*store.Job) (string, error) { return e.fp, nil }
+
+// T-B2-7: a changed endpoint is reported once per attempt, and does not stop the observation.
+func TestReconcilerReportsEndpointChangedOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, now string
+		want      int
+	}{{"changed", "fp-new", 1}, {"unchanged", "fp-old", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, _ := openTestStore(t, "ep")
+			if _, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "j", Title: "j", Agent: "claude", Host: "w", Workdir: "/w"}); err != nil {
+				t.Fatal(err)
+			}
+			job, ok, err := st.Claim(ctx, 1)
+			if err != nil || !ok {
+				t.Fatalf("claim: %v %v", ok, err)
+			}
+			if err := st.BeginLaunch(ctx, job, store.LaunchAttemptInput{Nonce: store.ClaimNonce(job.ClaimedBy), Fenced: true, PlannedMode: "fresh", EndpointFP: "fp-old"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.AcknowledgeLaunch(ctx, job); err != nil {
+				t.Fatal(err)
+			}
+			notif := &recordingNotifier{}
+			mock := adapter.NewMock(adapter.MockOptions{Default: adapter.MockBehavior{Fenced: true}})
+			rec := NewReconciler(ReconcilerOptions{Store: st, Adapter: endpointMock{mock, tc.now}, Notifier: notif,
+				StaleClaimedAfter: 10 * time.Minute, AttemptsCap: 3, Logger: discardLogger()})
+			for i := 0; i < 3; i++ {
+				if err := rec.ReconcileOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			n := 0
+			for _, rep := range notif.Reports() {
+				if rep.Kind == "endpoint_changed" {
+					n++
+				}
+			}
+			if n != tc.want {
+				t.Fatalf("endpoint_changed reports = %d, want %d", n, tc.want)
+			}
+			if got, _ := st.GetJob(ctx, job.ID); got.Status != store.StatusClaimed {
+				t.Fatalf("status = %s", got.Status)
+			}
+		})
+	}
+}

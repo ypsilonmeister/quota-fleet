@@ -318,6 +318,7 @@ func (d *ChainDriver) inheritSession(ctx context.Context, runID string, step str
 		return nil
 	}
 	p.SessionID, p.SessionSource = prev.SessionID, store.SessionSourceInherited
+	p.SessionEndpoint, p.SessionAccount = prev.SessionEndpoint, prev.SessionAccount
 	return nil
 }
 

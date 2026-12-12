@@ -132,6 +132,16 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		writeDB.Close()
 		return nil, fmt.Errorf("migrate jobs.session_source: %w", err)
 	}
+	for _, col := range []string{"session_endpoint", "session_account"} {
+		if err := ensureJobsColumn(ctx, writeDB, col, `ALTER TABLE jobs ADD COLUMN `+col+` TEXT NOT NULL DEFAULT ''`); err != nil {
+			_ = writeDB.Close()
+			return nil, fmt.Errorf("migrate jobs.%s: %w", col, err)
+		}
+	}
+	if err := ensureTableColumn(ctx, writeDB, "launch_attempts", "expected_account", `ALTER TABLE launch_attempts ADD COLUMN expected_account TEXT NOT NULL DEFAULT ''`); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate launch_attempts.expected_account: %w", err)
+	}
 	if err := ensureRateLimitColumns(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate jobs rate-limit columns: %w", err)
@@ -465,21 +475,21 @@ func (s *Store) insertJobTx(
 			claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
 			created_at, updated_at, model, pool, alt_pools, session_id, created_by,
 			selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
-			effort, chain_run_id, chain_seq, on_rate_limit, session_source
+			effort, chain_run_id, chain_seq, on_rate_limit, session_source, session_endpoint, session_account
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?,
 			'', NULL, 0, '', '', NULL,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?
+			?, ?, ?, ?, ?, ?, ?
 		)
 	`,
 		p.RequestID, p.Title, string(status), p.Agent, p.Host, p.Workdir, worktreeSpecJSON, p.TargetRef,
 		p.Instructions, p.AcceptanceCriteria, parentArg,
 		nowStr, nowStr, p.Model, p.Pool, altPoolsJSON, p.SessionID, strings.TrimSpace(p.CreatedBy),
 		p.SelectedAgent, p.SelectedModel, p.SelectedPool, p.SelectionReason, p.SelectionMode,
-		effort, chainRunArg, chainSeqArg, p.OnRateLimit, p.SessionSource,
+		effort, chainRunArg, chainSeqArg, p.OnRateLimit, p.SessionSource, p.SessionEndpoint, p.SessionAccount,
 	)
 	if err != nil {
 		return nil, err
@@ -1679,7 +1689,7 @@ const jobColumns = `
 	id, request_id, title, status, agent, host, workdir, worktree_spec, target_ref,
 	instructions, acceptance_criteria, parent_id,
 	claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
-	created_at, updated_at, model, launched_model, pool, alt_pools, session_id, session_source, created_by,
+	created_at, updated_at, model, launched_model, pool, alt_pools, session_id, session_source, session_endpoint, session_account, created_by,
 	selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
 	effort, chain_run_id, chain_seq,
 	rate_limit_retries, retry_after, on_rate_limit,
@@ -1725,7 +1735,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&j.Agent, &j.Host, &j.Workdir, &worktreeSpecStr, &j.TargetRef,
 		&j.Instructions, &j.AcceptanceCriteria, &parentID,
 		&j.ClaimedBy, &claimedAt, &j.Attempts, &j.ResultText, &j.LastError, &deliveredAt,
-		&createdAt, &updatedAt, &j.Model, &j.LaunchedModel, &j.Pool, &altPoolsStr, &j.SessionID, &j.SessionSource, &j.CreatedBy,
+		&createdAt, &updatedAt, &j.Model, &j.LaunchedModel, &j.Pool, &altPoolsStr, &j.SessionID, &j.SessionSource, &j.SessionEndpoint, &j.SessionAccount, &j.CreatedBy,
 		&j.SelectedAgent, &j.SelectedModel, &j.SelectedPool, &j.SelectionReason, &j.SelectionMode,
 		&j.Effort, &chainRunID, &chainSeq,
 		&j.RateLimitRetries, &retryAfter, &j.OnRateLimit,
@@ -2075,7 +2085,13 @@ func ensureRateLimitColumns(ctx context.Context, db *sql.DB) error {
 }
 
 func ensureJobsColumn(ctx context.Context, db *sql.DB, colName, alterSQL string) error {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(jobs)`)
+	return ensureTableColumn(ctx, db, "jobs", colName, alterSQL)
+}
+
+// ensureTableColumn adds a column to a pre-existing table. table is always a constant of the
+// caller (it is part of the PRAGMA statement).
+func ensureTableColumn(ctx context.Context, db *sql.DB, table, colName, alterSQL string) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return err
 	}

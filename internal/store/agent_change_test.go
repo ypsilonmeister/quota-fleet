@@ -445,3 +445,29 @@ func TestReassignHeldRechecksCooldownOfSelectedAlternate(t *testing.T) {
 		t.Fatalf("cooldown decision: %+v, %v", decisions, err)
 	}
 }
+
+// T-B2-8 (agent change): a session the fleet recorded is dropped with the old model, and its
+// endpoint and account go with it.
+func TestReassignQueuedDropsSessionEndpointAndAccount(t *testing.T) {
+	ctx := context.Background()
+	st := newAgentChangeStore(t, nil)
+	before, _, err := st.CreateJob(ctx, CreateJobParams{
+		RequestID: "queued", Title: "queued", Agent: "claude", Model: "claude-opus", Pool: "claude",
+		SessionID: "sid", SessionSource: SessionSourceCaptured, SessionEndpoint: "ep", SessionAccount: "acct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.SessionEndpoint != "ep" || before.SessionAccount != "acct" {
+		t.Fatalf("created: %+v", before)
+	}
+	target := before.AgentTarget()
+	target.Model = "claude-sonnet"
+	out, err := st.ReassignQueuedJob(ctx, before, AgentChange{Actor: "operator", Target: target, Reason: "model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.Job; got.SessionID != "" || got.SessionSource != "" || got.SessionEndpoint != "" || got.SessionAccount != "" {
+		t.Fatalf("session kept: %+v", got)
+	}
+}
