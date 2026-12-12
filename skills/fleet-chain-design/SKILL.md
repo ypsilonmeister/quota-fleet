@@ -20,7 +20,7 @@ scripts/register_chain_v2.py <issue URL> \
 
 - まず `--render-only` で定義を確認し、問題なければ外して登録する。
 - `request_id` は `v2:<owner/repo#N>:<publish repo>:<trial>` で自動生成される。同じ引数の再送は同じ定義（冪等）、定義が違えば 409。
-- `workdir` とブランチは trial ごとに一意にする。同じ workdir の running run があると `workspace_in_use` になる。
+- `workdir` とブランチは trial ごとに一意にする。通常の登録（`POST /chains`）は同じ workdir を使う run 同士を制限しないので、一意にするのは運用者の仕事になる。`workspace_in_use`（409）が出るのは再開 run が絡むときだけ: 再開 run が running の間にその workspace へ登録するとき、または running の run がある workspace へ resume するとき（docs/22 §15）。
 - 登録前に確認する: `quota-fleet chain list` で同じ Issue・trial の run がないか。ワーカー上で workdir とブランチ（`git branch --list`、リモート）が未使用か。既存があれば trial 番号を上げる。
 - 接続先とトークンは `QUOTA_FLEET_API_URL`（または `--url`）と `QUOTA_FLEET_TOKEN`。
 
