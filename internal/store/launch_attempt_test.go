@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func attemptInput(job *Job, fenced bool) LaunchAttemptInput {
@@ -134,5 +136,27 @@ func TestExplainLaunchUnconfirmed(t *testing.T) {
 	if found == nil || found.Nonce != ClaimNonce(job.ClaimedBy) || found.Error != "ssh: connection refused" ||
 		!strings.Contains(found.Next, "job resolve-stopped") {
 		t.Fatalf("unknowns = %+v", d.Unknowns)
+	}
+}
+
+// T-B2-11: two attempts recorded in the same instant resolve by insertion order, and reading
+// the job never touches launch_attempts.
+func TestLatestLaunchAttemptTieBreaksByInsertion(t *testing.T) {
+	ctx := context.Background()
+	st := hostGateTestStore(t, filepath.Join(t.TempDir(), "fleet.db"), "", false)
+	job := hostGateClaim(t, st, hostGateJob(t, st, "j", "a", nil).ID, 3)
+	now := time.Now().UTC()
+	for _, n := range []string{"zzzz", "aaaa"} { // the later insert has the smaller nonce
+		in := LaunchAttemptInput{Nonce: n, PlannedMode: "fresh", BindingJSON: `{"ssh":"` + n + `"}`}
+		if err := st.withImmediateTx(ctx, func(conn *sql.Conn) error { return insertLaunchAttempt(ctx, conn, job.ID, in, now) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := st.LatestLaunchAttempt(ctx, job.ID)
+	if err != nil || a.Nonce != "aaaa" || a.BindingJSON != `{"ssh":"aaaa"}` {
+		t.Fatalf("latest = %+v %v", a, err)
+	}
+	if strings.Contains(jobColumns, "launch_attempts") {
+		t.Fatal("job reads join launch_attempts")
 	}
 }

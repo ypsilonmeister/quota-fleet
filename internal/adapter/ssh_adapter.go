@@ -2,9 +2,11 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -31,6 +33,23 @@ type SSHAdapter struct {
 	transport Transport
 	linux     OSLauncher
 	windows   OSLauncher
+	// bindings reads the execution-target snapshot of an attempt (nil: none).
+	bindings atomic.Pointer[LaunchBindingSource]
+}
+
+// LaunchBindingSource returns the nonce and the binding snapshot (launch_attempts.binding_json)
+// of the newest attempt of a job, or empty strings when there is none. The adapter never
+// reads the database itself: the caller supplies this function (Issue #177).
+type LaunchBindingSource func(ctx context.Context, jobID int64) (nonce, bindingJSON string, err error)
+
+// SetLaunchBindingSource installs the snapshot reader. Until it is called every operation
+// resolves the host from the current configuration.
+func (a *SSHAdapter) SetLaunchBindingSource(src LaunchBindingSource) {
+	if src == nil {
+		a.bindings.Store(nil)
+		return
+	}
+	a.bindings.Store(&src)
 }
 
 // NewSSHAdapter constructs an SSHAdapter from cfg and opts.
@@ -59,7 +78,7 @@ func (a *SSHAdapter) PrepareWorkdir(ctx context.Context, job *store.Job) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	host, launcher, workdir, err := a.resolveTarget(job)
+	host, launcher, workdir, err := a.resolveTarget(ctx, job)
 	if err != nil {
 		return err
 	}
@@ -70,8 +89,8 @@ func (a *SSHAdapter) PrepareWorkdir(ctx context.Context, job *store.Job) error {
 }
 
 // launchTarget resolves what PlanLaunch and Launch share for job.
-func (a *SSHAdapter) launchTarget(job *store.Job) (config.HostConfig, OSLauncher, string, LaunchSpec, bool, string, error) {
-	host, launcher, workdir, err := a.resolveTarget(job)
+func (a *SSHAdapter) launchTarget(ctx context.Context, job *store.Job) (config.HostConfig, OSLauncher, string, LaunchSpec, bool, string, error) {
+	host, launcher, workdir, err := a.resolveTarget(ctx, job)
 	if err != nil {
 		return host, nil, "", LaunchSpec{}, false, "", err
 	}
@@ -91,7 +110,7 @@ func (a *SSHAdapter) PlanLaunch(ctx context.Context, job *store.Job) (LaunchPlan
 	if err := ctx.Err(); err != nil {
 		return LaunchPlan{}, err
 	}
-	host, launcher, workdir, spec, _, _, err := a.launchTarget(job)
+	host, launcher, workdir, spec, _, _, err := a.launchTarget(ctx, job)
 	if err != nil {
 		return LaunchPlan{}, err
 	}
@@ -105,7 +124,7 @@ func (a *SSHAdapter) PlanLaunch(ctx context.Context, job *store.Job) (LaunchPlan
 
 // SupportsLaunchFencing reports whether the launcher of job's host implements launch fencing.
 func (a *SSHAdapter) SupportsLaunchFencing(job *store.Job) bool {
-	_, launcher, _, err := a.resolveTarget(job)
+	_, launcher, _, err := a.resolveTarget(context.Background(), job)
 	return err == nil && launcher.SupportsLaunchFencing()
 }
 
@@ -114,7 +133,7 @@ func (a *SSHAdapter) Launch(ctx context.Context, job *store.Job, plan *LaunchPla
 	if err := ctx.Err(); err != nil {
 		return LaunchInfo{}, err
 	}
-	host, launcher, workdir, spec, allowSandbox, reason, err := a.launchTarget(job)
+	host, launcher, workdir, spec, allowSandbox, reason, err := a.launchTarget(ctx, job)
 	if err != nil {
 		return LaunchInfo{}, err
 	}
@@ -161,7 +180,7 @@ func (a *SSHAdapter) Status(ctx context.Context, job *store.Job) (RunState, erro
 	if err := ctx.Err(); err != nil {
 		return RunState{}, err
 	}
-	host, launcher, workdir, err := a.resolveTarget(job)
+	host, launcher, workdir, err := a.resolveTarget(ctx, job)
 	if err != nil {
 		return RunState{}, err
 	}
@@ -176,7 +195,7 @@ func (a *SSHAdapter) CollectEvidence(ctx context.Context, job *store.Job) (Evide
 	if err := ctx.Err(); err != nil {
 		return Evidence{}, err
 	}
-	host, launcher, workdir, err := a.resolveTarget(job)
+	host, launcher, workdir, err := a.resolveTarget(ctx, job)
 	if err != nil {
 		return Evidence{}, err
 	}
@@ -190,7 +209,7 @@ func (a *SSHAdapter) CollectEvidence(ctx context.Context, job *store.Job) (Evide
 // Hosts routed via the local transport use LocalFileAccess directly; remote hosts use a
 // Transport-backed implementation matching host.OS (Linux POSIX sh or Windows PowerShell).
 func (a *SSHAdapter) FileAccessFor(job *store.Job) (FileAccess, error) {
-	host, _, workdir, err := a.resolveTarget(job)
+	host, _, workdir, err := a.resolveTarget(context.Background(), job)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +263,7 @@ func (a *SSHAdapter) Preflight(ctx context.Context, hostName, agentName string) 
 	return a.transport.Run(ctx, host, cmd)
 }
 
-func (a *SSHAdapter) resolveTarget(job *store.Job) (config.HostConfig, OSLauncher, string, error) {
+func (a *SSHAdapter) resolveTarget(ctx context.Context, job *store.Job) (config.HostConfig, OSLauncher, string, error) {
 	if job == nil {
 		return config.HostConfig{}, nil, "", ErrNilJob
 	}
@@ -252,15 +271,67 @@ func (a *SSHAdapter) resolveTarget(job *store.Job) (config.HostConfig, OSLaunche
 	if err != nil {
 		return config.HostConfig{}, nil, "", err
 	}
+	bound, workdir, err := a.applyBinding(ctx, host, job)
+	if err != nil {
+		return config.HostConfig{}, nil, "", err
+	}
+	host = bound
 	launcher, err := a.launcherForOS(host.OS)
 	if err != nil {
 		return config.HostConfig{}, nil, "", err
 	}
-	workdir, err := resolveWorkdir(host, job)
-	if err != nil {
-		return config.HostConfig{}, nil, "", err
+	if workdir == "" {
+		if workdir, err = resolveWorkdir(host, job); err != nil {
+			return config.HostConfig{}, nil, "", err
+		}
 	}
 	return host, launcher, workdir, nil
+}
+
+// applyBinding replaces the endpoint fields of host (transport, ssh, os) and the workdir by
+// the snapshot the job's attempt was launched with, so that an attempt keeps being observed
+// where it runs after the configuration changed. Credentials (key file, known_hosts, proxy,
+// ...) always come from the current configuration. The snapshot applies only to Linux hosts,
+// and, while the job is claimed, only to the attempt of that claim: a claim that has not
+// recorded its own attempt yet (workdir preparation and planning) uses the current setting.
+func (a *SSHAdapter) applyBinding(ctx context.Context, host config.HostConfig, job *store.Job) (config.HostConfig, string, error) {
+	src := a.bindings.Load()
+	if src == nil || isWindowsHost(host) || job.ID <= 0 {
+		return host, "", nil
+	}
+	nonce, raw, err := (*src)(ctx, job.ID)
+	if err != nil {
+		return host, "", fmt.Errorf("adapter: read launch binding of job %d: %w", job.ID, err)
+	}
+	if raw == "" || (job.ClaimedBy != "" && nonce != claimDigest(job)) {
+		return host, "", nil
+	}
+	var b launchBinding
+	if json.Unmarshal([]byte(raw), &b) != nil || b.Transport == "" && b.SSH == "" {
+		return host, "", nil
+	}
+	if os := strings.ToLower(strings.TrimSpace(b.OS)); os != "" && os != "linux" {
+		return host, "", nil
+	}
+	host.Transport, host.SSH, host.OS = b.Transport, b.SSH, b.OS
+	return host, b.Workdir, nil
+}
+
+// CurrentEndpointFP is the endpoint fingerprint of job according to the current configuration
+// (the snapshot of its attempt is deliberately not used).
+func (a *SSHAdapter) CurrentEndpointFP(job *store.Job) (string, error) {
+	if job == nil {
+		return "", ErrNilJob
+	}
+	host, err := a.lookupHost(job.Host)
+	if err != nil {
+		return "", err
+	}
+	workdir, err := resolveWorkdir(host, job)
+	if err != nil {
+		return "", err
+	}
+	return endpointFingerprint(host, workdir), nil
 }
 
 func (a *SSHAdapter) lookupHost(name string) (config.HostConfig, error) {

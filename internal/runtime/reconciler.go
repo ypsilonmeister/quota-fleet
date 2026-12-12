@@ -205,6 +205,7 @@ func (r *Reconciler) reconcileStaleClaimed(ctx context.Context) error {
 		if job.ClaimedAt == nil {
 			continue
 		}
+		r.checkEndpointChanged(ctx, job, now)
 		if now.Sub(*job.ClaimedAt) < r.staleClaimedAfter {
 			continue
 		}
@@ -419,6 +420,33 @@ func (r *Reconciler) checkChainDriver(ctx context.Context) {
 		DedupKey:  "chain-driver-stale:" + last,
 		Kind:      "chain_driver_stale",
 		Message:   fmt.Sprintf("chain driver has not swept since %s (threshold %s) while %d chain runs are running", last, r.chainStaleAfter, counts[store.ChainRunRunning]),
+		Timestamp: now,
+	})
+}
+
+// checkEndpointChanged reports, once per attempt, that the configuration now points the job's
+// host somewhere else than where its attempt was launched. The attempt keeps being observed
+// at its own endpoint (the adapter resolves it from the attempt's snapshot), so this is only
+// information for the operator.
+func (r *Reconciler) checkEndpointChanged(ctx context.Context, job *store.Job, now time.Time) {
+	fp, ok := r.adapter.(adapter.EndpointFingerprinter)
+	if !ok {
+		return
+	}
+	nonce := store.ClaimNonce(job.ClaimedBy)
+	att, err := r.store.LaunchAttempt(ctx, job.ID, nonce)
+	if err != nil || att.EndpointFP == "" {
+		return
+	}
+	cur, err := fp.CurrentEndpointFP(job)
+	if err != nil || cur == att.EndpointFP {
+		return
+	}
+	r.reportOnce(ctx, Report{
+		DedupKey:  fmt.Sprintf("endpoint-changed:%d:%s", job.ID, nonce),
+		Kind:      "endpoint_changed",
+		JobID:     job.ID,
+		Message:   fmt.Sprintf("job #%d (%q): the configuration of host %q changed while its attempt runs; the attempt is still observed where it was launched", job.ID, job.Title, job.Host),
 		Timestamp: now,
 	})
 }

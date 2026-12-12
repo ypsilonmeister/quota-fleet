@@ -361,6 +361,7 @@ func TestChainFixInheritsSession(t *testing.T) {
 			impl := e.claimCurrent(run.ID)
 			if err := e.st.RecordJobSession(e.ctx, impl, store.JobSessionOutcome{
 				SessionID: session, SessionSource: tc.source, LaunchedModel: &tc.launched,
+				SessionEndpoint: "ep", SessionAccount: "acct",
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -383,6 +384,15 @@ func TestChainFixInheritsSession(t *testing.T) {
 			}
 			if s.Job.SessionID != want || s.Job.SessionSource != wantSource {
 				t.Fatalf("fix session = %q %q", s.Job.SessionID, s.Job.SessionSource)
+			}
+			// T-B2-8: the endpoint and account go along with an inherited session, so the
+			// fix attempt compares them when it launches.
+			wantEP, wantAcct := "", ""
+			if tc.inherit {
+				wantEP, wantAcct = "ep", "acct"
+			}
+			if s.Job.SessionEndpoint != wantEP || s.Job.SessionAccount != wantAcct {
+				t.Fatalf("fix endpoint/account = %q %q", s.Job.SessionEndpoint, s.Job.SessionAccount)
 			}
 		})
 	}

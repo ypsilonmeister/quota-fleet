@@ -223,7 +223,27 @@ func (l *linuxLauncher) PlanLaunch(ctx context.Context, host config.HostConfig, 
 	}
 	promptPath := joinRemotePath(attemptDir, promptFileName)
 	logPath := joinRemotePath(attemptDir, logFileName)
-	launchCmd, err := spec.Driver.BuildLaunchCommand(job, workdir, promptPath, logPath, spec.AllowSandbox)
+	// A stored session is resumed only where it was recorded: on the same execution target
+	// and, when its account is known, under the same account. The order of the checks is
+	// reviewer fresh-only, endpoint, account; any of them starts a fresh run instead.
+	policy := ""
+	planJob := job
+	withoutSession := func(why string) {
+		fresh := *job
+		fresh.SessionID, fresh.SessionSource = "", ""
+		planJob, policy = &fresh, why
+	}
+	switch {
+	case job.FreshOnly && strings.TrimSpace(job.SessionID) != "":
+		policy = store.SessionPolicyReviewerFreshOnly
+	case strings.TrimSpace(job.SessionID) != "" && job.SessionEndpoint != "" && job.SessionEndpoint != endpointFingerprint(host, workdir):
+		withoutSession(store.SessionPolicyEndpointMismatch)
+	}
+	if _, resume := spec.Driver.selectLaunchTemplate(planJob); resume && planJob.SessionAccount != "" && spec.Driver.ResumeRejectPrefix == "" {
+		// Without a fresh fallback there is nowhere to switch to when the account differs.
+		withoutSession(store.SessionPolicyAccountUnverifiable)
+	}
+	launchCmd, err := spec.Driver.BuildLaunchCommand(planJob, workdir, promptPath, logPath, spec.AllowSandbox)
 	if err != nil {
 		return LaunchPlan{}, err
 	}
@@ -233,19 +253,18 @@ func (l *linuxLauncher) PlanLaunch(ctx context.Context, host config.HostConfig, 
 		Fenced:        true,
 		Command:       appendLogRedirect(launchCmd, logPath),
 		Mode:          LaunchModeFresh,
-		Pinned:        spec.Driver.launchPinsModel(job, false),
+		Pinned:        spec.Driver.launchPinsModel(planJob, false),
 		CaptureMethod: spec.Driver.SessionCapture,
 		CaptureTarget: spec.Driver.SessionLogGlob,
-	}
-	if job.FreshOnly && strings.TrimSpace(job.SessionID) != "" {
-		plan.SessionPolicy = store.SessionPolicyReviewerFreshOnly
+		SessionPolicy: policy,
 	}
 	if plan.Pinned {
 		plan.Model = strings.TrimSpace(job.Model)
 	}
-	if _, resume := spec.Driver.selectLaunchTemplate(job); resume {
+	if _, resume := spec.Driver.selectLaunchTemplate(planJob); resume {
 		plan.Mode = LaunchModeResume
 		if spec.Driver.ResumeRejectPrefix != "" {
+			plan.ExpectedAccount = planJob.SessionAccount
 			fresh := *job
 			fresh.SessionID, fresh.SessionSource = "", ""
 			fallbackCmd, err := spec.Driver.BuildLaunchCommand(&fresh, workdir, promptPath, logPath, spec.AllowSandbox)
@@ -257,7 +276,7 @@ func (l *linuxLauncher) PlanLaunch(ctx context.Context, host config.HostConfig, 
 			if plan.FallbackPinned {
 				plan.FallbackModel = strings.TrimSpace(job.Model)
 			}
-			plan.ResumeSessionID = strings.TrimSpace(job.SessionID)
+			plan.ResumeSessionID = strings.TrimSpace(planJob.SessionID)
 		}
 	}
 	bindPlan(&plan, host, workdir, runDir)
