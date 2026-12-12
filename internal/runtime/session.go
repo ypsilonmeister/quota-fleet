@@ -13,6 +13,11 @@ import (
 // succeeds: otherwise a rejected session or a model that was not used would be kept.
 func sessionOutcome(job *store.Job, ev adapter.Evidence) (out store.JobSessionOutcome, required bool) {
 	none := ""
+	if job.FreshOnly {
+		// A reviewer's own conversation is never handed on, and its stored ID is kept
+		// as it is for the audit trail.
+		return out, false
+	}
 	switch ev.LaunchRecord {
 	case adapter.LaunchRecordOK:
 		if ev.LaunchMode == adapter.LaunchModeResume {
@@ -49,6 +54,12 @@ func sessionOutcome(job *store.Job, ev adapter.Evidence) (out store.JobSessionOu
 func (s *Shepherd) recordSession(ctx context.Context, job *store.Job, ev adapter.Evidence, source string) bool {
 	if ev.LaunchMode == adapter.LaunchModeResume && ev.SessionID != "" && !strings.EqualFold(ev.SessionID, job.SessionID) {
 		s.logger.Printf("%s warning: job #%d resumed session %s but reported %s", source, job.ID, job.SessionID, ev.SessionID)
+	}
+	if fresh, err := s.store.FreshOnlyStep(ctx, job); err == nil {
+		job.FreshOnly = fresh
+	} else {
+		// Same fail-safe as the launcher: a chain job of unknown step is fresh-only.
+		job.FreshOnly = job.ChainRunID != ""
 	}
 	out, required := sessionOutcome(job, ev)
 	if err := s.store.RecordJobSession(ctx, job, out); err != nil {

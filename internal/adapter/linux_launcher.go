@@ -441,6 +441,9 @@ func (l *linuxLauncher) CollectEvidence(ctx context.Context, host config.HostCon
 	if len(report) > l.logMaxBytes {
 		report = report[len(report)-l.logMaxBytes:]
 	}
+	if text, ok := agyJSONResponse(job.Agent, report); ok {
+		report = text
+	}
 	ev.FinalReport = report
 
 	// 4. Read per-job agent.exit if present (preserving raw bytes so NUL/control chars cannot collapse).

@@ -71,3 +71,20 @@ func TestConfirmCodexRetryAfter(t *testing.T) {
 		})
 	}
 }
+
+func TestAgyRateLimitPatternMatchesJSONOutput(t *testing.T) {
+	re := rateLimitPatterns["agy"]
+	for _, line := range []string{
+		`{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota"}}`,
+		`{"error":"request failed","status": 429}`,
+		`{"error":"request failed","status":429}`,
+		`status: 429`,
+	} {
+		if !re.MatchString(line) {
+			t.Errorf("agy pattern missed %s", line)
+		}
+	}
+	if re.MatchString(`{"response":"all good","status":"ok"}`) {
+		t.Error("agy pattern matched a success line")
+	}
+}

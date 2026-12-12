@@ -117,6 +117,10 @@ type Job struct {
 	ChainRunID string
 	ChainSeq   int
 
+	// FreshOnly is set at launch time (never stored) for jobs that must not resume a
+	// session, such as chain reviewers (Issue #177). The launch templates then ignore SessionID.
+	FreshOnly bool
+
 	// RateLimitRetries counts automatic requeues after a provider rate limit (Issue #56).
 	// It is separate from Attempts, which a rate-limit requeue does not consume.
 	RateLimitRetries int
