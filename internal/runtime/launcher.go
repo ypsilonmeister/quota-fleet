@@ -86,6 +86,18 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 		}
 
 		job.SafePreparation = l.store.PrepareRetryEnabled()
+		if fresh, err := l.store.FreshOnlyStep(ctx, job); err != nil {
+			if ctx.Err() == nil {
+				l.logger.Printf("launcher job #%d step lookup error: %v", job.ID, err)
+			}
+			// Fail safe: a chain job whose step is unknown does not resume.
+			job.FreshOnly = job.ChainRunID != ""
+		} else if fresh {
+			job.FreshOnly = true
+			if job.SessionID != "" {
+				l.logger.Printf("launcher job #%d: reviewer step starts a fresh session, ignoring stored session", job.ID)
+			}
+		}
 		if err := l.adapter.PrepareWorkdir(ctx, job); err != nil {
 			if ctx.Err() != nil {
 				return launched

@@ -387,3 +387,16 @@ func TestChainFixInheritsSession(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionOutcomeFreshOnlyKeepsStoredSession(t *testing.T) {
+	job := &store.Job{Model: "m", SessionID: "old", SessionSource: store.SessionSourceInherited, FreshOnly: true}
+	for _, ev := range []adapter.Evidence{
+		{LaunchRecord: adapter.LaunchRecordOK, LaunchMode: adapter.LaunchModeFresh, LaunchPinned: adapter.LaunchPinnedYes, SessionID: "11111111-2222-3333-4444-555555555555"},
+		{LaunchRecord: adapter.LaunchRecordMissing},
+	} {
+		out, required := sessionOutcome(job, ev)
+		if required || out.SessionID != "" || out.ClearSession || out.LaunchedModel != nil {
+			t.Fatalf("fresh-only outcome = %+v required=%v", out, required)
+		}
+	}
+}

@@ -93,3 +93,19 @@ func (s *Store) LatestChainLineageJob(ctx context.Context, runID string, steps .
 	}
 	return nil, ErrNotFound
 }
+
+// FreshOnlyStep reports whether job is a chain step that always starts a fresh session:
+// reviewers must not see the implementer's conversation (Issue #177).
+func (s *Store) FreshOnlyStep(ctx context.Context, job *Job) (bool, error) {
+	if job == nil || job.ChainRunID == "" {
+		return false, nil
+	}
+	step, err := queryChainStep(ctx, s.readDB, job.ChainRunID, job.ChainSeq)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return step.Step == ChainStepReview || step.Step == ChainStepDesignReview, nil
+}

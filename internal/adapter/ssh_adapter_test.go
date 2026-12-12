@@ -400,7 +400,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 		}
 
 		_, runSh := extractBase64Payloads(t, fake.Calls()[0].Command)
-		wantCmd := `"$HOME"/'.local/bin/agy' --model 'gemini-2.5-pro' --print "$(cat "$qf_home"/'agent-work/job-13/.fleet/runs/13/prompt.txt')" </dev/null > "$qf_home"/'agent-work/job-13/.fleet/runs/13/agent.log' 2>&1`
+		wantCmd := `"$HOME"/'.local/bin/agy' --output-format json --model 'gemini-2.5-pro' --print "$(cat "$qf_home"/'agent-work/job-13/.fleet/runs/13/prompt.txt')" </dev/null > "$qf_home"/'agent-work/job-13/.fleet/runs/13/agent.log' 2>&1`
 		if !strings.Contains(runSh, wantCmd) {
 			t.Errorf("agy run.sh missing expected model launch line %q:\n%s", wantCmd, runSh)
 		}

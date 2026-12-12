@@ -51,6 +51,7 @@ type AgentDriver struct {
 const (
 	sessionCaptureClaude = "claude_project_file"
 	sessionCaptureCodex  = "codex_log_header"
+	sessionCaptureAgy    = "agy_json_dir"
 )
 
 // defaultDriverSpec provides minimal fallback metadata for the 3 built-in agent families
@@ -95,9 +96,14 @@ var builtinDriverDefaults = map[string]defaultDriverSpec{
 		sessionCapture:      sessionCaptureCodex,
 	},
 	"agy": {
-		preflight:   "agy --version",
-		launch:      "agy --model {model} --print",
-		promptStyle: PromptStyleArgument,
+		preflight: "agy --version",
+		launch:    "agy --output-format json --model {model} --print",
+		// No built-in resume template yet (design branch N): how agy rejects an unknown
+		// conversation ID is unverified, so a resume could not fall back to a fresh run.
+		// `agents.agy.resume: agy --output-format json --conversation {session_id} --print`
+		// enables it explicitly.
+		promptStyle:    PromptStyleArgument,
+		sessionCapture: sessionCaptureAgy,
 	},
 }
 
@@ -708,8 +714,11 @@ var sessionUUIDRe = regexp.MustCompile("^" + sessionUUIDPattern + "$")
 
 // resumeIDOptions lists the options of an agent's CLI that take the session ID as their value.
 func resumeIDOptions(agentName string) []string {
-	if strings.TrimSpace(agentName) == "claude" {
+	switch strings.TrimSpace(agentName) {
+	case "claude":
 		return []string{"--resume", "-r"}
+	case "agy":
+		return []string{"--conversation", "--resume", "-r"}
 	}
 	return nil
 }
@@ -718,7 +727,7 @@ func resumeIDOptions(agentName string) []string {
 // supports resume, otherwise falling back to the standard launch template. An ID recorded by
 // the fleet must also look like a session ID; IDs given through the API are passed as is.
 func (d AgentDriver) selectLaunchTemplate(job *store.Job) (string, bool) {
-	if job != nil && strings.TrimSpace(job.SessionID) != "" && strings.TrimSpace(d.Resume) != "" &&
+	if job != nil && !job.FreshOnly && strings.TrimSpace(job.SessionID) != "" && strings.TrimSpace(d.Resume) != "" &&
 		(job.SessionSource == "" || sessionUUIDRe.MatchString(strings.TrimSpace(job.SessionID))) {
 		return strings.TrimSpace(d.Resume), true
 	}

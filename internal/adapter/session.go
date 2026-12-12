@@ -105,6 +105,37 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 func sessionCaptureScript(driver AgentDriver, logFile, startFile string) []string {
 	isUUID := "grep -E -x -q " + shellQuote(sessionUUIDPattern)
 	switch driver.SessionCapture {
+	case sessionCaptureAgy:
+		glob := `"$HOME"/.gemini/antigravity-cli/conversations/*.db`
+		if g := strings.TrimSpace(driver.SessionLogGlob); g != "" {
+			if !config.ValidSessionLogGlob(g) {
+				return nil
+			}
+			glob = g
+			if rest, ok := strings.CutPrefix(g, "~/"); ok {
+				glob = `"$HOME"/` + rest
+			}
+		}
+		return []string{
+			// Primary: the CLI reports its conversation in the JSON of its last output line.
+			fmt.Sprintf(`qf_sid=$(tr -d '\r' < %s | awk 'NF { l = $0 } END { print l }' | sed -n 's/.*"conversation_id" *: *"\([^"]*\)".*/\1/p' | head -n 1)`, logFile),
+			`printf '%s\n' "$qf_sid" | ` + isUUID + ` || qf_sid=-`,
+			// Fallback: exactly one conversation written since the CLI started. Another
+			// conversation of the same account makes it ambiguous, so none is taken.
+			`if [ "$qf_sid" = - ]; then`,
+			`qf_n=0`,
+			`for qf_f in ` + glob + `; do`,
+			`[ -f "$qf_f" ] || continue`,
+			fmt.Sprintf(`[ -n "$(find "$qf_f" -newer %s 2>/dev/null)" ] || continue`, startFile),
+			`qf_stem=${qf_f##*/}`,
+			`qf_stem=${qf_stem%.db}`,
+			`printf '%s\n' "$qf_stem" | ` + isUUID + ` || continue`,
+			`qf_n=$((qf_n + 1))`,
+			`qf_found=$qf_stem`,
+			`done`,
+			`if [ "$qf_n" -eq 1 ]; then qf_sid=$qf_found; fi`,
+			`fi`,
+		}
 	case sessionCaptureCodex:
 		return []string{
 			fmt.Sprintf(`qf_sid=$(tr -d '\r' < %s | head -n 40 | sed -n 's/^session id: //p' | head -n 1)`, logFile),
