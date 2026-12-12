@@ -162,6 +162,9 @@ Selector stage S3, and superseding held jobs.
 >   `POST /chains` or `quota-fleet chain create` advances implement → review →
 >   fix rounds automatically and publishes only on a valid `ok_to_merge`
 >   verdict.
+> - **Operator skills** ([skills/](skills/README.md)): Issue-writing and
+>   chain-design guides for coordinators and agents (bundled only; not
+>   auto-installed).
 > - **Review gate** ([docs/18](docs/18-review-gate.md); opt-in via
 >   `review_gate.enabled: true`): `POST /decision/review-verdict` calls Google's
 >   Gemini Decision API (`gemini-decision-1`) to judge a review report as
