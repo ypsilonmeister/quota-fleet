@@ -605,3 +605,29 @@ func TestBlockedStagingHeldWithoutPrepareRetry(t *testing.T) {
 		t.Fatalf("blocked staging: %#v %v", got, err)
 	}
 }
+
+// S2: with prepare_retry off a blocked job must not stop younger jobs from launching.
+func TestBlockedStagingDoesNotShadowYoungerJob(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{Hosts: map[string]config.HostConfig{"linux": {OS: "linux"}}}
+	st := openHostGateRuntimeStore(t, cfg)
+	older, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "older", Title: "older", Host: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	younger, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "younger", Title: "younger", Host: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := adapter.NewMock(adapter.MockOptions{})
+	worker.SetJobBehavior(older.ID, adapter.MockBehavior{LaunchErr: fmt.Errorf("stage: %w: %w: old", adapter.ErrPreparationUnconfirmed, adapter.ErrStagingBlocked)})
+	launched := NewLauncher(LauncherOptions{Store: st, Adapter: worker, MaxClaimed: 3, Logger: discardLogger()}).DrainOnce(ctx)
+	if launched != 1 {
+		t.Fatalf("launched = %d, want 1", launched)
+	}
+	o, _ := st.GetJob(ctx, older.ID)
+	y, _ := st.GetJob(ctx, younger.ID)
+	if o.Status != store.StatusQueued || y.Status == store.StatusQueued {
+		t.Fatalf("older=%s younger=%s", o.Status, y.Status)
+	}
+}

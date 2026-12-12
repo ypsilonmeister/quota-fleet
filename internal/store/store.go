@@ -511,15 +511,21 @@ func (s *Store) insertJobTx(
 // Claim atomically checks that claimed count < maxClaimed and claims the oldest queued job
 // inside a single BEGIN IMMEDIATE transaction. Returns (nil, false, nil) if at capacity or no queued jobs.
 func (s *Store) Claim(ctx context.Context, maxClaimed int) (*Job, bool, error) {
-	return s.claim(ctx, maxClaimed, false)
+	return s.claim(ctx, maxClaimed, false, nil)
 }
 
 // ClaimForLaunch acquires the workspace hold in the same transaction as the serve claim.
 func (s *Store) ClaimForLaunch(ctx context.Context, maxClaimed int) (*Job, bool, error) {
-	return s.claim(ctx, maxClaimed, true)
+	return s.claim(ctx, maxClaimed, true, nil)
 }
 
-func (s *Store) claim(ctx context.Context, maxClaimed int, forLaunch bool) (*Job, bool, error) {
+// ClaimForLaunchSkipping is ClaimForLaunch that passes over the given job IDs. A launcher pass
+// uses it to leave a job whose staging was blocked, so younger jobs still launch.
+func (s *Store) ClaimForLaunchSkipping(ctx context.Context, maxClaimed int, skip map[int64]struct{}) (*Job, bool, error) {
+	return s.claim(ctx, maxClaimed, true, skip)
+}
+
+func (s *Store) claim(ctx context.Context, maxClaimed int, forLaunch bool, skip map[int64]struct{}) (*Job, bool, error) {
 	if maxClaimed <= 0 {
 		return nil, false, nil
 	}
@@ -550,7 +556,7 @@ func (s *Store) claim(ctx context.Context, maxClaimed int, forLaunch bool) (*Job
 		if forLaunch {
 			key = &workspaceKey{}
 		}
-		candidateID, verdict, err := s.claimCandidate(ctx, conn, now, 0, verdicts, hosts, key)
+		candidateID, verdict, err := s.claimCandidate(ctx, conn, now, 0, verdicts, hosts, key, skip)
 		if errors.Is(err, sql.ErrNoRows) {
 			claimed = nil
 			return nil
@@ -660,7 +666,7 @@ func (s *Store) ClaimByID(ctx context.Context, jobID int64, maxClaimed int) (*Jo
 			return err
 		}
 		now := time.Now().UTC()
-		_, verdict, err := s.claimCandidate(ctx, conn, now, jobID, verdicts, hosts, nil)
+		_, verdict, err := s.claimCandidate(ctx, conn, now, jobID, verdicts, hosts, nil, nil)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil

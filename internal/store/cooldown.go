@@ -336,7 +336,7 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, n
 // claimCandidate picks the oldest claimable queued job (or checks jobID when non-zero).
 // A rate-limit requeued job is claimable only when its pre-computed Gate verdict allows
 // it; otherwise it waits for retry_after and the cooldown of its pool.
-func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Time, id int64, verdicts map[int64]RequeueGateVerdict, hosts map[string]HostGateState, workspace *workspaceKey) (int64, *RequeueGateVerdict, error) {
+func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Time, id int64, verdicts map[int64]RequeueGateVerdict, hosts map[string]HostGateState, workspace *workspaceKey, skip map[int64]struct{}) (int64, *RequeueGateVerdict, error) {
 	blocked, err := s.blockedCooldownPools(ctx, conn, now, false)
 	if err != nil {
 		return 0, nil, err
@@ -356,7 +356,7 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		coalesce(p.failures,0), coalesce(p.repair,0)
 		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
 		WHERE j.status='queued' AND (?=0 OR j.id=?) ORDER BY j.created_at,j.id`
-	if workspace == nil && len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() {
+	if workspace == nil && len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 {
 		q += " LIMIT 1"
 	}
 	rows, err := conn.QueryContext(ctx, q, id, id)
@@ -374,6 +374,9 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		var updatedAt string
 		if err := rows.Scan(&id, &pool, &agent, &model, &retries, &retryAfter, &updatedAt, &host, &failures, &repair); err != nil {
 			return 0, nil, err
+		}
+		if _, ok := skip[id]; ok && !byID {
+			continue
 		}
 		if reason, _ := s.hostGateReason(hosts[host], failures, repair, now, false); reason != "" {
 			if byID {

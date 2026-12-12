@@ -69,12 +69,15 @@ func (l *Launcher) Run(ctx context.Context) error {
 // no queued jobs remain, or ctx is cancelled. Returns the number of jobs launched.
 func (l *Launcher) DrainOnce(ctx context.Context) int {
 	launched := 0
+	// Jobs whose staging was blocked this pass; without prepare_retry there is no backoff, so
+	// they are passed over here and retried on the next tick instead of shadowing younger jobs.
+	skip := map[int64]struct{}{}
 	for {
 		if ctx.Err() != nil {
 			return launched
 		}
 		// Claim atomically persists the claim token in Store BEFORE launching.
-		job, ok, err := l.store.ClaimForLaunch(ctx, l.maxClaimed)
+		job, ok, err := l.store.ClaimForLaunchSkipping(ctx, l.maxClaimed, skip)
 		if err != nil {
 			if ctx.Err() == nil {
 				l.logger.Printf("launcher claim error: %v", err)
@@ -166,9 +169,7 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 					l.probeHost(job.Host)
 				}
 				if !l.store.PrepareRetryEnabled() {
-					// No backoff applies without prepare_retry: end this pass so the same
-					// job is not claimed again at once; the next tick retries it.
-					return launched
+					skip[job.ID] = struct{}{}
 				}
 				continue
 			}
