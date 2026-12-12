@@ -103,7 +103,10 @@ type LaunchSpec struct {
 // and evidence collection over a Transport.
 type OSLauncher interface {
 	PrepareWorkdir(ctx context.Context, host config.HostConfig, job *store.Job, workdir string) error
-	Launch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec) (LaunchInfo, error)
+	PlanLaunch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec) (LaunchPlan, error)
+	// SupportsLaunchFencing reports whether the launcher implements the launch fencing of docs/22.
+	SupportsLaunchFencing() bool
+	Launch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec, plan LaunchPlan) (LaunchInfo, error)
 	Status(ctx context.Context, host config.HostConfig, job *store.Job, workdir string) (RunState, error)
 	CollectEvidence(ctx context.Context, host config.HostConfig, job *store.Job, workdir string) (Evidence, error)
 }
@@ -207,7 +210,60 @@ func (l *linuxLauncher) PrepareWorkdir(ctx context.Context, host config.HostConf
 	return nil
 }
 
-func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec) (LaunchInfo, error) {
+func (l *linuxLauncher) SupportsLaunchFencing() bool { return false }
+
+func (l *linuxLauncher) PlanLaunch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec) (LaunchPlan, error) {
+	runDir, err := linuxRunDir(workdir, job)
+	if err != nil {
+		return LaunchPlan{}, err
+	}
+	promptPath := joinRemotePath(runDir, promptFileName)
+	logPath := joinRemotePath(runDir, logFileName)
+	launchCmd, err := spec.Driver.BuildLaunchCommand(job, workdir, promptPath, logPath, spec.AllowSandbox)
+	if err != nil {
+		return LaunchPlan{}, err
+	}
+	plan := LaunchPlan{
+		Nonce:         claimDigest(job),
+		Mode:          LaunchModeFresh,
+		Command:       launchCmd,
+		Pinned:        spec.Driver.launchPinsModel(job, false),
+		CaptureMethod: spec.Driver.SessionCapture,
+		CaptureTarget: spec.Driver.SessionLogGlob,
+	}
+	if job.FreshOnly && strings.TrimSpace(job.SessionID) != "" {
+		plan.SessionPolicy = store.SessionPolicyReviewerFreshOnly
+	}
+	if plan.Pinned {
+		plan.Model = strings.TrimSpace(job.Model)
+	}
+	if _, resume := spec.Driver.selectLaunchTemplate(job); resume {
+		plan.Mode = LaunchModeResume
+		if spec.Driver.ResumeRejectPrefix != "" {
+			fresh := *job
+			fresh.SessionID, fresh.SessionSource = "", ""
+			plan.FallbackCommand, err = spec.Driver.BuildLaunchCommand(&fresh, workdir, promptPath, logPath, spec.AllowSandbox)
+			if err != nil {
+				return LaunchPlan{}, err
+			}
+			plan.FallbackPinned = spec.Driver.launchPinsModel(&fresh, false)
+			if plan.FallbackPinned {
+				plan.FallbackModel = strings.TrimSpace(job.Model)
+			}
+			plan.ResumeSessionID = strings.TrimSpace(job.SessionID)
+		}
+	}
+	bindPlan(&plan, host, workdir, runDir)
+	return plan, nil
+}
+
+func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job *store.Job, workdir string, spec LaunchSpec, plan LaunchPlan) (LaunchInfo, error) {
+	if plan.Command == "" {
+		var err error
+		if plan, err = l.PlanLaunch(ctx, host, job, workdir, spec); err != nil {
+			return LaunchInfo{}, err
+		}
+	}
 	runDir, err := linuxRunDir(workdir, job)
 	if err != nil {
 		return LaunchInfo{}, err
@@ -217,32 +273,16 @@ func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job 
 	pidPath := joinRemotePath(runDir, pidFileName)
 	exitPath := joinRemotePath(runDir, exitFileName)
 	exitTmpPath := joinRemotePath(runDir, exitTmpFileName)
-	logPath := joinRemotePath(runDir, logFileName)
 
 	promptText := BuildPromptText(job)
-	launchCmd, err := spec.Driver.BuildLaunchCommand(job, workdir, promptPath, logPath, spec.AllowSandbox)
-	if err != nil {
-		return LaunchInfo{}, err
-	}
-	plan := runPlan{
-		claim:   claimDigest(job),
-		command: launchCmd,
-		pinned:  spec.Driver.launchPinsModel(job, false),
-	}
-	if _, resume := spec.Driver.selectLaunchTemplate(job); resume {
-		plan.resume = true
-		if spec.Driver.ResumeRejectPrefix != "" {
-			fresh := *job
-			fresh.SessionID, fresh.SessionSource = "", ""
-			plan.fallbackCommand, err = spec.Driver.BuildLaunchCommand(&fresh, workdir, promptPath, logPath, spec.AllowSandbox)
-			if err != nil {
-				return LaunchInfo{}, err
-			}
-			plan.pinned = spec.Driver.launchPinsModel(&fresh, false)
-			plan.sessionID = strings.TrimSpace(job.SessionID)
-		}
-	}
-	runScript := buildRunScript(workdir, runDir, spec.Driver, plan)
+	runScript := buildRunScript(workdir, runDir, spec.Driver, runPlan{
+		claim:           plan.Nonce,
+		command:         plan.Command,
+		resume:          plan.Mode == LaunchModeResume,
+		fallbackCommand: plan.FallbackCommand,
+		sessionID:       plan.ResumeSessionID,
+		pinned:          plan.runPinned(),
+	})
 
 	promptB64 := base64.StdEncoding.EncodeToString([]byte(promptText))
 	scriptB64 := base64.StdEncoding.EncodeToString([]byte(runScript))

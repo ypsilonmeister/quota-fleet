@@ -125,14 +125,35 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			continue
 		}
 
-		if err := l.store.BeginLaunch(ctx, job); err != nil {
+		plan, err := l.adapter.PlanLaunch(ctx, job)
+		if err != nil {
+			if ctx.Err() != nil {
+				return launched
+			}
+			// Nothing was recorded or staged yet, so the claim can fail without a launch intent.
+			reason := fmt.Sprintf("launch failed: %v", err)
+			if _, ferr := l.store.Fail(ctx, job.ID, job.ClaimedBy, reason); ferr != nil {
+				l.logger.Printf("launcher fail job #%d after plan error: %v", job.ID, ferr)
+			} else {
+				l.logger.Printf("launcher failed job #%d: %s", job.ID, reason)
+			}
+			continue
+		}
+		if plan.Fenced {
+			stopped, serr := l.store.OperatorStoppedNonces(ctx, job.ID)
+			if serr != nil && ctx.Err() == nil {
+				l.logger.Printf("launcher job #%d operator-stopped lookup error: %v", job.ID, serr)
+			}
+			plan.OperatorStopped = stopped
+		}
+		if err := l.store.BeginLaunch(ctx, job, plan.AttemptInput()); err != nil {
 			if ctx.Err() == nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrTokenMismatch) {
 				l.logger.Printf("launcher persist launch intent for job #%d: %v", job.ID, err)
 			}
 			continue
 		}
 
-		info, err := l.adapter.Launch(ctx, job)
+		info, err := l.adapter.Launch(ctx, job, &plan)
 		if err != nil {
 			if ctx.Err() != nil {
 				return launched

@@ -36,6 +36,8 @@ type MockBehavior struct {
 	ExitCodeUnknown bool
 	// Evidence, if non-nil, overrides the default Evidence returned by CollectEvidence.
 	Evidence *Evidence
+	// Fenced makes SupportsLaunchFencing report true (the mock plays a Linux launcher).
+	Fenced bool
 	// LaunchMeta entries are added to the LaunchInfo.Meta returned by Launch.
 	LaunchMeta map[string]string
 }
@@ -152,8 +154,31 @@ func (m *MockAdapter) PrepareWorkdir(ctx context.Context, job *store.Job) error 
 	return beh.PrepareErr
 }
 
+// PlanLaunch returns a plan that records the claim's nonce and the mock's fencing mode.
+func (m *MockAdapter) PlanLaunch(ctx context.Context, job *store.Job) (LaunchPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return LaunchPlan{}, err
+	}
+	if job == nil {
+		return LaunchPlan{}, ErrNilJob
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return LaunchPlan{Nonce: claimDigest(job), Mode: LaunchModeFresh, Fenced: m.behaviorLocked(job.ID).Fenced}, nil
+}
+
+// SupportsLaunchFencing reports MockBehavior.Fenced.
+func (m *MockAdapter) SupportsLaunchFencing(job *store.Job) bool {
+	if job == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.behaviorLocked(job.ID).Fenced
+}
+
 // Launch marks the job as running in memory and returns synthetic LaunchInfo.
-func (m *MockAdapter) Launch(ctx context.Context, job *store.Job) (LaunchInfo, error) {
+func (m *MockAdapter) Launch(ctx context.Context, job *store.Job, _ *LaunchPlan) (LaunchInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return LaunchInfo{}, err
 	}

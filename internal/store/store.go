@@ -1119,6 +1119,8 @@ type resetOptions struct {
 	expectedPhase    *string
 	prepareRetry     bool
 	repair           bool
+	// attemptOutcome, when set, is recorded on the launch_attempts row of the reset claim.
+	attemptOutcome string
 }
 
 func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) (*Job, error) {
@@ -1183,6 +1185,12 @@ func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) 
 		}
 		if err := s.releaseWorkspaceTx(ctx, conn, jobID, current.ClaimedBy, nowStr); err != nil {
 			return err
+		}
+		if opts.attemptOutcome != "" {
+			if err := updateLaunchAttempt(ctx, conn, jobID, LaunchAttemptResult{
+				Nonce: ClaimNonce(current.ClaimedBy), Outcome: opts.attemptOutcome}); err != nil {
+				return err
+			}
 		}
 
 		if opts.prepareRetry {

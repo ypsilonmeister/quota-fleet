@@ -50,7 +50,7 @@ func TestLaunchRateLimitRetryKeepsLogAndDropsVerdictLinux(t *testing.T) {
 
 	job := &store.Job{ID: 301, Title: "review", Agent: "claude", Host: "local-linux", Workdir: workdir,
 		Instructions: "review", ChainRunID: runID, ChainSeq: 2, RateLimitRetries: 1}
-	if _, err := a.Launch(ctx, job); err != nil {
+	if _, err := a.Launch(ctx, job, nil); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
 	waitForStatus(t, ctx, a, job, StateExited, 5*time.Second)
@@ -74,7 +74,7 @@ func TestLaunchRateLimitRetryKeepsLogAndDropsVerdictLinux(t *testing.T) {
 	// A first run neither moves the log nor touches verdicts.
 	first := &store.Job{ID: 302, Title: "first", Agent: "claude", Host: "local-linux", Workdir: workdir,
 		Instructions: "x", ChainRunID: runID, ChainSeq: 4}
-	if _, err := a.Launch(ctx, first); err != nil {
+	if _, err := a.Launch(ctx, first, nil); err != nil {
 		t.Fatalf("Launch first: %v", err)
 	}
 	waitForStatus(t, ctx, a, first, StateExited, 5*time.Second)
@@ -98,7 +98,7 @@ func TestLaunchRateLimitRetryWindowsStaging(t *testing.T) {
 	a := NewSSHAdapter(testWindowsFleetConfig(), SSHAdapterOptions{Transport: fake})
 	job := &store.Job{ID: 501, Title: "review", Agent: "codex", Host: "home-win", Workdir: `C:\w\shared`,
 		Instructions: "review", ChainRunID: "0f8fad5b-d9cb-469f-a165-70867728950e", ChainSeq: 2, RateLimitRetries: 2}
-	if _, err := a.Launch(ctx, job); err != nil {
+	if _, err := a.Launch(ctx, job, nil); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
 	var stage string
@@ -149,7 +149,7 @@ func TestLaunchRateLimitRetryWindowsPrepFailureStopsLaunch(t *testing.T) {
 	a := NewSSHAdapter(testWindowsFleetConfig(), SSHAdapterOptions{Transport: fake})
 	job := &store.Job{ID: 502, Title: "review", Agent: "codex", Host: "home-win", Workdir: `C:\w\shared`,
 		Instructions: "review", ChainRunID: "0f8fad5b-d9cb-469f-a165-70867728950e", ChainSeq: 2, RateLimitRetries: 1}
-	_, err := a.Launch(ctx, job)
+	_, err := a.Launch(ctx, job, nil)
 	if err == nil || !strings.Contains(err.Error(), "remove stale verdict failed") {
 		t.Fatalf("Launch err = %v, want the staging failure", err)
 	}
@@ -247,7 +247,7 @@ func TestLaunchRateLimitRetryWindowsCheckFailureStopsLaunch(t *testing.T) {
 			a := NewSSHAdapter(testWindowsFleetConfig(), SSHAdapterOptions{Transport: fake})
 			job := &store.Job{ID: 503, Title: "review", Agent: "codex", Host: "home-win", Workdir: `C:\w\shared`,
 				Instructions: "review", ChainRunID: "0f8fad5b-d9cb-469f-a165-70867728950e", ChainSeq: 2, RateLimitRetries: 1}
-			_, err := a.Launch(ctx, job)
+			_, err := a.Launch(ctx, job, nil)
 			if !staged {
 				t.Fatal("staging command was not run")
 			}

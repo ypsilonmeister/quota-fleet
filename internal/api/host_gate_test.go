@@ -59,7 +59,7 @@ func TestHostGatePauseClaimAndResolveAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.BeginLaunch(ctx, j); err != nil {
+	if err := st.BeginLaunch(ctx, j, store.LaunchAttemptInput{}); err != nil {
 		t.Fatal(err)
 	}
 	check(http.MethodPost, path+"/reset", "operate-token", nil, http.StatusConflict)

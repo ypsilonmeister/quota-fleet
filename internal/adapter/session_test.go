@@ -104,7 +104,7 @@ func TestManagedResumeModelMatchesRecord(t *testing.T) {
 		r := newSessionRun(t, tc.agent, `echo "$*" > "$FAKE_STATE/args"`+"\n", nil)
 		r.cfg.Agents[tc.agent] = config.AgentConfig{Resume: tc.resume}
 		job := resumeJob(tc.agent)
-		info, err := r.a.Launch(context.Background(), job)
+		info, err := r.a.Launch(context.Background(), job, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func TestResumeOptionsPrecedeQuotedResumeFlag(t *testing.T) {
 		r.cfg.Agents["claude"] = config.AgentConfig{Resume: "claude -p " + flag + " {session_id}"}
 		job := resumeJob("claude")
 		job.Effort = "high"
-		if _, err := r.a.Launch(context.Background(), job); err != nil {
+		if _, err := r.a.Launch(context.Background(), job, nil); err != nil {
 			t.Fatal(err)
 		}
 		waitForStatus(t, context.Background(), r.a, job, StateExited, 10*time.Second)
@@ -201,7 +201,7 @@ func TestManagedResumeKeepsQuotedArguments(t *testing.T) {
 		r := newSessionRun(t, tc.agent, `printf '%s\n' "$@" > "$FAKE_STATE/args"`+"\n", nil)
 		r.cfg.Agents[tc.agent] = config.AgentConfig{Resume: tc.resume}
 		job := resumeJob(tc.agent)
-		if _, err := r.a.Launch(context.Background(), job); err != nil {
+		if _, err := r.a.Launch(context.Background(), job, nil); err != nil {
 			t.Fatal(err)
 		}
 		waitForStatus(t, context.Background(), r.a, job, StateExited, 10*time.Second)
@@ -299,7 +299,7 @@ func newSessionRun(t *testing.T, agent, script string, env map[string]string) *s
 func (r *sessionRun) run(job *store.Job) Evidence {
 	r.t.Helper()
 	ctx := context.Background()
-	if _, err := r.a.Launch(ctx, job); err != nil {
+	if _, err := r.a.Launch(ctx, job, nil); err != nil {
 		r.t.Fatal(err)
 	}
 	waitForStatus(r.t, ctx, r.a, job, StateExited, 10*time.Second)

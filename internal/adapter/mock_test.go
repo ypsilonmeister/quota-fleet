@@ -29,7 +29,7 @@ func TestMockAdapterLifecycleAndErrors(t *testing.T) {
 	if err := m.PrepareWorkdir(ctx, job); err != nil {
 		t.Fatalf("PrepareWorkdir: %v", err)
 	}
-	info, err := m.Launch(ctx, job)
+	info, err := m.Launch(ctx, job, nil)
 	if err != nil || info.PID <= 0 || info.SessionID == "" {
 		t.Fatalf("Launch = (%+v, %v)", info, err)
 	}
@@ -61,13 +61,13 @@ func TestMockAdapterLifecycleAndErrors(t *testing.T) {
 
 	job3 := &store.Job{ID: 3, Title: "launch fail"}
 	m.SetJobBehavior(job3.ID, MockBehavior{LaunchErr: launchErr})
-	if _, err := m.Launch(ctx, job3); !errors.Is(err, launchErr) {
+	if _, err := m.Launch(ctx, job3, nil); !errors.Is(err, launchErr) {
 		t.Fatalf("Launch err = %v, want %v", err, launchErr)
 	}
 
 	job4 := &store.Job{ID: 4, Title: "forced missing"}
 	m.SetJobBehavior(job4.ID, MockBehavior{ForceMissing: true})
-	if _, err := m.Launch(ctx, job4); err != nil {
+	if _, err := m.Launch(ctx, job4, nil); err != nil {
 		t.Fatalf("Launch job4: %v", err)
 	}
 	if st, err := m.Status(ctx, job4); err != nil || st.State != StateMissing {
@@ -89,7 +89,7 @@ func TestMockAdapterConcurrentSafety(t *testing.T) {
 			defer wg.Done()
 			job := &store.Job{ID: id, Title: "concurrent"}
 			_ = m.PrepareWorkdir(ctx, job)
-			_, _ = m.Launch(ctx, job)
+			_, _ = m.Launch(ctx, job, nil)
 			for p := 0; p < 4; p++ {
 				_, _ = m.Status(ctx, job)
 			}

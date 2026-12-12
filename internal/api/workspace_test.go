@@ -109,7 +109,7 @@ func TestWorkspaceBodylessResetAllowsReclaim(t *testing.T) {
 	if err != nil || !ok || claim.ID != job.ID || claim.WorkspaceHoldID == "" {
 		t.Fatalf("initial claim = %+v, %v, %v", claim, ok, err)
 	}
-	if err := st.BeginLaunch(ctx, claim); err != nil {
+	if err := st.BeginLaunch(ctx, claim, store.LaunchAttemptInput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.AcknowledgeLaunch(ctx, claim); err != nil {

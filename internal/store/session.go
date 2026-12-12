@@ -18,6 +18,8 @@ type JobSessionOutcome struct {
 	ClearSession bool
 	// LaunchedModel, when not nil, replaces the launch-time model record.
 	LaunchedModel *string
+	// Attempt, when set, updates the launch_attempts row in the same transaction.
+	Attempt *LaunchAttemptResult
 }
 
 // RecordJobSession writes outcome in one update, only while job's claim still owns the job,
@@ -42,8 +44,16 @@ func (s *Store) RecordJobSession(ctx context.Context, job *Job, outcome JobSessi
 		sets = append(sets, "launched_model = ?")
 		args = append(args, next.LaunchedModel)
 	}
-	if len(sets) == 0 {
+	if len(sets) == 0 && outcome.Attempt == nil {
 		return nil
+	}
+	if len(sets) == 0 {
+		return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+			if err := verifyHostClaim(ctx, conn, job); err != nil {
+				return err
+			}
+			return updateLaunchAttempt(ctx, conn, job.ID, *outcome.Attempt)
+		})
 	}
 	sets = append(sets, "updated_at = ?")
 	args = append(args, formatTime(time.Now().UTC()), job.ID, job.ClaimedBy)
@@ -51,9 +61,14 @@ func (s *Store) RecordJobSession(ctx context.Context, job *Job, outcome JobSessi
 		if err := verifyHostClaim(ctx, conn, job); err != nil {
 			return err
 		}
-		_, err := conn.ExecContext(ctx, `UPDATE jobs SET `+strings.Join(sets, ", ")+
-			` WHERE id = ? AND status = 'claimed' AND claimed_by = ?`, args...)
-		return err
+		if _, err := conn.ExecContext(ctx, `UPDATE jobs SET `+strings.Join(sets, ", ")+
+			` WHERE id = ? AND status = 'claimed' AND claimed_by = ?`, args...); err != nil {
+			return err
+		}
+		if outcome.Attempt != nil {
+			return updateLaunchAttempt(ctx, conn, job.ID, *outcome.Attempt)
+		}
+		return nil
 	})
 	if err == nil {
 		*job = next

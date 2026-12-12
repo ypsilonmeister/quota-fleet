@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -26,6 +25,5 @@ func attemptDirName(job *store.Job) string {
 
 // claimDigest identifies an attempt by its claim token without writing the token itself.
 func claimDigest(job *store.Job) string {
-	digest := sha256.Sum256([]byte(job.ClaimedBy))
-	return fmt.Sprintf("%x", digest[:16])
+	return store.ClaimNonce(job.ClaimedBy)
 }

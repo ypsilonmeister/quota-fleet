@@ -98,7 +98,7 @@ exit "${code:-0}"
 	}
 
 	// Launch job 1 and wait until it exits cleanly.
-	info1, err := a.Launch(ctx, job1)
+	info1, err := a.Launch(ctx, job1, nil)
 	if err != nil {
 		t.Fatalf("Launch job1: %v", err)
 	}
@@ -112,7 +112,7 @@ exit "${code:-0}"
 	}
 
 	// Launch job 2 in the SAME workdir and wait until it exits with code 7.
-	info2, err := a.Launch(ctx, job2)
+	info2, err := a.Launch(ctx, job2, nil)
 	if err != nil {
 		t.Fatalf("Launch job2: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestStatusDoesNotMisidentifyOtherJobRunningInSameWorkdirLinux(t *testing.T)
 		Workdir:      sharedWorkdir,
 		Instructions: "stay alive",
 	}
-	info, err := a.Launch(ctx, runningJob)
+	info, err := a.Launch(ctx, runningJob, nil)
 	if err != nil {
 		t.Fatalf("Launch runningJob: %v", err)
 	}
@@ -623,11 +623,11 @@ func TestPerJobRunArtifactsAndStatusIsolationWindows(t *testing.T) {
 	a := NewSSHAdapter(cfg, SSHAdapterOptions{Transport: fake})
 
 	// Launch job 1 then job 2 in the exact same workdir.
-	info1, err := a.Launch(ctx, job1)
+	info1, err := a.Launch(ctx, job1, nil)
 	if err != nil {
 		t.Fatalf("Launch job1: %v", err)
 	}
-	info2, err := a.Launch(ctx, job2)
+	info2, err := a.Launch(ctx, job2, nil)
 	if err != nil {
 		t.Fatalf("Launch job2: %v", err)
 	}

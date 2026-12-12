@@ -36,8 +36,11 @@ func setHostAttempt(ctx context.Context, conn *sql.Conn, jobID int64, token, pha
 	return err
 }
 
-func (s *Store) BeginLaunch(ctx context.Context, job *Job) error {
-	tracked := s.protectLaunch() || job.WorkspaceHoldID != ""
+// BeginLaunch records the launch intent of job's claim and, in the same transaction, the
+// planned attempt (Issue #177). A fenced attempt (the launcher implements the launch
+// fencing of docs/22) is always tracked, so its intent is never reset on a guess.
+func (s *Store) BeginLaunch(ctx context.Context, job *Job, attempt LaunchAttemptInput) error {
+	tracked := attempt.Fenced || s.protectLaunch() || job.WorkspaceHoldID != ""
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
 		if err := verifyHostClaim(ctx, conn, job); err != nil {
 			return err
@@ -54,15 +57,18 @@ func (s *Store) BeginLaunch(ctx context.Context, job *Job) error {
 			_, err := s.cancelClaimedChainJobTx(ctx, conn, changes, job.ID, job.ClaimedBy, status, formatTime(time.Now()))
 			return err
 		}
-		attempt, err := readHostAttempt(ctx, conn, job)
+		prev, err := readHostAttempt(ctx, conn, job)
 		if err != nil {
 			return err
 		}
-		if attempt.phase != "" && attempt.phase != "preparing" {
+		if prev.phase != "" && prev.phase != "preparing" {
 			return ErrConflict
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE jobs SET launched_model = '' WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
 			job.ID, job.ClaimedBy); err != nil {
+			return err
+		}
+		if err := insertLaunchAttempt(ctx, conn, job.ID, attempt, time.Now().UTC()); err != nil {
 			return err
 		}
 		return setHostAttempt(ctx, conn, job.ID, job.ClaimedBy, "intent", tracked)
@@ -188,11 +194,13 @@ func (s *Store) ResetMissing(ctx context.Context, job *Job, phase string, pidSto
 	return s.resetClaim(ctx, job.ID, resetOptions{token: job.ClaimedBy, expectedPhase: &phase, confirmedStopped: pidStopped})
 }
 
+// ResolveStoppedClaim resets the claim on an operator's declaration that its attempt is
+// stopped. The attempt row of the claim records outcome=operator_stopped (Issue #177).
 func (s *Store) ResolveStoppedClaim(ctx context.Context, jobID int64, token string) (*Job, error) {
 	if token == "" {
 		return nil, ErrInvalidInput
 	}
-	return s.resetClaim(ctx, jobID, resetOptions{token: token, confirmedStopped: true})
+	return s.resetClaim(ctx, jobID, resetOptions{token: token, confirmedStopped: true, attemptOutcome: AttemptOutcomeOperatorStopped})
 }
 
 func recordPreparationFailure(ctx context.Context, conn *sql.Conn, job *Job, repair bool, now time.Time) error {

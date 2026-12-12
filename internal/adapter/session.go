@@ -266,6 +266,14 @@ func (l *linuxLauncher) collectSessionRecords(ctx context.Context, host config.H
 	if ev.LaunchRecord != LaunchRecordOK {
 		return nil
 	}
+	if ev.LaunchMode == LaunchModeFallback {
+		p := shellPath(joinRemotePath(runDir, rejectedLogFileName))
+		rej, err := l.transport.Run(ctx, host, fmt.Sprintf("if [ -f %s ]; then exit 0; else exit 42; fi", p))
+		if err != nil {
+			return fmt.Errorf("collect %s: %w", rejectedLogFileName, err)
+		}
+		ev.RejectedLog = rej.ExitCode == 0
+	}
 	res, err = read(sessionFileName)
 	if err != nil {
 		return err

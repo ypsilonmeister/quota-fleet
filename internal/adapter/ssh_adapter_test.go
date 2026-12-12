@@ -216,7 +216,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Instructions: "\xef\xbb\xbf日本語の指示文\r\nテストを通してね",
 		}
 
-		info, err := a.Launch(ctx, job)
+		info, err := a.Launch(ctx, job, nil)
 		if err != nil {
 			t.Fatalf("Launch claude: %v", err)
 		}
@@ -280,7 +280,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Instructions: "Review the diff carefully.",
 		}
 
-		info, err := a.Launch(ctx, job)
+		info, err := a.Launch(ctx, job, nil)
 		if err != nil {
 			t.Fatalf("Launch codex: %v", err)
 		}
@@ -322,7 +322,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Instructions: "Run in plain non-git workdir.",
 		}
 
-		if _, err := a.Launch(ctx, job); err != nil {
+		if _, err := a.Launch(ctx, job, nil); err != nil {
 			t.Fatalf("Launch codex builtin default: %v", err)
 		}
 
@@ -352,7 +352,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Instructions: "Summarize changes with $HOME and 'quotes'.",
 		}
 
-		if _, err := a.Launch(ctx, job); err != nil {
+		if _, err := a.Launch(ctx, job, nil); err != nil {
 			t.Fatalf("Launch agy: %v", err)
 		}
 
@@ -395,7 +395,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Instructions: "Check tests.",
 		}
 
-		if _, err := a.Launch(ctx, job); err != nil {
+		if _, err := a.Launch(ctx, job, nil); err != nil {
 			t.Fatalf("Launch agy with model: %v", err)
 		}
 
@@ -429,7 +429,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Workdir:      "~/agent-work/job-14",
 			Instructions: "hello",
 		}
-		if _, err := a.Launch(ctx, agyJob); err != nil {
+		if _, err := a.Launch(ctx, agyJob, nil); err != nil {
 			t.Fatalf("Launch agy stdin override: %v", err)
 		}
 		_, agyRunSh := extractBase64Payloads(t, fake.Calls()[0].Command)
@@ -447,7 +447,7 @@ func TestSSHAdapterLaunchDriversAndCodexTrap(t *testing.T) {
 			Model:        "claude-sonnet-4-6",
 			Instructions: "hello",
 		}
-		if _, err := a.Launch(ctx, claudeJob); err != nil {
+		if _, err := a.Launch(ctx, claudeJob, nil); err != nil {
 			t.Fatalf("Launch claude argument override: %v", err)
 		}
 		_, claudeRunSh := extractBase64Payloads(t, fake.Calls()[2].Command)
@@ -623,7 +623,7 @@ func TestSSHAdapterSandboxFlagPolicy(t *testing.T) {
 			fake.OnContains("setsid nohup", CommandResult{Stdout: "1234\n"}, nil)
 			a := NewSSHAdapter(cfg, SSHAdapterOptions{Transport: fake})
 
-			if _, err := a.Launch(ctx, tc.job); err != nil {
+			if _, err := a.Launch(ctx, tc.job, nil); err != nil {
 				t.Fatalf("Launch: %v", err)
 			}
 			_, runSh := extractBase64Payloads(t, fake.Calls()[0].Command)
@@ -807,7 +807,7 @@ func TestSSHAdapterUnsupportedOSReturnsError(t *testing.T) {
 	if err := a.PrepareWorkdir(ctx, bsdJob); !errors.Is(err, ErrUnsupportedOS) {
 		t.Errorf("PrepareWorkdir(freebsd) = %v, want ErrUnsupportedOS", err)
 	}
-	if _, err := a.Launch(ctx, bsdJob); !errors.Is(err, ErrUnsupportedOS) {
+	if _, err := a.Launch(ctx, bsdJob, nil); !errors.Is(err, ErrUnsupportedOS) {
 		t.Errorf("Launch(freebsd) = %v, want ErrUnsupportedOS", err)
 	}
 	if _, err := a.Status(ctx, bsdJob); !errors.Is(err, ErrUnsupportedOS) {
@@ -938,7 +938,7 @@ func TestSSHAdapterLaunchRecordsPinnedModel(t *testing.T) {
 				Agent:        tc.agent,
 				Model:        tc.model,
 				Instructions: "hi",
-			})
+			}, nil)
 			if err != nil {
 				t.Fatalf("Launch: %v", err)
 			}
