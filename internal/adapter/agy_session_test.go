@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,23 +161,44 @@ func TestAgyBuiltinResumeFallback(t *testing.T) {
 	}
 }
 
-func TestSingleScanLineRunScriptUnchangedShape(t *testing.T) {
+// The N=1 run.sh must be byte-identical to the Issue #176 script (golden).
+func TestSingleScanLineRunScriptGolden(t *testing.T) {
 	d := resumeDriver(t, "codex", "linux", config.AgentConfig{})
-	script := buildRunScript("/w", "/w/r", d, runPlan{claim: "c", command: "x", resume: true, fallbackCommand: "y", sessionID: testSessionID})
-	if !strings.Contains(script, "awk 'NF { l = $0 } END { print l }'") || strings.Contains(script, "tail -n") {
-		t.Fatalf("codex run.sh changed:\n%s", script)
+	script := buildRunScript("/w", "/w/r", d, runPlan{claim: "c", command: "CMD", resume: true, fallbackCommand: "FB", sessionID: testSessionID, pinned: true})
+	want := `if [ "$rc" -eq 1 ] && [ -f '/w/r/agent.start' ]; then
+last=$(tr -d '\r' < '/w/r/agent.log' | awk 'NF { l = $0 } END { print l }')
+case "$last" in
+'Error: thread/resume: thread/resume failed: no rollout found for thread id '*'` + testSessionID + `'*)
+if qf_launch fallback pinned; then
+mv -f '/w/r/agent.log' '/w/r/agent.resume-rejected.log'
+true > '/w/r/agent.start'
+FB
+rc=$?
+fi
+;;
+esac
+fi
+`
+	if !strings.Contains(script, want) {
+		t.Fatalf("N=1 run.sh changed:\n%s", script)
 	}
 }
 
-func TestAgyPrimaryCaptureSkipsZeroTurnError(t *testing.T) {
+func TestAgyPrimaryCaptureZeroTurnError(t *testing.T) {
 	const id = "aaaaaaaa-2222-3333-4444-555555555555"
-	for _, tc := range []struct{ name, line, want string }{
-		{"zero turns", `{"conversation_id":"` + id + `","status":"ERROR","num_turns":0}`, ""},
-		{"later turns", `{"conversation_id":"` + id + `","status":"ERROR","num_turns":3}`, id},
-		{"ok", `{"conversation_id":"` + id + `","status":"OK","num_turns":0}`, id},
+	js := func(status string, turns int, extra string) string {
+		return fmt.Sprintf(`echo '{"conversation_id":"%s","status":"%s","num_turns":%d%s}'`, id, status, turns, extra)
+	}
+	rejection := `echo 'error: conversation "` + id + `" not found' >&2; `
+	for _, tc := range []struct{ name, script, want string }{
+		{"zero-turn ERROR with its rejection line", rejection + js("ERROR", 0, ""), ""},
+		{"zero-turn ERROR, usage limit, no rejection line", js("ERROR", 0, `,"error":"RESOURCE_EXHAUSTED"`), id},
+		{"rejection line of another ID", `echo 'error: conversation "bbbbbbbb-2222-3333-4444-555555555555" not found' >&2; ` + js("ERROR", 0, ""), id},
+		{"later turns", js("ERROR", 3, ""), id},
+		{"ok", js("OK", 0, ""), id},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newSessionRun(t, "agy", "sleep 0.05\necho '"+tc.line+"'\nexit 1\n", nil)
+			r := newSessionRun(t, "agy", "sleep 0.05\n"+tc.script+"\nexit 1\n", nil)
 			job := resumeJob("agy")
 			job.SessionID, job.SessionSource = "", ""
 			if ev := r.run(job); ev.SessionID != tc.want {

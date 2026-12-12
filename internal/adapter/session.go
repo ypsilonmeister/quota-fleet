@@ -73,20 +73,17 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 		"fi",
 	)
 	if plan.fallbackCommand != "" {
-		lines = append(lines,
-			fmt.Sprintf(`if [ "$rc" -eq 1 ] && [ -f %s ]; then`, startFile),
-		)
-		lines = append(lines, rejectScanLines(driver, plan.sessionID, logFile)...)
-		lines = append(lines,
+		fallback := []string{
 			fmt.Sprintf("if qf_launch %s %s; then", LaunchModeFallback, pin),
 			fmt.Sprintf("mv -f %s %s", logFile, file(rejectedLogFileName)),
-			"true > "+startFile,
+			"true > " + startFile,
 			plan.fallbackCommand,
 			"rc=$?",
 			"fi",
-			"fi",
-			"fi",
-		)
+		}
+		lines = append(lines, fmt.Sprintf(`if [ "$rc" -eq 1 ] && [ -f %s ]; then`, startFile))
+		lines = append(lines, rejectBlock(driver, plan.sessionID, logFile, fallback)...)
+		lines = append(lines, "fi")
 	}
 	if capture := sessionCaptureScript(driver, logFile, startFile); len(capture) > 0 {
 		lines = append(lines, capture...)
@@ -100,34 +97,35 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// rejectScanLines emits the shell that sets qf_hit=1 when the CLI rejected the resumed
+// rejectBlock wraps the fallback lines in the check that the CLI rejected the resumed
 // session: one of the last ResumeRejectScanLines non-empty log lines is the prefix, then
-// the session ID. One line keeps the form of Issue #176.
-func rejectScanLines(driver AgentDriver, sessionID, logFile string) []string {
+// the session ID. One line emits exactly the script of Issue #176.
+func rejectBlock(driver AgentDriver, sessionID, logFile string, fallback []string) []string {
 	pattern := shellQuote(driver.ResumeRejectPrefix) + "*" + shellQuote(sessionID) + "*)"
 	n := driver.ResumeRejectScanLines
 	if n <= 1 {
-		return []string{
+		out := []string{
 			fmt.Sprintf(`last=$(tr -d '\r' < %s | awk 'NF { l = $0 } END { print l }')`, logFile),
-			"qf_hit=",
 			`case "$last" in`,
-			pattern + " qf_hit=1 ;;",
-			"esac",
-			`if [ -n "$qf_hit" ]; then`,
+			pattern,
 		}
+		out = append(out, fallback...)
+		return append(out, ";;", "esac")
 	}
-	return []string{
+	out := []string{
 		fmt.Sprintf(`qf_rej=$(tr -d '\r' < %s | awk 'NF' | tail -n %d)`, logFile, n),
 		"qf_hit=",
 		"while IFS= read -r last; do",
 		`case "$last" in`,
 		pattern + " qf_hit=1 ;;",
 		"esac",
-		`done <<QF_REJ_EOF`,
+		"done <<QF_REJ_EOF",
 		"$qf_rej",
 		"QF_REJ_EOF",
 		`if [ -n "$qf_hit" ]; then`,
 	}
+	out = append(out, fallback...)
+	return append(out, "fi")
 }
 
 // sessionCaptureScript sets $qf_sid to the session ID of the run, or "-". It runs in the
@@ -150,9 +148,13 @@ func sessionCaptureScript(driver AgentDriver, logFile, startFile string) []strin
 			// Primary: the CLI reports its conversation in the JSON of its last output line.
 			fmt.Sprintf(`qf_last=$(tr -d '\r' < %s | awk 'NF { l = $0 } END { print l }')`, logFile),
 			`qf_sid=$(printf '%s\n' "$qf_last" | sed -n 's/.*"conversation_id" *: *"\([^"]*\)".*/\1/p' | head -n 1)`,
-			// A run that failed before its first turn (a rejected --conversation) names an
-			// ID that never became a conversation: it is not recorded.
-			`case "$qf_last" in *'"status":"ERROR"'*'"num_turns":0'*|*'"num_turns":0'*'"status":"ERROR"'*) qf_sid= ;; esac`,
+			// A zero-turn ERROR run whose log carries the CLI's rejection of that very ID
+			// (a rejected --conversation) names an ID that never became a conversation.
+			// A zero-turn failure without it (a usage limit before the first turn) keeps
+			// its ID: the conversation exists.
+			`case "$qf_last" in *'"status":"ERROR"'*'"num_turns":0'*|*'"num_turns":0'*'"status":"ERROR"'*)`,
+			fmt.Sprintf(`if [ -n "$qf_sid" ] && tr -d '\r' < %s | grep -F -q "error: conversation \"$qf_sid\""; then qf_sid=; fi ;;`, logFile),
+			`esac`,
 			`printf '%s\n' "$qf_sid" | ` + isUUID + ` || qf_sid=-`,
 			// Fallback: exactly one conversation written since the CLI started. Another
 			// conversation of the same account makes it ambiguous, so none is taken.
