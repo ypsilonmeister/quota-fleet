@@ -130,10 +130,17 @@ Linux ワーカーでは、試行（attempt）ごとに専用ディレクトリ�
   終了を待たずに進む。
 - **ログ**: 各 attempt のログは `attempts/<nonce>/agent.log`（先頭行 `quota-fleet: launch <nonce>`）。
   Linux では `agent.retry-<n>.log` への退避をしない。Windows は従来のまま。
-- **制限**: Windows のフェンシングは対象外（`fenced=0` で従来の挙動）。観測・取り消しは現在の
-  `hosts.<h>.ssh` で接続するため、claim 中のジョブがあるホストの `ssh` を変えない。
-  endpoint／アカウントの束縛（`endpoint_changed`）と agy の FD サンプラーは後続の変更で入る。
-
+- **制限**: Windows のフェンシングは対象外（`fenced=0` で従来の挙動）。
+- **実行先の束縛（Issue #177 段階6）**: attempt は起動時の接続先（`launch_attempts.binding_json` の
+  `transport` / `ssh` / `os` / `workdir`）に束縛される。その claim の attempt 行があるあいだ、
+  観測・取り消し・停止記録・kill・ログ閲覧（`Status`、`CollectEvidence`、`RevokeAttempt`、
+  `MarkStopped`、`RecordAttemptPID`、`FileAccessFor`、`ReadJobLog`）はスナップショットの接続先を使う。
+  鍵・known_hosts・proxy などの認証情報は常に現在の設定から読むので、
+  鍵の入れ替えは束縛に影響しない。claim 直後で `BeginLaunch` 前（`PrepareWorkdir` / `PlanLaunch`）は
+  現在の設定で解決し、reset 後（claim なし）のログ閲覧は最新 attempt のスナップショットを使う。
+  読み取りに失敗した操作はエラーで返り、現在の設定に黙って落ちない。`hosts.<h>.ssh` を変えて
+  fleet を再起動しても、実行中の attempt は元の接続先で観測が続き、`endpoint_changed` が attempt ごとに
+  1回通知される。次の attempt は現在の設定で計画する。
 ## 運用 API
 
 | 操作 | スコープ | 結果 |
