@@ -152,9 +152,11 @@ func sessionCaptureScript(driver AgentDriver, logFile, startFile string) []strin
 			// (a rejected --conversation) names an ID that never became a conversation.
 			// A zero-turn failure without it (a usage limit before the first turn) keeps
 			// its ID: the conversation exists.
-			`case "$qf_last" in *'"status":"ERROR"'*'"num_turns":0'*|*'"num_turns":0'*'"status":"ERROR"'*)`,
-			fmt.Sprintf(`if [ -n "$qf_sid" ] && tr -d '\r' < %s | grep -F -q "error: conversation \"$qf_sid\""; then qf_sid=; fi ;;`, logFile),
-			`esac`,
+			fmt.Sprintf(`if [ -n "$qf_sid" ] && [ -n %s ]; then`, shellQuote(driver.ResumeRejectPrefix)),
+			`if printf '%s\n' "$qf_last" | grep -E -q '"status" *: *"ERROR"' && printf '%s\n' "$qf_last" | grep -E -q '"num_turns" *: *0 *[,}]'; then`,
+			fmt.Sprintf(`if tr -d '\r' < %s | grep -F -q -e %s"\"$qf_sid\""; then qf_sid=; fi`, logFile, shellQuote(driver.ResumeRejectPrefix)),
+			`fi`,
+			`fi`,
 			`printf '%s\n' "$qf_sid" | ` + isUUID + ` || qf_sid=-`,
 			// Fallback: exactly one conversation written since the CLI started. Another
 			// conversation of the same account makes it ambiguous, so none is taken.

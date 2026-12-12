@@ -195,6 +195,8 @@ func TestAgyPrimaryCaptureZeroTurnError(t *testing.T) {
 		{"zero-turn ERROR, usage limit, no rejection line", js("ERROR", 0, `,"error":"RESOURCE_EXHAUSTED"`), id},
 		{"rejection line of another ID", `echo 'error: conversation "bbbbbbbb-2222-3333-4444-555555555555" not found' >&2; ` + js("ERROR", 0, ""), id},
 		{"later turns", js("ERROR", 3, ""), id},
+		{"num_turns 05 is not zero", rejection + `echo '{"conversation_id":"` + id + `","status":"ERROR","num_turns":05}'`, id},
+		{"num_turns 10 is not zero", rejection + js("ERROR", 10, ""), id},
 		{"ok", js("OK", 0, ""), id},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,5 +207,14 @@ func TestAgyPrimaryCaptureZeroTurnError(t *testing.T) {
 				t.Fatalf("session = %q, want %q", ev.SessionID, tc.want)
 			}
 		})
+	}
+}
+
+func TestAgyZeroTurnSkipUsesConfiguredPrefix(t *testing.T) {
+	const id = "aaaaaaaa-2222-3333-4444-555555555555"
+	d := resumeDriver(t, "agy", "linux", config.AgentConfig{ResumeRejectPrefix: "custom: no such chat "})
+	script := buildRunScript("/w", "/w/r", d, runPlan{claim: "c", command: "X"})
+	if !strings.Contains(script, `-e 'custom: no such chat '"\"$qf_sid\""`) || strings.Contains(script, "error: conversation") {
+		t.Fatalf("capture ignores the configured prefix:\n%s", script)
 	}
 }
