@@ -306,6 +306,7 @@ func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job 
 		sessionID:       plan.ResumeSessionID,
 		pinned:          plan.runPinned(),
 		fenced:          true,
+		expectedAccount: plan.ExpectedAccount,
 	})
 	promptB64 := base64.StdEncoding.EncodeToString([]byte(BuildPromptText(job)))
 	scriptB64 := base64.StdEncoding.EncodeToString([]byte(runScript))

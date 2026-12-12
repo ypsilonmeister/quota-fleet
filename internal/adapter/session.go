@@ -32,6 +32,9 @@ type runPlan struct {
 	// lifetime in seconds). Production leaves them zero.
 	procRoot   string
 	samplerMax int
+	// expectedAccount is the account fingerprint of the session being resumed. When run.sh
+	// computes another one it starts the fallback invocation instead of the resume.
+	expectedAccount string
 }
 
 // BuildRunScript generates the POSIX shell wrapper script (run.sh) that sets per-host env vars,
@@ -62,6 +65,8 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 
 	capture := sessionCaptureScript(driver, logFile, startFile, plan.candidate(runDir))
 	sampler := samplerEnabled(driver, plan, capture)
+	// The account fingerprint is recorded for the runs of capturing drivers (fenced attempts).
+	account := plan.fenced && len(capture) > 0
 	lines := []string{"#!/bin/sh", "set -u", "qf_home=${HOME:?}"}
 	lines = append(lines, formatEnvExports(driver.Env)...)
 	lines = append(lines,
@@ -82,55 +87,85 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 			fmt.Sprintf("echo %s >> %s", shellQuote("quota-fleet: launch "+plan.claim), logFile),
 		)
 	}
+	if account {
+		lines = append(lines, accountFingerprintLines(driver)...)
+	}
 	if sampler {
 		lines = append(lines, samplerPreamble(driver, plan, runDir)...)
 	}
 	lines = append(lines,
 		fmt.Sprintf("rm -f %s %s %s %s %s %s", exitFile, exitTmp, launchFile, launchTmp, sessionFile, sessionTmp),
 		// The launch record is written before each invocation; without it nothing is run.
-		fmt.Sprintf(`qf_launch() { printf '%%s %%s %%s\n' %s "$1" "$2" > %s && mv -f %s %s; }`,
-			shellQuote(plan.claim), launchTmp, launchTmp, launchFile),
-		"if qf_launch "+mode+"; then",
-		"true > "+startFile,
+		qfLaunchFunc(plan, launchTmp, launchFile, account),
 	)
+	// The first invocation: the resume of the plan, or its fresh command.
+	first := []string{"true > " + startFile}
 	if sampler {
-		lines = append(lines, "qf_sampler_start")
+		first = append(first, "qf_sampler_start")
 	}
-	lines = append(lines,
-		plan.command,
-		"rc=$?",
-	)
+	first = append(first, plan.command, "rc=$?")
 	if sampler {
-		lines = append(lines, "qf_sampler_stop")
+		first = append(first, "qf_sampler_stop")
 	}
-	lines = append(lines,
-		"else",
-		"echo 'quota-fleet: cannot record launch provenance; agent not started' >> "+logFile,
-		"rc=1",
-		"fi",
-	)
-	if plan.fallbackCommand != "" {
+	startFirst := func() []string {
+		out := []string{"if qf_launch " + mode + "; then"}
+		out = append(out, first...)
+		return append(out, "else", "echo 'quota-fleet: cannot record launch provenance; agent not started' >> "+logFile, "rc=1", "fi")
+	}
+	switch {
+	case plan.fallbackCommand == "":
+		lines = append(lines, startFirst()...)
+	case !plan.fenced:
+		// The unfenced script of Issue #176, unchanged.
+		lines = append(lines, startFirst()...)
 		fallback := []string{
 			fmt.Sprintf("if qf_launch %s %s; then", LaunchModeFallback, pin),
 			fmt.Sprintf("mv -f %s %s", logFile, file(rejectedLogFileName)),
+			"true > " + startFile,
+			plan.fallbackCommand,
+			"rc=$?",
+			"fi",
 		}
-		if plan.fenced {
-			// The log was moved aside; keep the launch header so the log still names its attempt.
-			fallback = append(fallback, fmt.Sprintf("echo %s >> %s", shellQuote("quota-fleet: launch "+plan.claim), logFile))
-		}
-		fallback = append(fallback, "true > "+startFile)
-		if sampler {
-			// What the rejected invocation showed is not this run's session: start over.
-			fallback = append(fallback, "qf_sampler_start")
-		}
-		fallback = append(fallback, plan.fallbackCommand, "rc=$?")
-		if sampler {
-			fallback = append(fallback, "qf_sampler_stop")
-		}
-		fallback = append(fallback, "fi")
 		lines = append(lines, fmt.Sprintf(`if [ "$rc" -eq 1 ] && [ -f %s ]; then`, startFile))
 		lines = append(lines, rejectBlock(driver, plan.sessionID, logFile, fallback)...)
 		lines = append(lines, "fi")
+	default:
+		// qf_fallback runs the fresh invocation instead of the resume: after the CLI rejected
+		// the session ("rejected": its log is set aside) or before it was even started
+		// because the account is not the session's (the log holds nothing yet).
+		fb := []string{
+			"qf_fallback() {",
+			fmt.Sprintf("if qf_launch %s %s; then", LaunchModeFallback, pin),
+			`if [ "${1:-}" = rejected ]; then`,
+			fmt.Sprintf("mv -f %s %s", logFile, file(rejectedLogFileName)),
+			// The log was moved aside; keep the launch header so the log still names its attempt.
+			fmt.Sprintf("echo %s >> %s", shellQuote("quota-fleet: launch "+plan.claim), logFile),
+			"fi",
+			"true > " + startFile,
+		}
+		if sampler {
+			// What the rejected invocation showed is not this run's session: start over.
+			fb = append(fb, "qf_sampler_start")
+		}
+		fb = append(fb, plan.fallbackCommand, "rc=$?")
+		if sampler {
+			fb = append(fb, "qf_sampler_stop")
+		}
+		fb = append(fb, "else", "echo 'quota-fleet: cannot record launch provenance; agent not started' >> "+logFile, "rc=1", "fi", "}")
+		lines = append(lines, fb...)
+		rejected := []string{`if [ "$rc" -eq 1 ] && [ -f ` + startFile + ` ]; then`}
+		rejected = append(rejected, rejectBlock(driver, plan.sessionID, logFile, []string{"qf_fallback rejected"})...)
+		rejected = append(rejected, "fi")
+		if plan.expectedAccount != "" && account {
+			// Another account than the session's: the session cannot be resumed here.
+			lines = append(lines, fmt.Sprintf(`if [ -n "$qf_acct" ] && [ "$qf_acct" != %s ]; then`, shellQuote(plan.expectedAccount)), "qf_fallback", "else")
+			lines = append(lines, startFirst()...)
+			lines = append(lines, rejected...)
+			lines = append(lines, "fi")
+		} else {
+			lines = append(lines, startFirst()...)
+			lines = append(lines, rejected...)
+		}
 	}
 	if len(capture) > 0 {
 		lines = append(lines, capture...)
@@ -278,9 +313,20 @@ func (l *linuxLauncher) collectSessionRecords(ctx context.Context, host config.H
 		ev.LaunchRecord = LaunchRecordMissing
 	case res.ExitCode == 0:
 		f := strings.Fields(res.Stdout)
+		acct := ""
+		if len(f) == 4 {
+			// The fourth field is the account fingerprint of the worker (stage 6): a record
+			// of the earlier three-field form is as valid.
+			var ok bool
+			if acct, ok = strings.CutPrefix(f[3], "acct="); !ok {
+				break
+			}
+			f = f[:3]
+		}
 		if len(f) != 3 || f[0] != claim {
 			break
 		}
+		ev.AccountFP = acct
 		fresh := (f[1] == LaunchModeFresh || f[1] == LaunchModeFallback) && (f[2] == LaunchPinnedYes || f[2] == LaunchPinnedNo)
 		if !fresh && !(f[1] == LaunchModeResume && f[2] == "-") {
 			break
@@ -439,4 +485,42 @@ func (c candidateRef) agyLines(logFile string) []string {
 		`elif [ "$qf_cand_id" != - ] && [ "$qf_cand_id" != "$qf_sid" ]; then`,
 		fmt.Sprintf(`echo "quota-fleet: session candidate $qf_cand_id differs from reported $qf_sid" >> %s`, logFile),
 		`fi`)
+}
+
+// qfLaunchFunc defines qf_launch, which writes the launch record (agent.launch) before each
+// invocation. A capturing fenced run adds the account fingerprint as a fourth field.
+func qfLaunchFunc(plan runPlan, launchTmp, launchFile string, account bool) string {
+	if account {
+		return fmt.Sprintf(`qf_launch() { printf '%%s %%s %%s acct=%%s\n' %s "$1" "$2" "$qf_acct" > %s && mv -f %s %s; }`,
+			shellQuote(plan.claim), launchTmp, launchTmp, launchFile)
+	}
+	return fmt.Sprintf(`qf_launch() { printf '%%s %%s %%s\n' %s "$1" "$2" > %s && mv -f %s %s; }`,
+		shellQuote(plan.claim), launchTmp, launchTmp, launchFile)
+}
+
+// accountStateDir is the shell expression of the directory the CLI keeps its login and
+// conversations in.
+func accountStateDir(driver AgentDriver) string {
+	switch driver.SessionCapture {
+	case sessionCaptureClaude:
+		return `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`
+	case sessionCaptureCodex:
+		return `"${CODEX_HOME:-$HOME/.codex}"`
+	case sessionCaptureAgy:
+		return agyConversationDir(driver)
+	}
+	return ""
+}
+
+// accountFingerprintLines set $qf_acct: a digest of the user, home and state directory of the
+// worker account the CLI runs as. It is empty when sha256sum is missing (no comparison).
+func accountFingerprintLines(driver AgentDriver) []string {
+	return []string{
+		`qf_acct=`,
+		`if command -v sha256sum >/dev/null 2>&1; then`,
+		`qf_sd=` + accountStateDir(driver),
+		`qf_sdp=$(cd "$qf_sd" 2>/dev/null && pwd -P) || qf_sdp=$qf_sd`,
+		`qf_acct=$(printf '%s|%s|%s' "$(id -u)" "$HOME" "$qf_sdp" | sha256sum | cut -c1-32)`,
+		`fi`,
+	}
 }

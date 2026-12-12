@@ -121,15 +121,7 @@ func samplerFunctions(driver AgentDriver) []string {
 // <conversations>/<UUID>.db open. Descendants (tool runs) inherit the nonce but not the
 // database, and are told apart by their argv as well.
 func agySweep(driver AgentDriver, uuid string) []string {
-	glob := `"$HOME"/.gemini/antigravity-cli/conversations`
-	if g := strings.TrimSpace(driver.SessionLogGlob); g != "" {
-		dir := path.Dir(g)
-		if rest, ok := strings.CutPrefix(dir, "~/"); ok {
-			glob = `"$HOME"/` + rest
-		} else {
-			glob = shellQuote(dir)
-		}
-	}
+	glob := agyConversationDir(driver)
 	return []string{
 		`qf_sweep() {`,
 		`qf_found=`,
@@ -196,4 +188,17 @@ func claudeSweep(driver AgentDriver) []string {
 		`if [ "$qf_n" -gt 1 ]; then qf_found=-; fi`,
 		`}`)
 	return lines
+}
+
+// agyConversationDir is the shell expression of the directory holding agy's conversation
+// databases (the directory part of a configured session_log_glob).
+func agyConversationDir(driver AgentDriver) string {
+	if g := strings.TrimSpace(driver.SessionLogGlob); g != "" {
+		dir := path.Dir(g)
+		if rest, ok := strings.CutPrefix(dir, "~/"); ok {
+			return `"$HOME"/` + rest
+		}
+		return shellQuote(dir)
+	}
+	return `"$HOME"/.gemini/antigravity-cli/conversations`
 }

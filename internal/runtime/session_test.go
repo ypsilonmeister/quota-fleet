@@ -276,7 +276,12 @@ func TestResumeRejectedFallsBackToFreshRun(t *testing.T) {
 			if (done.SessionID == first.SessionID) == tc.forget {
 				t.Fatalf("session ID: first %s, now %s", first.SessionID, done.SessionID)
 			}
-			if rec := e.runFile(job.ID, "agent.launch"); !strings.HasSuffix(strings.TrimSpace(rec), tc.record) {
+			// The record ends with the account fingerprint field (stage 6), which this test does not pin.
+			rec := strings.TrimSpace(e.runFile(job.ID, "agent.launch"))
+			if i := strings.LastIndex(rec, " acct="); i >= 0 {
+				rec = rec[:i]
+			}
+			if !strings.HasSuffix(rec, tc.record) {
 				t.Fatalf("agent.launch = %q, want %q", rec, tc.record)
 			}
 			rejected := e.runFile(job.ID, "agent.resume-rejected.log")
