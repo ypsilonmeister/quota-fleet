@@ -40,6 +40,10 @@ type AgentDriver struct {
 	// ResumeRejectPrefix is the line prefix of the CLI diagnostic that says the session
 	// could not be opened; run.sh then starts a fresh run (Issue #176). Empty disables it.
 	ResumeRejectPrefix string
+	// ResumeRejectScanLines is how many trailing non-empty log lines run.sh checks for
+	// ResumeRejectPrefix (1 when unset). agy prints its rejection on stderr right before
+	// the JSON result line, so it needs 2.
+	ResumeRejectScanLines int
 	// ResumeStdinArg is the trailing argument that makes the built-in resume template read
 	// the prompt from stdin. It is empty for templates configured in fleet.yaml.
 	ResumeStdinArg string
@@ -66,7 +70,9 @@ type defaultDriverSpec struct {
 	forceStdinNoDevNull bool
 	windowsStdinArg     string
 	resumeRejectPrefix  string
-	resumeStdinArg      string
+	// resumeRejectScanLines defaults to 1 when zero.
+	resumeRejectScanLines int
+	resumeStdinArg        string
 	// resumeLinuxOnly keeps the built-in resume template off Windows hosts, which have
 	// no fallback to a fresh run.
 	resumeLinuxOnly bool
@@ -98,12 +104,15 @@ var builtinDriverDefaults = map[string]defaultDriverSpec{
 	"agy": {
 		preflight: "agy --version",
 		launch:    "agy --output-format json --model {model} --print",
-		// No built-in resume template yet (design branch N): how agy rejects an unknown
-		// conversation ID is unverified, so a resume could not fall back to a fresh run.
-		// `agents.agy.resume: agy --output-format json --conversation {session_id} --print`
-		// enables it explicitly.
-		promptStyle:    PromptStyleArgument,
-		sessionCapture: sessionCaptureAgy,
+		// An unknown conversation makes agy exit 1 before any model call, printing
+		// `error: conversation "<ID>" not found` on stderr and then the JSON result
+		// (verified on agy 1.5.29, Issue #177), so run.sh can fall back to a fresh run.
+		resume:                "agy --output-format json --conversation {session_id} --print",
+		resumeRejectPrefix:    "error: conversation ",
+		resumeRejectScanLines: 2,
+		resumeLinuxOnly:       true,
+		promptStyle:           PromptStyleArgument,
+		sessionCapture:        sessionCaptureAgy,
 	},
 }
 
@@ -128,6 +137,7 @@ func ResolveDriver(cfg *config.Config, host config.HostConfig, agentName string)
 			drv.ResumeStdinArg = def.resumeStdinArg
 		}
 		drv.ResumeRejectPrefix = def.resumeRejectPrefix
+		drv.ResumeRejectScanLines = def.resumeRejectScanLines
 		drv.SessionCapture = def.sessionCapture
 		drv.SessionLogGlob = def.sessionLogGlob
 		if def.promptStyle != "" {
@@ -151,6 +161,9 @@ func ResolveDriver(cfg *config.Config, host config.HostConfig, agentName string)
 			}
 			if ac.ResumeRejectPrefix != "" {
 				drv.ResumeRejectPrefix = ac.ResumeRejectPrefix
+			}
+			if ac.ResumeRejectScanLines != 0 {
+				drv.ResumeRejectScanLines = ac.ResumeRejectScanLines
 			}
 			if strings.TrimSpace(ac.SessionLogGlob) != "" {
 				drv.SessionLogGlob = strings.TrimSpace(ac.SessionLogGlob)

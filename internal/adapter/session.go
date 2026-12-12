@@ -75,17 +75,16 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 	if plan.fallbackCommand != "" {
 		lines = append(lines,
 			fmt.Sprintf(`if [ "$rc" -eq 1 ] && [ -f %s ]; then`, startFile),
-			fmt.Sprintf(`last=$(tr -d '\r' < %s | awk 'NF { l = $0 } END { print l }')`, logFile),
-			`case "$last" in`,
-			fmt.Sprintf("%s*%s*)", shellQuote(driver.ResumeRejectPrefix), shellQuote(plan.sessionID)),
+		)
+		lines = append(lines, rejectScanLines(driver, plan.sessionID, logFile)...)
+		lines = append(lines,
 			fmt.Sprintf("if qf_launch %s %s; then", LaunchModeFallback, pin),
 			fmt.Sprintf("mv -f %s %s", logFile, file(rejectedLogFileName)),
 			"true > "+startFile,
 			plan.fallbackCommand,
 			"rc=$?",
 			"fi",
-			";;",
-			"esac",
+			"fi",
 			"fi",
 		)
 	}
@@ -99,6 +98,36 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 		fmt.Sprintf("printf '%%d\\n' \"$rc\" > %s && mv %s %s", exitTmp, exitTmp, exitFile),
 		"exit \"$rc\"")
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// rejectScanLines emits the shell that sets qf_hit=1 when the CLI rejected the resumed
+// session: one of the last ResumeRejectScanLines non-empty log lines is the prefix, then
+// the session ID. One line keeps the form of Issue #176.
+func rejectScanLines(driver AgentDriver, sessionID, logFile string) []string {
+	pattern := shellQuote(driver.ResumeRejectPrefix) + "*" + shellQuote(sessionID) + "*)"
+	n := driver.ResumeRejectScanLines
+	if n <= 1 {
+		return []string{
+			fmt.Sprintf(`last=$(tr -d '\r' < %s | awk 'NF { l = $0 } END { print l }')`, logFile),
+			"qf_hit=",
+			`case "$last" in`,
+			pattern + " qf_hit=1 ;;",
+			"esac",
+			`if [ -n "$qf_hit" ]; then`,
+		}
+	}
+	return []string{
+		fmt.Sprintf(`qf_rej=$(tr -d '\r' < %s | awk 'NF' | tail -n %d)`, logFile, n),
+		"qf_hit=",
+		"while IFS= read -r last; do",
+		`case "$last" in`,
+		pattern + " qf_hit=1 ;;",
+		"esac",
+		`done <<QF_REJ_EOF`,
+		"$qf_rej",
+		"QF_REJ_EOF",
+		`if [ -n "$qf_hit" ]; then`,
+	}
 }
 
 // sessionCaptureScript sets $qf_sid to the session ID of the run, or "-". It runs in the
@@ -119,7 +148,11 @@ func sessionCaptureScript(driver AgentDriver, logFile, startFile string) []strin
 		}
 		return []string{
 			// Primary: the CLI reports its conversation in the JSON of its last output line.
-			fmt.Sprintf(`qf_sid=$(tr -d '\r' < %s | awk 'NF { l = $0 } END { print l }' | sed -n 's/.*"conversation_id" *: *"\([^"]*\)".*/\1/p' | head -n 1)`, logFile),
+			fmt.Sprintf(`qf_last=$(tr -d '\r' < %s | awk 'NF { l = $0 } END { print l }')`, logFile),
+			`qf_sid=$(printf '%s\n' "$qf_last" | sed -n 's/.*"conversation_id" *: *"\([^"]*\)".*/\1/p' | head -n 1)`,
+			// A run that failed before its first turn (a rejected --conversation) names an
+			// ID that never became a conversation: it is not recorded.
+			`case "$qf_last" in *'"status":"ERROR"'*'"num_turns":0'*|*'"num_turns":0'*'"status":"ERROR"'*) qf_sid= ;; esac`,
 			`printf '%s\n' "$qf_sid" | ` + isUUID + ` || qf_sid=-`,
 			// Fallback: exactly one conversation written since the CLI started. Another
 			// conversation of the same account makes it ambiguous, so none is taken.

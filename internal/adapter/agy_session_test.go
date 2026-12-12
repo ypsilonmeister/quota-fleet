@@ -14,8 +14,17 @@ func TestAgyDriverDefaults(t *testing.T) {
 	if !strings.Contains(d.Launch, "--output-format json") || d.SessionCapture != sessionCaptureAgy {
 		t.Fatalf("driver = %+v", d)
 	}
-	if d.Resume != "" {
-		t.Fatalf("agy resume must stay off until the rejection form is verified: %q", d.Resume)
+	if !strings.Contains(d.Resume, "--conversation {session_id}") || d.ResumeRejectPrefix != "error: conversation " || d.ResumeRejectScanLines != 2 {
+		t.Fatalf("agy resume defaults: %+v", d)
+	}
+	if w := resumeDriver(t, "agy", "windows", config.AgentConfig{}); w.Resume != "" {
+		t.Fatalf("agy resume on windows: %q", w.Resume)
+	}
+	if c := resumeDriver(t, "codex", "linux", config.AgentConfig{}); c.ResumeRejectScanLines > 1 {
+		t.Fatalf("codex scan lines = %d", c.ResumeRejectScanLines)
+	}
+	if o := resumeDriver(t, "agy", "linux", config.AgentConfig{ResumeRejectScanLines: 4}); o.ResumeRejectScanLines != 4 {
+		t.Fatalf("override = %d", o.ResumeRejectScanLines)
 	}
 	for _, flag := range []string{"--conversation", "--resume", "-r"} {
 		found := false
@@ -107,5 +116,72 @@ func TestAgyConversationIDQuotedInResponse(t *testing.T) {
 	job.SessionID, job.SessionSource = "", ""
 	if ev := r.run(job); ev.SessionID != real {
 		t.Fatalf("session = %q, want %q", ev.SessionID, real)
+	}
+}
+
+func TestAgyBuiltinResumeFallback(t *testing.T) {
+	const freshID = "99999999-2222-3333-4444-555555555555"
+	const otherID = "cccccccc-2222-3333-4444-555555555555"
+	rej := func(id string) string { return `echo 'error: conversation "` + id + `" not found' >&2` }
+	js := func(id string) string {
+		return `echo '{"conversation_id":"` + id + `","status":"ERROR","response":"","num_turns":0,"finished_reason":"error"}'`
+	}
+	for _, tc := range []struct {
+		name, resume string
+		fallback     bool
+		exit         string
+	}{
+		{"stderr line then json", rej(testSessionID) + "; " + js(testSessionID) + "; exit 1", true, "0"},
+		{"json then stderr line", js(testSessionID) + "; " + rej(testSessionID) + "; exit 1", true, "0"},
+		{"other id", rej(otherID) + "; " + js(otherID) + "; exit 1", false, "1"},
+		{"exit 0", rej(testSessionID) + "; " + js(testSessionID) + "; exit 0", false, "0"},
+		{"rejection three lines back", rej(testSessionID) + "; echo a; echo b; exit 1", false, "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSessionRun(t, "agy", `case "$*" in *--conversation*) `+tc.resume+` ;; *) echo '{"conversation_id":"`+freshID+`","status":"OK","response":"x","num_turns":1}' ;; esac
+`, nil)
+			job := resumeJob("agy")
+			ev := r.run(job)
+			exit, _ := os.ReadFile(filepath.Join(r.runDir(job), "agent.exit"))
+			if strings.TrimSpace(string(exit)) != tc.exit {
+				t.Fatalf("agent.exit = %q, want %s", exit, tc.exit)
+			}
+			_, err := os.Stat(filepath.Join(r.runDir(job), "agent.resume-rejected.log"))
+			if (err == nil) != tc.fallback {
+				t.Fatalf("rejected log: %v, fallback=%v", err, tc.fallback)
+			}
+			if tc.fallback && (ev.LaunchMode != LaunchModeFallback || ev.SessionID != freshID) {
+				t.Fatalf("evidence: %+v", ev)
+			}
+			if !tc.fallback && ev.SessionID == testSessionID {
+				t.Fatalf("rejected ID recorded: %+v", ev)
+			}
+		})
+	}
+}
+
+func TestSingleScanLineRunScriptUnchangedShape(t *testing.T) {
+	d := resumeDriver(t, "codex", "linux", config.AgentConfig{})
+	script := buildRunScript("/w", "/w/r", d, runPlan{claim: "c", command: "x", resume: true, fallbackCommand: "y", sessionID: testSessionID})
+	if !strings.Contains(script, "awk 'NF { l = $0 } END { print l }'") || strings.Contains(script, "tail -n") {
+		t.Fatalf("codex run.sh changed:\n%s", script)
+	}
+}
+
+func TestAgyPrimaryCaptureSkipsZeroTurnError(t *testing.T) {
+	const id = "aaaaaaaa-2222-3333-4444-555555555555"
+	for _, tc := range []struct{ name, line, want string }{
+		{"zero turns", `{"conversation_id":"` + id + `","status":"ERROR","num_turns":0}`, ""},
+		{"later turns", `{"conversation_id":"` + id + `","status":"ERROR","num_turns":3}`, id},
+		{"ok", `{"conversation_id":"` + id + `","status":"OK","num_turns":0}`, id},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSessionRun(t, "agy", "sleep 0.05\necho '"+tc.line+"'\nexit 1\n", nil)
+			job := resumeJob("agy")
+			job.SessionID, job.SessionSource = "", ""
+			if ev := r.run(job); ev.SessionID != tc.want {
+				t.Fatalf("session = %q, want %q", ev.SessionID, tc.want)
+			}
+		})
 	}
 }
