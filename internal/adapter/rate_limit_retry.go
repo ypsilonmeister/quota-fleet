@@ -33,24 +33,22 @@ func retryVerdictPath(job *store.Job) (string, error) {
 	return chain.VerdictPath(job.ChainRunID, job.ChainSeq), nil
 }
 
-// linuxRetryPrepCommand returns the shell commands run before staging a rate-limit re-run:
-// the previous agent.log is moved to agent.retry-<n>.log and the chain review verdict of
-// this step is removed. It is "" for a first run.
+// linuxRetryPrepCommand returns the shell command run before staging a rate-limit re-run:
+// the chain review verdict of this step is removed. It is "" when there is nothing to do.
+// The previous log needs no move: every attempt writes its own attempts/<nonce>/agent.log
+// (Issue #177), so agent.retry-<n>.log is only used by the Windows launcher.
 func linuxRetryPrepCommand(workdir, runDir string, job *store.Job) (string, error) {
 	if job.RateLimitRetries <= 0 {
 		return "", nil
 	}
-	logPath := joinRemotePath(runDir, logFileName)
-	keepPath := joinRemotePath(runDir, retryLogName(logFileName, job.RateLimitRetries))
-	cmds := []string{fmt.Sprintf("if [ -f %s ]; then mv -f %s %s; fi", shellPath(logPath), shellPath(logPath), shellPath(keepPath))}
 	verdict, err := retryVerdictPath(job)
 	if err != nil {
 		return "", err
 	}
-	if verdict != "" {
-		cmds = append(cmds, "rm -f "+shellPath(joinRemotePath(workdir, verdict)))
+	if verdict == "" {
+		return "", nil
 	}
-	return strings.Join(cmds, " && "), nil
+	return "rm -f " + shellPath(joinRemotePath(workdir, verdict)), nil
 }
 
 // windowsRetryPrepStatements is the PowerShell counterpart of linuxRetryPrepCommand

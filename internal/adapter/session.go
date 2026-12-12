@@ -25,6 +25,9 @@ type runPlan struct {
 	// pinned says whether the fresh invocation (command, or fallbackCommand on resume)
 	// passes the model.
 	pinned bool
+	// fenced makes run.sh claim the owner marker of its attempt directory before it starts
+	// the CLI, and mark the attempt done after it wrote agent.exit.
+	fenced bool
 }
 
 // BuildRunScript generates the POSIX shell wrapper script (run.sh) that sets per-host env vars,
@@ -59,6 +62,21 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 		fmt.Sprintf("cd %s || exit 1", fleetShellPath(workdir)),
 		"qf_cwd_l=$PWD",
 		"qf_cwd_p=$(pwd -P)",
+	)
+	if plan.fenced {
+		// The start right is taken here, atomically. A fleet that revoked this attempt made
+		// the link first, so a late run.sh never starts the CLI and leaves no agent.exit.
+		lines = append(lines,
+			"qf_a="+fleetShellPath(runDir),
+			`if ln -s run "$qf_a/owner" 2>/dev/null; then :; else`,
+			`echo 'quota-fleet: launch revoked; agent not started' >> "$qf_a/agent.log"`,
+			`: > "$qf_a/revoked-ack"`,
+			"exit 0",
+			"fi",
+			fmt.Sprintf("echo %s >> %s", shellQuote("quota-fleet: launch "+plan.claim), logFile),
+		)
+	}
+	lines = append(lines,
 		fmt.Sprintf("rm -f %s %s %s %s %s %s", exitFile, exitTmp, launchFile, launchTmp, sessionFile, sessionTmp),
 		// The launch record is written before each invocation; without it nothing is run.
 		fmt.Sprintf(`qf_launch() { printf '%%s %%s %%s\n' %s "$1" "$2" > %s && mv -f %s %s; }`,
@@ -92,8 +110,11 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 				shellQuote(plan.claim), sessionTmp, sessionTmp, sessionFile, sessionFile, sessionTmp))
 	}
 	lines = append(lines,
-		fmt.Sprintf("printf '%%d\\n' \"$rc\" > %s && mv %s %s", exitTmp, exitTmp, exitFile),
-		"exit \"$rc\"")
+		fmt.Sprintf("printf '%%d\\n' \"$rc\" > %s && mv %s %s", exitTmp, exitTmp, exitFile))
+	if plan.fenced {
+		lines = append(lines, "true > "+file(doneFileName))
+	}
+	lines = append(lines, "exit \"$rc\"")
 	return strings.Join(lines, "\n") + "\n"
 }
 

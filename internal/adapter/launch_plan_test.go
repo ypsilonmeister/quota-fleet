@@ -88,16 +88,26 @@ func TestEndpointFingerprintIgnoresCredentials(t *testing.T) {
 	}
 }
 
-// T-S2-1: without fencing nothing about the worker side changes: no attempt directory,
-// run.sh in the run directory itself.
-func TestUnfencedLaunchKeepsRunDirLayout(t *testing.T) {
+// A Linux plan is fenced and names the attempt directory; a Windows plan has neither and
+// its launcher is unchanged (T-S2-1).
+func TestPlanLaunchFencingByLauncher(t *testing.T) {
 	r := newSessionRun(t, "codex", "echo ok\n", nil)
 	job := resumeJob("codex")
 	plan, err := r.a.PlanLaunch(context.Background(), job)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Fenced || plan.AttemptDir != "" || r.a.SupportsLaunchFencing(job) {
+	if !plan.Fenced || !r.a.SupportsLaunchFencing(job) ||
+		!strings.HasSuffix(plan.AttemptDir, "/.fleet/runs/700/attempts/"+LaunchNonce(job)) {
 		t.Fatalf("plan = %+v", plan)
+	}
+	win := NewSSHAdapter(testWindowsFleetConfig(), SSHAdapterOptions{Transport: NewFakeTransport()})
+	wjob := &store.Job{ID: 5, Agent: "codex", Host: "home-win", Workdir: `C:\w\shared`, ClaimedBy: "c"}
+	wplan, err := win.PlanLaunch(context.Background(), wjob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wplan.Fenced || wplan.AttemptDir != "" || win.SupportsLaunchFencing(wjob) || wplan.Nonce != LaunchNonce(wjob) {
+		t.Fatalf("windows plan = %+v", wplan)
 	}
 }

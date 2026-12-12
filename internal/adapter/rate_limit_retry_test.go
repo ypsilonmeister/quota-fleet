@@ -46,7 +46,13 @@ func TestLaunchRateLimitRetryKeepsLogAndDropsVerdictLinux(t *testing.T) {
 	verdict := write(".qf-chain/"+runID+"/2/verdict.json", `{"verdict":"approved"}`)
 	otherVerdict := write(".qf-chain/"+runID+"/4/verdict.json", `{"verdict":"changes_needed"}`)
 	partial := write("summary.md", "partial work")
-	write(".fleet/runs/301/agent.log", "OLD_RUN_429_LOG\n")
+	// The log of the interrupted run lives in its own attempt directory and is never moved.
+	oldNonce := store.ClaimNonce("old-claim")
+	write(".fleet/runs/301/attempts/"+oldNonce+"/agent.log", "OLD_RUN_429_LOG\n")
+	if err := os.Symlink("run", filepath.Join(workdir, ".fleet/runs/301/attempts/"+oldNonce+"/owner")); err != nil {
+		t.Fatal(err)
+	}
+	write(".fleet/runs/301/attempts/"+oldNonce+"/done", "")
 
 	job := &store.Job{ID: 301, Title: "review", Agent: "claude", Host: "local-linux", Workdir: workdir,
 		Instructions: "review", ChainRunID: runID, ChainSeq: 2, RateLimitRetries: 1}
@@ -63,9 +69,12 @@ func TestLaunchRateLimitRetryKeepsLogAndDropsVerdictLinux(t *testing.T) {
 			t.Fatalf("%s must be kept: %v", keep, err)
 		}
 	}
-	runDir := filepath.Join(workdir, ".fleet", "runs", "301")
-	if b, err := os.ReadFile(filepath.Join(runDir, "agent.retry-1.log")); err != nil || !strings.Contains(string(b), "OLD_RUN_429_LOG") {
+	runDir := filepath.Join(workdir, ".fleet", "runs", "301", "attempts", store.ClaimNonce(job.ClaimedBy))
+	if b, err := os.ReadFile(filepath.Join(workdir, ".fleet", "runs", "301", "attempts", oldNonce, "agent.log")); err != nil || !strings.Contains(string(b), "OLD_RUN_429_LOG") {
 		t.Fatalf("previous log not kept: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, ".fleet", "runs", "301", "agent.retry-1.log")); !os.IsNotExist(err) {
+		t.Fatalf("Linux no longer archives agent.retry-<n>.log (err=%v)", err)
 	}
 	if b, err := os.ReadFile(filepath.Join(runDir, "agent.log")); err != nil || strings.Contains(string(b), "OLD_RUN_429_LOG") || !strings.Contains(string(b), "NEW_RUN_LOG") {
 		t.Fatalf("agent.log of the re-run = %q %v", b, err)

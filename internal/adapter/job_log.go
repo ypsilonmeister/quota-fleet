@@ -59,11 +59,30 @@ func (l *linuxLauncher) readJobLog(ctx context.Context, host config.HostConfig, 
 	if stream == LogStreamStderr {
 		return JobLogChunk{}, nil
 	}
-	dir, err := linuxRunDir("", job)
+	// The log of an attempt is attempts/<nonce>/agent.log (the link `current` is never
+	// followed: this read refuses symbolic links). A run that began before launch fencing
+	// kept its log in the run directory itself.
+	var rels []string
+	if job.ClaimedBy != "" {
+		if attempt, err := linuxAttemptDir("", job); err == nil {
+			rels = append(rels, attempt+"/"+logFileName)
+		}
+	}
+	legacy, err := linuxRunDir("", job)
 	if err != nil {
 		return JobLogChunk{}, err
 	}
-	rel := dir + "/" + logFileName
+	rels = append(rels, legacy+"/"+logFileName)
+	var chunk JobLogChunk
+	for _, rel := range rels {
+		if chunk, err = l.readJobLogAt(ctx, host, wd, rel, maxBytes); err != nil || chunk.Available {
+			return chunk, err
+		}
+	}
+	return chunk, nil
+}
+
+func (l *linuxLauncher) readJobLogAt(ctx context.Context, host config.HostConfig, wd, rel string, maxBytes int) (JobLogChunk, error) {
 	if isPathDenied(joinRemotePath(wd, rel), host.DenyPaths) {
 		return JobLogChunk{}, ErrDeniedPath
 	}
