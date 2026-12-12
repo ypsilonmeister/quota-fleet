@@ -216,6 +216,30 @@ func TestReconcilerKeepsUnreachableIntentAndReportsStuck(t *testing.T) {
 	}
 }
 
+// T-B1-6 (worker cut off entirely): the status probe itself fails, so the revoke is never
+// reached. The claim is kept, and the stuck report still fires exactly once after three stale periods.
+func TestReconcilerReportsStuckWhenStatusProbeFails(t *testing.T) {
+	beh := lostDetach
+	beh.StatusErr = errors.New("ssh transport error (exit 255): connection timed out")
+	r := newFencedRig(t, beh, 3)
+	r.reconcile()
+	if r.status() != store.StatusClaimed {
+		t.Fatalf("status = %s, want claimed", r.status())
+	}
+	if r.reportKinds()["launch_unconfirmed_stuck"] != 0 {
+		t.Fatal("stuck reported too early")
+	}
+	r.fakeAt = time.Now().UTC().Add(31 * time.Minute)
+	r.reconcile()
+	r.reconcile()
+	if r.reportKinds()["launch_unconfirmed_stuck"] != 1 {
+		t.Fatalf("reports = %v", r.reportKinds())
+	}
+	if r.status() != store.StatusClaimed {
+		t.Fatalf("status = %s, want claimed", r.status())
+	}
+}
+
 // T-B7-2: if the stopped marker cannot be written, the claim is not reset.
 func TestReconcilerKeepsClaimWhenStoppedMarkerFails(t *testing.T) {
 	beh := lostDetach

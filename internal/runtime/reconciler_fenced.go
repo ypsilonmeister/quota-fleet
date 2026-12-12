@@ -173,3 +173,18 @@ func (r *Reconciler) reportLaunchUnconfirmedStuck(ctx context.Context, job *stor
 func isClaimGone(err error) bool {
 	return errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrTokenMismatch) || errors.Is(err, store.ErrLaunchUnconfirmed)
 }
+
+// reportUnreachableIntent covers a worker that cannot be asked at all (the status probe
+// failed) while a fenced attempt has recorded its intent: the revoke is never reached, so the
+// stuck report has to come from here. Other phases and unfenced attempts are left alone.
+func (r *Reconciler) reportUnreachableIntent(ctx context.Context, job *store.Job, phase string, probeErr error, now time.Time) {
+	if phase != "intent" {
+		return
+	}
+	nonce := store.ClaimNonce(job.ClaimedBy)
+	att, err := r.store.LaunchAttempt(ctx, job.ID, nonce)
+	if err != nil || !att.Fenced {
+		return
+	}
+	r.reportLaunchUnconfirmedStuck(ctx, job, nonce, probeErr.Error(), now)
+}
