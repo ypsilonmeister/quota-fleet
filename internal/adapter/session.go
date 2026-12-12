@@ -5,6 +5,7 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -238,4 +239,30 @@ func (l *linuxLauncher) collectSessionRecords(ctx context.Context, host config.H
 		}
 	}
 	return nil
+}
+
+// agyJSONResponse returns the `response` text of agy's JSON output (`--output-format json`)
+// from the last non-empty line of the log tail. Output without a usable response, or with
+// an error field (which rate-limit detection must still see), is left as it is.
+func agyJSONResponse(agent, tail string) (string, bool) {
+	if a := strings.ToLower(strings.TrimSpace(agent)); a != "agy" && a != "gemini" {
+		return "", false
+	}
+	lines := strings.Split(strings.TrimRight(tail, "\r\n \t"), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if !strings.HasPrefix(last, "{") {
+		return "", false
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal([]byte(last), &doc) != nil {
+		return "", false
+	}
+	if _, hasErr := doc["error"]; hasErr {
+		return "", false
+	}
+	var resp string
+	if json.Unmarshal(doc["response"], &resp) != nil || strings.TrimSpace(resp) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(resp), true
 }

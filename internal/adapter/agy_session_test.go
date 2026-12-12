@@ -78,3 +78,34 @@ func TestAgySessionCapture(t *testing.T) {
 }
 
 func fmtScript(format, id string) string { return strings.Replace(format, "%s", id, 1) + "\n" }
+
+func TestAgyJSONResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, tail, want string
+		ok                      bool
+	}{
+		{"response", "agy", "noise\n{\"response\":\"line1\\nline2\",\"conversation_id\":\"x\"}\n", "line1\nline2", true},
+		{"error field kept raw", "agy", `{"response":"x","error":"RESOURCE_EXHAUSTED"}`, "", false},
+		{"no response", "agy", `{"conversation_id":"x"}`, "", false},
+		{"plain text", "agy", "something failed", "", false},
+		{"other agent", "claude", `{"response":"x"}`, "", false},
+		{"not last line", "agy", "{\"response\":\"x\"}\ntrailing", "", false},
+	} {
+		got, ok := agyJSONResponse(tc.agent, tc.tail)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("%s: got %q,%v want %q,%v", tc.name, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestAgyConversationIDQuotedInResponse(t *testing.T) {
+	const real = "aaaaaaaa-2222-3333-4444-555555555555"
+	const quoted = "bbbbbbbb-2222-3333-4444-555555555555"
+	line := `{"response":"see \"conversation_id\": \"` + quoted + `\" above","conversation_id":"` + real + `"}`
+	r := newSessionRun(t, "agy", "sleep 0.05\necho '"+line+"'\nexit 0\n", nil)
+	job := resumeJob("agy")
+	job.SessionID, job.SessionSource = "", ""
+	if ev := r.run(job); ev.SessionID != real {
+		t.Fatalf("session = %q, want %q", ev.SessionID, real)
+	}
+}

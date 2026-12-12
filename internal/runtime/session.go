@@ -57,6 +57,9 @@ func (s *Shepherd) recordSession(ctx context.Context, job *store.Job, ev adapter
 	}
 	if fresh, err := s.store.FreshOnlyStep(ctx, job); err == nil {
 		job.FreshOnly = fresh
+	} else {
+		// Same fail-safe as the launcher: a chain job of unknown step is fresh-only.
+		job.FreshOnly = job.ChainRunID != ""
 	}
 	out, required := sessionOutcome(job, ev)
 	if err := s.store.RecordJobSession(ctx, job, out); err != nil {
