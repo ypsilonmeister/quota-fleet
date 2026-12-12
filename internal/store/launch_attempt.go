@@ -20,6 +20,15 @@ const (
 // Values of LaunchAttempt.SessionPolicy.
 const (
 	SessionPolicyReviewerFreshOnly = "reviewer_fresh_only"
+	// SessionPolicyEndpointMismatch: the stored session belongs to another execution target,
+	// so the attempt starts fresh.
+	SessionPolicyEndpointMismatch = "endpoint_mismatch"
+	// SessionPolicyAccountUnverifiable: an account is recorded for the session but the
+	// invocation has no fresh fallback to switch to on a mismatch.
+	SessionPolicyAccountUnverifiable = "account_unverifiable"
+	// SessionPolicyAccountMismatch: run.sh found another account than the session's and
+	// started fresh instead of resuming.
+	SessionPolicyAccountMismatch = "account_mismatch"
 )
 
 // LaunchAttemptInput is what the launcher plans for one attempt (Issue #177). BeginLaunch
@@ -39,6 +48,9 @@ type LaunchAttemptInput struct {
 	CaptureTarget   string
 	BindingJSON     string
 	EndpointFP      string
+	// ExpectedAccount is the account fingerprint run.sh compares before it resumes (empty:
+	// no comparison).
+	ExpectedAccount string
 }
 
 // LaunchAttempt is one row of launch_attempts.
@@ -62,6 +74,10 @@ type LaunchAttemptResult struct {
 	SessionID    string
 	RejectedLog  bool
 	Outcome      string
+	// AccountFP is the fingerprint run.sh recorded; SessionPolicy, when set, replaces the
+	// planned policy (account_mismatch is only known after the run).
+	AccountFP     string
+	SessionPolicy string
 }
 
 func insertLaunchAttempt(ctx context.Context, conn *sql.Conn, jobID int64, in LaunchAttemptInput, now time.Time) error {
@@ -74,11 +90,11 @@ func insertLaunchAttempt(ctx context.Context, conn *sql.Conn, jobID int64, in La
 	}
 	_, err := conn.ExecContext(ctx, `INSERT INTO launch_attempts(job_id, nonce, created_at, planned_mode, planned_model, pinned,
 		fallback_model, fallback_pinned, resume_session_id, session_policy, capture_method, capture_target,
-		binding_json, endpoint_fp, attempt_dir, fenced) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		binding_json, endpoint_fp, attempt_dir, fenced, expected_account) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(job_id, nonce) DO NOTHING`,
 		jobID, in.Nonce, formatTime(now), mode, in.PlannedModel, in.Pinned, in.FallbackModel, in.FallbackPinned,
 		in.ResumeSessionID, in.SessionPolicy, in.CaptureMethod, in.CaptureTarget, in.BindingJSON, in.EndpointFP,
-		in.AttemptDir, in.Fenced)
+		in.AttemptDir, in.Fenced, in.ExpectedAccount)
 	return err
 }
 
@@ -90,14 +106,17 @@ func updateLaunchAttempt(ctx context.Context, conn *sql.Conn, jobID int64, r Lau
 		observed_mode = CASE WHEN ? <> '' THEN ? ELSE observed_mode END,
 		session_id = CASE WHEN ? <> '' THEN ? ELSE session_id END,
 		rejected_log = CASE WHEN ? THEN 1 ELSE rejected_log END,
-		outcome = CASE WHEN ? <> '' THEN ? ELSE outcome END
+		outcome = CASE WHEN ? <> '' THEN ? ELSE outcome END,
+		account_fp = CASE WHEN ? <> '' THEN ? ELSE account_fp END,
+		session_policy = CASE WHEN ? <> '' THEN ? ELSE session_policy END
 		WHERE job_id = ? AND nonce = ?`,
-		r.ObservedMode, r.ObservedMode, r.SessionID, r.SessionID, r.RejectedLog, r.Outcome, r.Outcome, jobID, r.Nonce)
+		r.ObservedMode, r.ObservedMode, r.SessionID, r.SessionID, r.RejectedLog, r.Outcome, r.Outcome,
+		r.AccountFP, r.AccountFP, r.SessionPolicy, r.SessionPolicy, jobID, r.Nonce)
 	return err
 }
 
 const launchAttemptColumns = `job_id, nonce, created_at, planned_mode, planned_model, pinned, fallback_model, fallback_pinned,
-	resume_session_id, session_policy, capture_method, capture_target, binding_json, endpoint_fp, account_fp, attempt_dir,
+	resume_session_id, session_policy, capture_method, capture_target, binding_json, endpoint_fp, account_fp, expected_account, attempt_dir,
 	fenced, observed_mode, session_id, rejected_log, outcome, revoke_error`
 
 func scanLaunchAttempt(row interface{ Scan(...any) error }) (*LaunchAttempt, error) {
@@ -105,7 +124,7 @@ func scanLaunchAttempt(row interface{ Scan(...any) error }) (*LaunchAttempt, err
 	var created string
 	if err := row.Scan(&a.JobID, &a.Nonce, &created, &a.PlannedMode, &a.PlannedModel, &a.Pinned, &a.FallbackModel,
 		&a.FallbackPinned, &a.ResumeSessionID, &a.SessionPolicy, &a.CaptureMethod, &a.CaptureTarget, &a.BindingJSON,
-		&a.EndpointFP, &a.AccountFP, &a.AttemptDir, &a.Fenced, &a.ObservedMode, &a.SessionID, &a.RejectedLog,
+		&a.EndpointFP, &a.AccountFP, &a.ExpectedAccount, &a.AttemptDir, &a.Fenced, &a.ObservedMode, &a.SessionID, &a.RejectedLog,
 		&a.Outcome, &a.RevokeError); err != nil {
 		return nil, err
 	}

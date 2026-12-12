@@ -276,7 +276,12 @@ func TestResumeRejectedFallsBackToFreshRun(t *testing.T) {
 			if (done.SessionID == first.SessionID) == tc.forget {
 				t.Fatalf("session ID: first %s, now %s", first.SessionID, done.SessionID)
 			}
-			if rec := e.runFile(job.ID, "agent.launch"); !strings.HasSuffix(strings.TrimSpace(rec), tc.record) {
+			// The record ends with the account fingerprint field (stage 6), which this test does not pin.
+			rec := strings.TrimSpace(e.runFile(job.ID, "agent.launch"))
+			if i := strings.LastIndex(rec, " acct="); i >= 0 {
+				rec = rec[:i]
+			}
+			if !strings.HasSuffix(rec, tc.record) {
 				t.Fatalf("agent.launch = %q, want %q", rec, tc.record)
 			}
 			rejected := e.runFile(job.ID, "agent.resume-rejected.log")
@@ -361,6 +366,7 @@ func TestChainFixInheritsSession(t *testing.T) {
 			impl := e.claimCurrent(run.ID)
 			if err := e.st.RecordJobSession(e.ctx, impl, store.JobSessionOutcome{
 				SessionID: session, SessionSource: tc.source, LaunchedModel: &tc.launched,
+				SessionEndpoint: "ep", SessionAccount: "acct",
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -383,6 +389,15 @@ func TestChainFixInheritsSession(t *testing.T) {
 			}
 			if s.Job.SessionID != want || s.Job.SessionSource != wantSource {
 				t.Fatalf("fix session = %q %q", s.Job.SessionID, s.Job.SessionSource)
+			}
+			// T-B2-8: the endpoint and account go along with an inherited session, so the
+			// fix attempt compares them when it launches.
+			wantEP, wantAcct := "", ""
+			if tc.inherit {
+				wantEP, wantAcct = "ep", "acct"
+			}
+			if s.Job.SessionEndpoint != wantEP || s.Job.SessionAccount != wantAcct {
+				t.Fatalf("fix endpoint/account = %q %q", s.Job.SessionEndpoint, s.Job.SessionAccount)
 			}
 		})
 	}
@@ -415,5 +430,66 @@ func TestSessionOutcomeFallbackModelFromAttempt(t *testing.T) {
 	out, _ = sessionOutcomeFor(job, ev, nil)
 	if out.LaunchedModel == nil || *out.LaunchedModel != "changed-later" {
 		t.Fatalf("without attempt: %+v", out)
+	}
+}
+
+// T-B2-10, T-B4-4: account_mismatch is decided from the attempt row's expected_account, so it
+// does not depend on what the same attempt writes to jobs.session_account, and it is the same
+// for a finished attempt (RecordJobSession) and an interrupted one (RequeueInterrupted).
+func TestAccountMismatchFromAttemptRow(t *testing.T) {
+	const old, fresh = "11111111-2222-3333-4444-555555555555", "99999999-2222-3333-4444-555555555555"
+	for _, tc := range []struct {
+		name     string
+		ev       adapter.Evidence
+		policy   string
+		interupt bool
+	}{
+		{"fallback under another account", adapter.Evidence{LaunchMode: adapter.LaunchModeFallback, AccountFP: "acct-new"}, store.SessionPolicyAccountMismatch, false},
+		{"same, interrupted", adapter.Evidence{LaunchMode: adapter.LaunchModeFallback, AccountFP: "acct-new"}, store.SessionPolicyAccountMismatch, true},
+		{"fallback under the same account (CLI rejection)", adapter.Evidence{LaunchMode: adapter.LaunchModeFallback, AccountFP: "acct-old"}, "", false},
+		{"fallback without a fingerprint", adapter.Evidence{LaunchMode: adapter.LaunchModeFallback}, "", false},
+		{"resume", adapter.Evidence{LaunchMode: adapter.LaunchModeResume, AccountFP: "acct-new"}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, _ := openTestStore(t, "acct")
+			if _, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "j", Title: "j", Agent: "codex", Host: "w",
+				SessionID: old, SessionSource: store.SessionSourceCaptured, SessionEndpoint: "ep", SessionAccount: "acct-old"}); err != nil {
+				t.Fatal(err)
+			}
+			job, ok, err := st.Claim(ctx, 1)
+			if err != nil || !ok {
+				t.Fatalf("claim: %v %v", ok, err)
+			}
+			nonce := store.ClaimNonce(job.ClaimedBy)
+			if err := st.BeginLaunch(ctx, job, store.LaunchAttemptInput{Nonce: nonce, Fenced: true, PlannedMode: "resume",
+				ResumeSessionID: old, EndpointFP: "ep2", ExpectedAccount: "acct-old"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.AcknowledgeLaunch(ctx, job); err != nil {
+				t.Fatal(err)
+			}
+			ev := tc.ev
+			ev.LaunchRecord, ev.LaunchPinned, ev.SessionID = adapter.LaunchRecordOK, adapter.LaunchPinnedYes, fresh
+			out, _ := attemptSessionOutcome(ctx, st, job, ev)
+			if tc.interupt {
+				if _, err := st.RequeueInterrupted(ctx, job, "acknowledged", out); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := st.RecordJobSession(ctx, job, out); err != nil {
+				t.Fatal(err)
+			}
+			a, err := st.LaunchAttempt(ctx, job.ID, nonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a.SessionPolicy != tc.policy || a.AccountFP != tc.ev.AccountFP {
+				t.Fatalf("attempt policy=%q account_fp=%q, want %q / %q", a.SessionPolicy, a.AccountFP, tc.policy, tc.ev.AccountFP)
+			}
+			got, _ := st.GetJob(ctx, job.ID)
+			if tc.ev.LaunchMode == adapter.LaunchModeFallback && (got.SessionID != fresh || got.SessionEndpoint != "ep2" || got.SessionAccount != tc.ev.AccountFP) {
+				t.Fatalf("job session: %+v", got)
+			}
+		})
 	}
 }

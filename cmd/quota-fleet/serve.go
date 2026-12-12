@@ -97,6 +97,19 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		return 1
 	}
 	defer st.Close()
+	if ssh, ok := execAdapter.(*adapter.SSHAdapter); ok {
+		// An attempt is observed where it was launched, whatever the configuration says now.
+		ssh.SetLaunchBindingSource(func(ctx context.Context, jobID int64) (string, string, error) {
+			att, err := st.LatestLaunchAttempt(ctx, jobID)
+			if errors.Is(err, store.ErrNotFound) {
+				return "", "", nil
+			}
+			if err != nil {
+				return "", "", err
+			}
+			return att.Nonce, att.BindingJSON, nil
+		})
+	}
 
 	if err := st.InitInstanceID(ctx, cfg.InstanceID); err != nil {
 		fmt.Fprintf(stderr, "instance_id check failed: %v\n", err)

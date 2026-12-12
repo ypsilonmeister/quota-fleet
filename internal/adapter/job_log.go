@@ -41,7 +41,7 @@ func (a *SSHAdapter) ReadJobLog(ctx context.Context, job *store.Job, stream LogS
 	if stream != LogStreamStdout && stream != LogStreamStderr || maxBytes <= 0 {
 		return JobLogChunk{}, fmt.Errorf("adapter: invalid job log stream or byte limit")
 	}
-	host, launcher, wd, err := a.resolveTarget(job)
+	host, launcher, wd, err := a.resolveTarget(ctx, job)
 	if err != nil {
 		return JobLogChunk{}, err
 	}

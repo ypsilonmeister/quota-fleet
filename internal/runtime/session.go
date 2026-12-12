@@ -83,6 +83,19 @@ func attemptSessionOutcome(ctx context.Context, st *store.Store, job *store.Job,
 		}
 		if ev.LaunchRecord == adapter.LaunchRecordOK {
 			out.Attempt.ObservedMode = ev.LaunchMode
+			out.Attempt.AccountFP = ev.AccountFP
+			// run.sh skips the resume only when the account differs from the one the plan
+			// embedded, so these three conditions identify that fallback (a rejected resume
+			// runs under the same account). The attempt row's expected value never changes,
+			// which keeps the verdict independent of what is written to the job.
+			if ev.LaunchMode == adapter.LaunchModeFallback && att.ExpectedAccount != "" &&
+				ev.AccountFP != "" && ev.AccountFP != att.ExpectedAccount {
+				out.Attempt.SessionPolicy = store.SessionPolicyAccountMismatch
+			}
+		}
+		if out.SessionID != "" {
+			// The fingerprints of the attempt that recorded the session travel with it.
+			out.SessionEndpoint, out.SessionAccount = att.EndpointFP, ev.AccountFP
 		}
 	}
 	return out, required

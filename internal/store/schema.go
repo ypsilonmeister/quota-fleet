@@ -307,6 +307,7 @@ CREATE TABLE IF NOT EXISTS launch_attempts (
 	binding_json TEXT NOT NULL DEFAULT '',
 	endpoint_fp TEXT NOT NULL DEFAULT '',
 	account_fp TEXT NOT NULL DEFAULT '',
+	expected_account TEXT NOT NULL DEFAULT '',
 	attempt_dir TEXT NOT NULL DEFAULT '',
 	fenced INTEGER NOT NULL DEFAULT 0,
 	observed_mode TEXT NOT NULL DEFAULT '',

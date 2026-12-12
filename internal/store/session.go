@@ -16,6 +16,10 @@ type JobSessionOutcome struct {
 	SessionSource string
 	// ClearSession removes the stored session (it is ignored when SessionID is set).
 	ClearSession bool
+	// SessionEndpoint and SessionAccount are stored with SessionID (the fingerprints of the
+	// attempt that recorded it) and cleared with it.
+	SessionEndpoint string
+	SessionAccount  string
 	// LaunchedModel, when not nil, replaces the launch-time model record.
 	LaunchedModel *string
 	// Attempt, when set, updates the launch_attempts row in the same transaction.
@@ -28,11 +32,12 @@ func sessionUpdate(job *Job, outcome JobSessionOutcome) (sets []string, args []a
 	next = *job
 	if outcome.SessionID != "" || outcome.ClearSession {
 		next.SessionID, next.SessionSource = outcome.SessionID, outcome.SessionSource
+		next.SessionEndpoint, next.SessionAccount = outcome.SessionEndpoint, outcome.SessionAccount
 		if outcome.SessionID == "" {
-			next.SessionSource = ""
+			next.SessionSource, next.SessionEndpoint, next.SessionAccount = "", "", ""
 		}
-		sets = append(sets, "session_id = ?", "session_source = ?")
-		args = append(args, next.SessionID, next.SessionSource)
+		sets = append(sets, "session_id = ?", "session_source = ?", "session_endpoint = ?", "session_account = ?")
+		args = append(args, next.SessionID, next.SessionSource, next.SessionEndpoint, next.SessionAccount)
 	}
 	if outcome.LaunchedModel != nil {
 		next.LaunchedModel = strings.TrimSpace(*outcome.LaunchedModel)

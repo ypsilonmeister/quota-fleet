@@ -28,6 +28,13 @@ type runPlan struct {
 	// fenced makes run.sh claim the owner marker of its attempt directory before it starts
 	// the CLI, and mark the attempt done after it wrote agent.exit.
 	fenced bool
+	// procRoot and samplerMax are the test knobs of the session sampler (/proc and its
+	// lifetime in seconds). Production leaves them zero.
+	procRoot   string
+	samplerMax int
+	// expectedAccount is the account fingerprint of the session being resumed. When run.sh
+	// computes another one it starts the fallback invocation instead of the resume.
+	expectedAccount string
 }
 
 // BuildRunScript generates the POSIX shell wrapper script (run.sh) that sets per-host env vars,
@@ -56,6 +63,10 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 		mode = LaunchModeResume + " -"
 	}
 
+	capture := sessionCaptureScript(driver, logFile, startFile, plan.candidate(runDir))
+	sampler := samplerEnabled(driver, plan, capture)
+	// The account fingerprint is recorded for the runs of capturing drivers (fenced attempts).
+	account := plan.fenced && len(capture) > 0
 	lines := []string{"#!/bin/sh", "set -u", "qf_home=${HOME:?}"}
 	lines = append(lines, formatEnvExports(driver.Env)...)
 	lines = append(lines,
@@ -76,40 +87,87 @@ func buildRunScript(workdir, runDir string, driver AgentDriver, plan runPlan) st
 			fmt.Sprintf("echo %s >> %s", shellQuote("quota-fleet: launch "+plan.claim), logFile),
 		)
 	}
+	if account {
+		lines = append(lines, accountFingerprintLines(driver)...)
+	}
+	if sampler {
+		lines = append(lines, samplerPreamble(driver, plan, runDir)...)
+	}
 	lines = append(lines,
 		fmt.Sprintf("rm -f %s %s %s %s %s %s", exitFile, exitTmp, launchFile, launchTmp, sessionFile, sessionTmp),
 		// The launch record is written before each invocation; without it nothing is run.
-		fmt.Sprintf(`qf_launch() { printf '%%s %%s %%s\n' %s "$1" "$2" > %s && mv -f %s %s; }`,
-			shellQuote(plan.claim), launchTmp, launchTmp, launchFile),
-		"if qf_launch "+mode+"; then",
-		"true > "+startFile,
-		plan.command,
-		"rc=$?",
-		"else",
-		"echo 'quota-fleet: cannot record launch provenance; agent not started' >> "+logFile,
-		"rc=1",
-		"fi",
+		qfLaunchFunc(plan, launchTmp, launchFile, account),
 	)
-	if plan.fallbackCommand != "" {
+	// The first invocation: the resume of the plan, or its fresh command.
+	first := []string{"true > " + startFile}
+	if sampler {
+		first = append(first, "qf_sampler_start")
+	}
+	first = append(first, plan.command, "rc=$?")
+	if sampler {
+		first = append(first, "qf_sampler_stop")
+	}
+	startFirst := func() []string {
+		out := []string{"if qf_launch " + mode + "; then"}
+		out = append(out, first...)
+		return append(out, "else", "echo 'quota-fleet: cannot record launch provenance; agent not started' >> "+logFile, "rc=1", "fi")
+	}
+	switch {
+	case plan.fallbackCommand == "":
+		lines = append(lines, startFirst()...)
+	case !plan.fenced:
+		// The unfenced script of Issue #176, unchanged.
+		lines = append(lines, startFirst()...)
 		fallback := []string{
 			fmt.Sprintf("if qf_launch %s %s; then", LaunchModeFallback, pin),
 			fmt.Sprintf("mv -f %s %s", logFile, file(rejectedLogFileName)),
-		}
-		if plan.fenced {
-			// The log was moved aside; keep the launch header so the log still names its attempt.
-			fallback = append(fallback, fmt.Sprintf("echo %s >> %s", shellQuote("quota-fleet: launch "+plan.claim), logFile))
-		}
-		fallback = append(fallback,
-			"true > "+startFile,
+			"true > " + startFile,
 			plan.fallbackCommand,
 			"rc=$?",
 			"fi",
-		)
+		}
 		lines = append(lines, fmt.Sprintf(`if [ "$rc" -eq 1 ] && [ -f %s ]; then`, startFile))
 		lines = append(lines, rejectBlock(driver, plan.sessionID, logFile, fallback)...)
 		lines = append(lines, "fi")
+	default:
+		// qf_fallback runs the fresh invocation instead of the resume: after the CLI rejected
+		// the session ("rejected": its log is set aside) or before it was even started
+		// because the account is not the session's (the log holds nothing yet).
+		fb := []string{
+			"qf_fallback() {",
+			fmt.Sprintf("if qf_launch %s %s; then", LaunchModeFallback, pin),
+			`if [ "${1:-}" = rejected ]; then`,
+			fmt.Sprintf("mv -f %s %s", logFile, file(rejectedLogFileName)),
+			// The log was moved aside; keep the launch header so the log still names its attempt.
+			fmt.Sprintf("echo %s >> %s", shellQuote("quota-fleet: launch "+plan.claim), logFile),
+			"fi",
+			"true > " + startFile,
+		}
+		if sampler {
+			// What the rejected invocation showed is not this run's session: start over.
+			fb = append(fb, "qf_sampler_start")
+		}
+		fb = append(fb, plan.fallbackCommand, "rc=$?")
+		if sampler {
+			fb = append(fb, "qf_sampler_stop")
+		}
+		fb = append(fb, "else", "echo 'quota-fleet: cannot record launch provenance; agent not started' >> "+logFile, "rc=1", "fi", "}")
+		lines = append(lines, fb...)
+		rejected := []string{`if [ "$rc" -eq 1 ] && [ -f ` + startFile + ` ]; then`}
+		rejected = append(rejected, rejectBlock(driver, plan.sessionID, logFile, []string{"qf_fallback rejected"})...)
+		rejected = append(rejected, "fi")
+		if plan.expectedAccount != "" && account {
+			// Another account than the session's: the session cannot be resumed here.
+			lines = append(lines, fmt.Sprintf(`if [ -n "$qf_acct" ] && [ "$qf_acct" != %s ]; then`, shellQuote(plan.expectedAccount)), "qf_fallback", "else")
+			lines = append(lines, startFirst()...)
+			lines = append(lines, rejected...)
+			lines = append(lines, "fi")
+		} else {
+			lines = append(lines, startFirst()...)
+			lines = append(lines, rejected...)
+		}
 	}
-	if capture := sessionCaptureScript(driver, logFile, startFile); len(capture) > 0 {
+	if len(capture) > 0 {
 		lines = append(lines, capture...)
 		lines = append(lines,
 			fmt.Sprintf(`if printf '%%s %%s\n' %s "$qf_sid" > %s && mv -f %s %s; then :; else rm -f %s %s; fi`,
@@ -157,7 +215,7 @@ func rejectBlock(driver AgentDriver, sessionID, logFile string, fallback []strin
 
 // sessionCaptureScript sets $qf_sid to the session ID of the run, or "-". It runs in the
 // agent's environment, so session files are looked up where the agent wrote them.
-func sessionCaptureScript(driver AgentDriver, logFile, startFile string) []string {
+func sessionCaptureScript(driver AgentDriver, logFile, startFile string, cand candidateRef) []string {
 	isUUID := "grep -E -x -q " + shellQuote(sessionUUIDPattern)
 	switch driver.SessionCapture {
 	case sessionCaptureAgy:
@@ -171,7 +229,7 @@ func sessionCaptureScript(driver AgentDriver, logFile, startFile string) []strin
 				glob = `"$HOME"/` + rest
 			}
 		}
-		return []string{
+		out := []string{
 			// Primary: the CLI reports its conversation in the JSON of its last output line.
 			fmt.Sprintf(`qf_last=$(tr -d '\r' < %s | awk 'NF { l = $0 } END { print l }')`, logFile),
 			`qf_sid=$(printf '%s\n' "$qf_last" | sed -n 's/.*"conversation_id" *: *"\([^"]*\)".*/\1/p' | head -n 1)`,
@@ -185,64 +243,41 @@ func sessionCaptureScript(driver AgentDriver, logFile, startFile string) []strin
 			`fi`,
 			`fi`,
 			`printf '%s\n' "$qf_sid" | ` + isUUID + ` || qf_sid=-`,
+		}
+		out = append(out, cand.agyLines(logFile)...)
+		return append(out,
 			// Fallback: exactly one conversation written since the CLI started. Another
 			// conversation of the same account makes it ambiguous, so none is taken.
 			`if [ "$qf_sid" = - ]; then`,
 			`qf_n=0`,
-			`for qf_f in ` + glob + `; do`,
+			`for qf_f in `+glob+`; do`,
 			`[ -f "$qf_f" ] || continue`,
 			fmt.Sprintf(`[ -n "$(find "$qf_f" -newer %s 2>/dev/null)" ] || continue`, startFile),
 			`qf_stem=${qf_f##*/}`,
 			`qf_stem=${qf_stem%.db}`,
-			`printf '%s\n' "$qf_stem" | ` + isUUID + ` || continue`,
+			`printf '%s\n' "$qf_stem" | `+isUUID+` || continue`,
 			`qf_n=$((qf_n + 1))`,
 			`qf_found=$qf_stem`,
 			`done`,
 			`if [ "$qf_n" -eq 1 ]; then qf_sid=$qf_found; fi`,
 			`fi`,
-		}
+		)
 	case sessionCaptureCodex:
-		return []string{
+		out := []string{
 			fmt.Sprintf(`qf_sid=$(tr -d '\r' < %s | head -n 40 | sed -n 's/^session id: //p' | head -n 1)`, logFile),
 			fmt.Sprintf(`printf '%%s\n' "$qf_sid" | %s || qf_sid=-`, isUUID),
 		}
+		return append(out, cand.lines()...)
 	case sessionCaptureClaude:
-		glob := `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/*.jsonl`
-		if g := strings.TrimSpace(driver.SessionLogGlob); g != "" {
-			if !config.ValidSessionLogGlob(g) {
-				return nil
-			}
-			glob = g
-			if rest, ok := strings.CutPrefix(g, "~/"); ok {
-				glob = `"$HOME"/` + rest
-			}
+		glob := claudeGlob(driver)
+		if glob == "" {
+			return nil
 		}
-		return []string{
-			// A cwd that JSON would escape cannot be compared literally.
-			`case "$qf_cwd_l" in *'"'*|*'\'*|*[[:cntrl:]]*) qf_cwd_l= ;; esac`,
-			`case "$qf_cwd_p" in *'"'*|*'\'*|*[[:cntrl:]]*) qf_cwd_p= ;; esac`,
-			`qf_sid=-`,
-			`qf_n=0`,
-			`for qf_f in ` + glob + `; do`,
-			`[ -f "$qf_f" ] || continue`,
-			// A host keeps thousands of transcripts: drop older ones without a process each.
-			fmt.Sprintf(`[ "$qf_f" -ot %s ] && continue`, startFile),
-			fmt.Sprintf(`[ -n "$(find "$qf_f" -newer %s 2>/dev/null)" ] || continue`, startFile),
-			`qf_stem=${qf_f##*/}`,
-			`qf_stem=${qf_stem%.jsonl}`,
-			`printf '%s\n' "$qf_stem" | ` + isUUID + ` || continue`,
-			`qf_head=$(head -c 65536 "$qf_f" 2>/dev/null | tr -d '\000')`,
-			`case "$qf_head" in *"\"sessionId\":\"$qf_stem\""*) ;; *) continue ;; esac`,
-			`qf_hit=`,
-			`if [ -n "$qf_cwd_p" ]; then case "$qf_head" in *"\"cwd\":\"$qf_cwd_p\""*) qf_hit=1 ;; esac; fi`,
-			`if [ -n "$qf_cwd_l" ]; then case "$qf_head" in *"\"cwd\":\"$qf_cwd_l\""*) qf_hit=1 ;; esac; fi`,
-			`[ -n "$qf_hit" ] || continue`,
-			`qf_n=$((qf_n + 1))`,
-			`qf_found=$qf_stem`,
-			`done`,
-			// Two candidates cannot be told apart, so none is taken.
-			`if [ "$qf_n" -eq 1 ]; then qf_sid=$qf_found; fi`,
-		}
+		out := []string{`qf_sid=-`}
+		out = append(out, claudeScanLines(glob, startFile)...)
+		// Two candidates cannot be told apart, so none is taken.
+		out = append(out, `if [ "$qf_n" -eq 1 ]; then qf_sid=$qf_found; fi`)
+		return append(out, cand.lines()...)
 	}
 	return nil
 }
@@ -278,9 +313,20 @@ func (l *linuxLauncher) collectSessionRecords(ctx context.Context, host config.H
 		ev.LaunchRecord = LaunchRecordMissing
 	case res.ExitCode == 0:
 		f := strings.Fields(res.Stdout)
+		acct := ""
+		if len(f) == 4 {
+			// The fourth field is the account fingerprint of the worker (stage 6): a record
+			// of the earlier three-field form is as valid.
+			var ok bool
+			if acct, ok = strings.CutPrefix(f[3], "acct="); !ok {
+				break
+			}
+			f = f[:3]
+		}
 		if len(f) != 3 || f[0] != claim {
 			break
 		}
+		ev.AccountFP = acct
 		fresh := (f[1] == LaunchModeFresh || f[1] == LaunchModeFallback) && (f[2] == LaunchPinnedYes || f[2] == LaunchPinnedNo)
 		if !fresh && !(f[1] == LaunchModeResume && f[2] == "-") {
 			break
@@ -305,9 +351,20 @@ func (l *linuxLauncher) collectSessionRecords(ctx context.Context, host config.H
 	if err != nil {
 		return err
 	}
-	if res.ExitCode == 0 {
+	switch res.ExitCode {
+	case 0:
 		if f := strings.Fields(res.Stdout); len(f) == 2 && f[0] == claim && sessionUUIDRe.MatchString(f[1]) {
 			ev.SessionID = f[1]
+		}
+	case 42:
+		// run.sh never recorded the session (it was killed with its CLI): what the sampler
+		// had seen is all there is.
+		res, err = read(sessionCandFileName)
+		if err != nil {
+			return err
+		}
+		if f := strings.Fields(res.Stdout); res.ExitCode == 0 && len(f) == 2 && f[0] == claim && sessionUUIDRe.MatchString(f[1]) {
+			ev.SessionID, ev.SessionFromCandidate = f[1], true
 		}
 	}
 	return nil
@@ -337,4 +394,133 @@ func agyJSONResponse(agent, tail string) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSpace(resp), true
+}
+
+// claudeGlob is the shell glob of the transcripts of a claude run, or "" when the configured
+// one is not valid.
+func claudeGlob(driver AgentDriver) string {
+	glob := `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/*.jsonl`
+	if g := strings.TrimSpace(driver.SessionLogGlob); g != "" {
+		if !config.ValidSessionLogGlob(g) {
+			return ""
+		}
+		glob = g
+		if rest, ok := strings.CutPrefix(g, "~/"); ok {
+			glob = `"$HOME"/` + rest
+		}
+	}
+	return glob
+}
+
+// claudeScanLines counts (qf_n) the transcripts written since startFile whose session ID and
+// working directory are this run's; qf_found is the last of them.
+func claudeScanLines(glob, startFile string) []string {
+	return []string{
+		// A cwd that JSON would escape cannot be compared literally.
+		`case "$qf_cwd_l" in *'"'*|*'\'*|*[[:cntrl:]]*) qf_cwd_l= ;; esac`,
+		`case "$qf_cwd_p" in *'"'*|*'\'*|*[[:cntrl:]]*) qf_cwd_p= ;; esac`,
+		`qf_n=0`,
+		`for qf_f in ` + glob + `; do`,
+		`[ -f "$qf_f" ] || continue`,
+		// A host keeps thousands of transcripts: drop older ones without a process each.
+		fmt.Sprintf(`[ "$qf_f" -ot %s ] && continue`, startFile),
+		fmt.Sprintf(`[ -n "$(find "$qf_f" -newer %s 2>/dev/null)" ] || continue`, startFile),
+		`qf_stem=${qf_f##*/}`,
+		`qf_stem=${qf_stem%.jsonl}`,
+		`printf '%s\n' "$qf_stem" | grep -E -x -q ` + shellQuote(sessionUUIDPattern) + ` || continue`,
+		`qf_head=$(head -c 65536 "$qf_f" 2>/dev/null | tr -d '\000')`,
+		`case "$qf_head" in *"\"sessionId\":\"$qf_stem\""*) ;; *) continue ;; esac`,
+		`qf_hit=`,
+		`if [ -n "$qf_cwd_p" ]; then case "$qf_head" in *"\"cwd\":\"$qf_cwd_p\""*) qf_hit=1 ;; esac; fi`,
+		`if [ -n "$qf_cwd_l" ]; then case "$qf_head" in *"\"cwd\":\"$qf_cwd_l\""*) qf_hit=1 ;; esac; fi`,
+		`[ -n "$qf_hit" ] || continue`,
+		`qf_n=$((qf_n + 1))`,
+		`qf_found=$qf_stem`,
+		`done`,
+	}
+}
+
+// candidateRef is where the sampler of an attempt wrote its observation (agent.session.cand).
+// The zero value (no sampler) adds nothing to the capture.
+type candidateRef struct {
+	file  string // shell-quoted path
+	claim string
+}
+
+// candidate returns the reference for plan's attempt, or the zero value without a sampler.
+func (p runPlan) candidate(runDir string) candidateRef {
+	if !p.fenced {
+		return candidateRef{}
+	}
+	return candidateRef{file: fleetShellPath(joinRemotePath(runDir, sessionCandFileName)), claim: p.claim}
+}
+
+// read sets $qf_cand to the UUID the sampler observed, or "-".
+func (c candidateRef) read() []string {
+	return []string{
+		`qf_cand_id=-`,
+		fmt.Sprintf(`if [ -f %s ] && read -r qf_cc qf_cu < %s && [ "$qf_cc" = %s ] && printf '%%s\n' "$qf_cu" | grep -E -x -q %s; then qf_cand_id=$qf_cu; fi`,
+			c.file, c.file, shellQuote(c.claim), shellQuote(sessionUUIDPattern)),
+	}
+}
+
+// lines make the observation the session of a run whose own capture found none.
+func (c candidateRef) lines() []string {
+	if c.file == "" {
+		return nil
+	}
+	out := c.read()
+	return append(out, `if [ "$qf_sid" = - ]; then qf_sid=$qf_cand_id; fi`)
+}
+
+// agyLines come after the primary capture of agy: the observation fills in a missing ID and
+// is reported when it disagrees with the CLI's own.
+func (c candidateRef) agyLines(logFile string) []string {
+	if c.file == "" {
+		return nil
+	}
+	out := c.read()
+	return append(out,
+		`if [ "$qf_sid" = - ]; then qf_sid=$qf_cand_id`,
+		`elif [ "$qf_cand_id" != - ] && [ "$qf_cand_id" != "$qf_sid" ]; then`,
+		fmt.Sprintf(`echo "quota-fleet: session candidate $qf_cand_id differs from reported $qf_sid" >> %s`, logFile),
+		`fi`)
+}
+
+// qfLaunchFunc defines qf_launch, which writes the launch record (agent.launch) before each
+// invocation. A capturing fenced run adds the account fingerprint as a fourth field.
+func qfLaunchFunc(plan runPlan, launchTmp, launchFile string, account bool) string {
+	if account {
+		return fmt.Sprintf(`qf_launch() { printf '%%s %%s %%s acct=%%s\n' %s "$1" "$2" "$qf_acct" > %s && mv -f %s %s; }`,
+			shellQuote(plan.claim), launchTmp, launchTmp, launchFile)
+	}
+	return fmt.Sprintf(`qf_launch() { printf '%%s %%s %%s\n' %s "$1" "$2" > %s && mv -f %s %s; }`,
+		shellQuote(plan.claim), launchTmp, launchTmp, launchFile)
+}
+
+// accountStateDir is the shell expression of the directory the CLI keeps its login and
+// conversations in.
+func accountStateDir(driver AgentDriver) string {
+	switch driver.SessionCapture {
+	case sessionCaptureClaude:
+		return `"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`
+	case sessionCaptureCodex:
+		return `"${CODEX_HOME:-$HOME/.codex}"`
+	case sessionCaptureAgy:
+		return agyConversationDir(driver)
+	}
+	return ""
+}
+
+// accountFingerprintLines set $qf_acct: a digest of the user, home and state directory of the
+// worker account the CLI runs as. It is empty when sha256sum is missing (no comparison).
+func accountFingerprintLines(driver AgentDriver) []string {
+	return []string{
+		`qf_acct=`,
+		`if command -v sha256sum >/dev/null 2>&1; then`,
+		`qf_sd=` + accountStateDir(driver),
+		`qf_sdp=$(cd "$qf_sd" 2>/dev/null && pwd -P) || qf_sdp=$qf_sd`,
+		`qf_acct=$(printf '%s|%s|%s' "$(id -u)" "$HOME" "$qf_sdp" | sha256sum | cut -c1-32)`,
+		`fi`,
+	}
 }

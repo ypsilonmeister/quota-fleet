@@ -131,7 +131,8 @@ func (s *Store) ReassignHeldJob(ctx context.Context, expected *HeldJob, change A
 			payload := `json_set(payload_json, '$.agent', ?, '$.model', ?, '$.pool', ?,
 						'$.alt_pools', json(?), '$.effort', ?)`
 			if DiscardsSession(held.Payload.SessionSource, from, target) {
-				payload = `json_remove(` + payload + `, '$.session_id', '$.session_source')`
+				payload = `json_remove(` + payload + `, '$.session_id', '$.session_source',
+					'$.session_endpoint', '$.session_account')`
 				out.SessionDiscarded = true
 				reason += sessionDiscardedNote
 			}
@@ -259,7 +260,7 @@ func (s *Store) ReassignQueuedJob(ctx context.Context, expected *Job, change Age
 		// rate_limit_retries stays: it is the per-job total and keeps the claim-time Gate on.
 		clearSession := ""
 		if DiscardsSession(current.SessionSource, from, target) {
-			clearSession = "session_id = '', session_source = '', "
+			clearSession = "session_id = '', session_source = '', session_endpoint = '', session_account = '', "
 			out.SessionDiscarded = true
 			reason += sessionDiscardedNote
 		}
