@@ -80,6 +80,11 @@ type ExplainEvidence struct {
 	ClaimedAt      *time.Time `json:"claimed_at,omitempty"`
 	Phase          *string    `json:"phase"`
 	Bypassed       *bool      `json:"bypassed,omitempty"`
+	// Launch unconfirmed (Issue #177): the attempt's nonce, why the last revoke failed and the
+	// operator's next step.
+	Nonce string `json:"nonce,omitempty"`
+	Error string `json:"error,omitempty"`
+	Next  string `json:"next,omitempty"`
 }
 
 type ExplainHistory struct {

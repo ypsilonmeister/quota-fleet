@@ -43,6 +43,8 @@ func runJob(args []string, stdout, stderr io.Writer) int {
 		return runJobRequeue(args[1:], stdout, stderr)
 	case "release-workspace":
 		return runJobReleaseWorkspace(args[1:], stdout, stderr)
+	case "resolve-stopped":
+		return runJobResolveStopped(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printJobUsage(stdout)
 		return 0
@@ -62,6 +64,7 @@ func printJobUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet job cancel <id> [--reason ...] [--db path] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job requeue <id> [--db path] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job release-workspace <id> --hold-id <id> [--url URL] [--config fleet.yaml]")
+	fmt.Fprintln(w, "  quota-fleet job resolve-stopped <id> [--token CLAIM_TOKEN] [--url URL] [--config fleet.yaml] [--db path]")
 }
 
 func openLocalStore(ctx context.Context, cfgPath, dbPath string) (*store.Store, string, error) {
@@ -612,6 +615,68 @@ func runJobReleaseWorkspace(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "released workspace hold %s for job #%d\n", holdID, jobID)
+	return 0
+}
+
+// runJobResolveStopped declares that the attempt of a claimed job is stopped (the launch could
+// not be confirmed, see `job explain` launch_unconfirmed). The operator is responsible: if the
+// agent still runs on the worker, the next attempt will run beside it.
+func runJobResolveStopped(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("job resolve-stopped", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var cfgPath, dbPath, apiURL, token string
+	fs.StringVar(&cfgPath, "config", resolveDefaultConfigPath(), "path to fleet.yaml")
+	fs.StringVar(&cfgPath, "c", resolveDefaultConfigPath(), "path to fleet.yaml (shorthand)")
+	fs.StringVar(&dbPath, "db", "", "override SQLite database path (used to read the claim token)")
+	fs.StringVar(&apiURL, "url", "", "quota-fleet HTTP API URL (overrides QUOTA_FLEET_API_URL)")
+	fs.StringVar(&token, "token", "", "claim token of the attempt (default: the job's current claim)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: quota-fleet job resolve-stopped <id> [flags]")
+		fmt.Fprintln(stderr, "Declare that the claimed attempt is no longer running on its worker and requeue the job.")
+		fmt.Fprintln(stderr, "Verify this on the worker first: the next attempt does not wait for the old one.")
+		fs.PrintDefaults()
+	}
+
+	jobID, err := parseIDAndFlags(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "job resolve-stopped failed: %v\n", err)
+		return 1
+	}
+	ctx := context.Background()
+	if strings.TrimSpace(token) == "" {
+		st, _, err := openLocalStore(ctx, cfgPath, dbPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "job resolve-stopped failed: %v\n", err)
+			return 1
+		}
+		job, err := st.GetJob(ctx, jobID)
+		_ = st.Close()
+		if err != nil {
+			fmt.Fprintf(stderr, "job resolve-stopped failed: %v\n", err)
+			return 1
+		}
+		token = job.ClaimedBy
+	}
+	if strings.TrimSpace(token) == "" {
+		fmt.Fprintln(stderr, "job resolve-stopped failed: the job has no claim")
+		return 1
+	}
+	path := fmt.Sprintf("/jobs/%d/resolve-stopped-claim", jobID)
+	resp, err := postJobJSON(ctx, cfgPath, jobConfigExplicit(fs), apiURL, path, map[string]string{"token": token})
+	if err != nil {
+		fmt.Fprintf(stderr, "job resolve-stopped failed: %v\n", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(stderr, "job resolve-stopped failed: %v\n", jobAPIResponseError(path, resp))
+		return 1
+	}
+	fmt.Fprintf(stdout, "declared the attempt of job #%d stopped; the job is requeued\n", jobID)
 	return 0
 }
 

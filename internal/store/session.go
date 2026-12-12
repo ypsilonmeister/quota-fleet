@@ -22,15 +22,10 @@ type JobSessionOutcome struct {
 	Attempt *LaunchAttemptResult
 }
 
-// RecordJobSession writes outcome in one update, only while job's claim still owns the job,
-// and mirrors it into job.
-func (s *Store) RecordJobSession(ctx context.Context, job *Job, outcome JobSessionOutcome) error {
-	if job == nil {
-		return ErrInvalidInput
-	}
-	next := *job
-	var sets []string
-	var args []any
+// sessionUpdate returns the SET clauses and arguments that apply outcome to job, and the job
+// as it will look afterwards. It is empty when the outcome changes nothing on the job row.
+func sessionUpdate(job *Job, outcome JobSessionOutcome) (sets []string, args []any, next Job) {
+	next = *job
 	if outcome.SessionID != "" || outcome.ClearSession {
 		next.SessionID, next.SessionSource = outcome.SessionID, outcome.SessionSource
 		if outcome.SessionID == "" {
@@ -44,31 +39,45 @@ func (s *Store) RecordJobSession(ctx context.Context, job *Job, outcome JobSessi
 		sets = append(sets, "launched_model = ?")
 		args = append(args, next.LaunchedModel)
 	}
-	if len(sets) == 0 && outcome.Attempt == nil {
+	return sets, args, next
+}
+
+// applySessionOutcome writes outcome (job row and attempt row) inside a transaction.
+func applySessionOutcome(ctx context.Context, conn *sql.Conn, job *Job, outcome JobSessionOutcome) (Job, error) {
+	sets, args, next := sessionUpdate(job, outcome)
+	if len(sets) > 0 {
+		sets = append(sets, "updated_at = ?")
+		args = append(args, formatTime(time.Now().UTC()), job.ID, job.ClaimedBy)
+		if _, err := conn.ExecContext(ctx, `UPDATE jobs SET `+strings.Join(sets, ", ")+
+			` WHERE id = ? AND status = 'claimed' AND claimed_by = ?`, args...); err != nil {
+			return next, err
+		}
+	}
+	if outcome.Attempt != nil {
+		if err := updateLaunchAttempt(ctx, conn, job.ID, *outcome.Attempt); err != nil {
+			return next, err
+		}
+	}
+	return next, nil
+}
+
+// RecordJobSession writes outcome in one update, only while job's claim still owns the job,
+// and mirrors it into job.
+func (s *Store) RecordJobSession(ctx context.Context, job *Job, outcome JobSessionOutcome) error {
+	if job == nil {
+		return ErrInvalidInput
+	}
+	if sets, _, _ := sessionUpdate(job, outcome); len(sets) == 0 && outcome.Attempt == nil {
 		return nil
 	}
-	if len(sets) == 0 {
-		return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
-			if err := verifyHostClaim(ctx, conn, job); err != nil {
-				return err
-			}
-			return updateLaunchAttempt(ctx, conn, job.ID, *outcome.Attempt)
-		})
-	}
-	sets = append(sets, "updated_at = ?")
-	args = append(args, formatTime(time.Now().UTC()), job.ID, job.ClaimedBy)
+	var next Job
 	err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		if err := verifyHostClaim(ctx, conn, job); err != nil {
 			return err
 		}
-		if _, err := conn.ExecContext(ctx, `UPDATE jobs SET `+strings.Join(sets, ", ")+
-			` WHERE id = ? AND status = 'claimed' AND claimed_by = ?`, args...); err != nil {
-			return err
-		}
-		if outcome.Attempt != nil {
-			return updateLaunchAttempt(ctx, conn, job.ID, *outcome.Attempt)
-		}
-		return nil
+		var err error
+		next, err = applySessionOutcome(ctx, conn, job, outcome)
+		return err
 	})
 	if err == nil {
 		*job = next

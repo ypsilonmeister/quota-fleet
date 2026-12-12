@@ -886,10 +886,33 @@ func (s *Server) writeCreatedJob(w http.ResponseWriter, ctx context.Context, job
 	if created {
 		status = http.StatusCreated
 	}
+	var warnings []string
+	if created {
+		warnings = reviewerSessionWarnings(ctx, s.store, job)
+	}
 	writeJSON(w, status, CreateJobResponse{
-		Job:     dto,
-		Created: created,
+		Job:      dto,
+		Created:  created,
+		Warnings: warnings,
 	})
+}
+
+// reviewerSessionWarningText is the warning for a session_id given to a reviewer step: the
+// request is accepted, and the launcher starts a fresh session regardless (Issue #177).
+const reviewerSessionWarningText = "session_id ignored for reviewer step"
+
+// reviewerSessionWarnings reports that job, a review or design_review step of a chain run,
+// carries a session_id that its launch will not resume. The enforcement is at launch time;
+// this only tells the caller, and the server log records it.
+func reviewerSessionWarnings(ctx context.Context, st *store.Store, job *store.Job) []string {
+	if job == nil || strings.TrimSpace(job.SessionID) == "" {
+		return nil
+	}
+	if fresh, err := st.FreshOnlyStep(ctx, job); err != nil || !fresh {
+		return nil
+	}
+	log.Printf("api: job #%d: %s", job.ID, reviewerSessionWarningText)
+	return []string{reviewerSessionWarningText}
 }
 
 func (s *Server) writeHeldJob(w http.ResponseWriter, ctx context.Context, held *store.HeldJob, created bool) {

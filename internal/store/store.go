@@ -1121,6 +1121,9 @@ type resetOptions struct {
 	repair           bool
 	// attemptOutcome, when set, is recorded on the launch_attempts row of the reset claim.
 	attemptOutcome string
+	// session, when set, is written to the job and its attempt row in the reset transaction,
+	// before the claim is released (an interrupted attempt keeps what it learned).
+	session *JobSessionOutcome
 }
 
 func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) (*Job, error) {
@@ -1163,6 +1166,11 @@ func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) 
 			return ErrLaunchUnconfirmed
 		}
 
+		if opts.session != nil {
+			if _, err := applySessionOutcome(ctx, conn, current, *opts.session); err != nil {
+				return err
+			}
+		}
 		res, err := conn.ExecContext(ctx, `
 			UPDATE jobs
 			SET status = 'queued',

@@ -272,6 +272,10 @@ func (r *Reconciler) reconcileStaleClaimed(ctx context.Context) error {
 			continue
 		}
 
+		if r.reconcileFencedMissing(ctx, job, state, phase, now) {
+			continue
+		}
+
 		pidStopped := strings.HasPrefix(state.Detail, "pid_dead:") || strings.HasPrefix(state.Detail, "pid_dead_no_logs:")
 		if job.LaunchTracked && phase == "intent" && !pidStopped {
 			recordHostStatus(ctx, r.store, job, 0, false, true, r.logger)

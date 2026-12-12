@@ -194,6 +194,24 @@ func (s *Store) ResetMissing(ctx context.Context, job *Job, phase string, pidSto
 	return s.resetClaim(ctx, job.ID, resetOptions{token: job.ClaimedBy, expectedPhase: &phase, confirmedStopped: pidStopped})
 }
 
+// ResetMissingAttempt is ResetMissing that also records outcome on the attempt row of the
+// claim in the same transaction (revoked: the CLI of the attempt never started).
+func (s *Store) ResetMissingAttempt(ctx context.Context, job *Job, phase, outcome string) (*Job, error) {
+	return s.resetClaim(ctx, job.ID, resetOptions{token: job.ClaimedBy, expectedPhase: &phase, confirmedStopped: true, attemptOutcome: outcome})
+}
+
+// RequeueInterrupted puts an interrupted attempt back to queued: the attempt was observed
+// stopped (the caller has written its stopped marker). What the attempt left behind (session,
+// launch-time model, attempt row) is recorded in the same transaction as the reset.
+func (s *Store) RequeueInterrupted(ctx context.Context, job *Job, phase string, outcome JobSessionOutcome) (*Job, error) {
+	if outcome.Attempt == nil {
+		outcome.Attempt = &LaunchAttemptResult{}
+	}
+	outcome.Attempt.Nonce = ClaimNonce(job.ClaimedBy)
+	outcome.Attempt.Outcome = AttemptOutcomeInterrupted
+	return s.resetClaim(ctx, job.ID, resetOptions{token: job.ClaimedBy, expectedPhase: &phase, confirmedStopped: true, session: &outcome})
+}
+
 // ResolveStoppedClaim resets the claim on an operator's declaration that its attempt is
 // stopped. The attempt row of the claim records outcome=operator_stopped (Issue #177).
 func (s *Store) ResolveStoppedClaim(ctx context.Context, jobID int64, token string) (*Job, error) {

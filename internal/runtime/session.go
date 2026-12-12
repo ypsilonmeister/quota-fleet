@@ -59,23 +59,21 @@ func sessionOutcomeFor(job *store.Job, ev adapter.Evidence, att *store.LaunchAtt
 	return out, false
 }
 
-// recordSession stores the session outcome before the job leaves claimed. It returns false
-// when the job has to stay claimed so that a later sweep retries the write.
-func (s *Shepherd) recordSession(ctx context.Context, job *store.Job, ev adapter.Evidence, source string) bool {
-	if ev.LaunchMode == adapter.LaunchModeResume && ev.SessionID != "" && !strings.EqualFold(ev.SessionID, job.SessionID) {
-		s.logger.Printf("%s warning: job #%d resumed session %s but reported %s", source, job.ID, job.SessionID, ev.SessionID)
-	}
-	if fresh, err := s.store.FreshOnlyStep(ctx, job); err == nil {
+// attemptSessionOutcome decides what the attempt of job's claim leaves in the job's session
+// and in its launch_attempts row. It is shared by the Shepherd (a finished attempt) and the
+// reconciler (an interrupted one).
+func attemptSessionOutcome(ctx context.Context, st *store.Store, job *store.Job, ev adapter.Evidence) (out store.JobSessionOutcome, required bool) {
+	if fresh, err := st.FreshOnlyStep(ctx, job); err == nil {
 		job.FreshOnly = fresh
 	} else {
 		// Same fail-safe as the launcher: a chain job of unknown step is fresh-only.
 		job.FreshOnly = job.ChainRunID != ""
 	}
-	att, err := s.store.LaunchAttempt(ctx, job.ID, adapter.LaunchNonce(job))
+	att, err := st.LaunchAttempt(ctx, job.ID, adapter.LaunchNonce(job))
 	if err != nil {
 		att = nil
 	}
-	out, required := sessionOutcomeFor(job, ev, att)
+	out, required = sessionOutcomeFor(job, ev, att)
 	if att != nil {
 		out.Attempt = &store.LaunchAttemptResult{
 			Nonce:       att.Nonce,
@@ -87,6 +85,16 @@ func (s *Shepherd) recordSession(ctx context.Context, job *store.Job, ev adapter
 			out.Attempt.ObservedMode = ev.LaunchMode
 		}
 	}
+	return out, required
+}
+
+// recordSession stores the session outcome before the job leaves claimed. It returns false
+// when the job has to stay claimed so that a later sweep retries the write.
+func (s *Shepherd) recordSession(ctx context.Context, job *store.Job, ev adapter.Evidence, source string) bool {
+	if ev.LaunchMode == adapter.LaunchModeResume && ev.SessionID != "" && !strings.EqualFold(ev.SessionID, job.SessionID) {
+		s.logger.Printf("%s warning: job #%d resumed session %s but reported %s", source, job.ID, job.SessionID, ev.SessionID)
+	}
+	out, required := attemptSessionOutcome(ctx, s.store, job, ev)
 	if err := s.store.RecordJobSession(ctx, job, out); err != nil {
 		if ctx.Err() == nil {
 			s.logger.Printf("%s record session of job #%d error: %v", source, job.ID, err)

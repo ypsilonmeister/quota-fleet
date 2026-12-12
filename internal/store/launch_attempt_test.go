@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +106,33 @@ func TestResolveStoppedClaimRecordsOperatorStopped(t *testing.T) {
 	}
 	if n := st.LastLaunchNonce(ctx, job.ID); n != ClaimNonce(job.ClaimedBy) {
 		t.Fatalf("last nonce = %q", n)
+	}
+}
+
+// T-B1-6 (explain): a fenced intent whose revoke failed is explained as launch_unconfirmed
+// with the nonce, the reason and the operator's next step.
+func TestExplainLaunchUnconfirmed(t *testing.T) {
+	ctx := context.Background()
+	st := hostGateTestStore(t, filepath.Join(t.TempDir(), "fleet.db"), "", false)
+	job := hostGateClaim(t, st, hostGateJob(t, st, "j", "a", nil).ID, 3)
+	if err := st.BeginLaunch(ctx, job, attemptInput(job, true)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordLaunchRevokeError(ctx, job.ID, ClaimNonce(job.ClaimedBy), "ssh: connection refused"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.Explain(ctx, job.ID, "", ExplainOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *ExplainEvidence
+	for _, u := range d.Unknowns {
+		if u.Code == "launch_unconfirmed" {
+			found = &u.Evidence[0]
+		}
+	}
+	if found == nil || found.Nonce != ClaimNonce(job.ClaimedBy) || found.Error != "ssh: connection refused" ||
+		!strings.Contains(found.Next, "job resolve-stopped") {
+		t.Fatalf("unknowns = %+v", d.Unknowns)
 	}
 }

@@ -319,6 +319,7 @@ func (l *linuxLauncher) Launch(ctx context.Context, host config.HostConfig, job 
 	// exec-time environment of run.sh and everything it starts; agent.pid holds the PID and
 	// the start time that tell a reused PID apart.
 	detachCmd := linuxFencedDetachCommand(plan.Nonce, runShPath, pidPath)
+	pauseBeforeDetach(ctx)
 	launchRes, err := l.transport.Run(ctx, host, detachCmd)
 	if err != nil {
 		return LaunchInfo{}, launchOutcomeUnknown("detach launch", err)
