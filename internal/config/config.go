@@ -714,18 +714,21 @@ func (m *ModelConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // AgentConfig defines an agent driver configuration.
 type AgentConfig struct {
-	RateLimitPatterns  []string      `yaml:"rate_limit_patterns"`
-	RateLimitExitCodes []int         `yaml:"rate_limit_exit_codes"`
-	Preflight          string        `yaml:"preflight"`
-	Launch             string        `yaml:"launch"`
-	Resume             string        `yaml:"resume"`
-	ResumeRejectPrefix string        `yaml:"resume_reject_prefix"`
-	SessionLogGlob     string        `yaml:"session_log_glob"`
-	SandboxFlag        string        `yaml:"sandbox_flag"`
-	PromptStyle        string        `yaml:"prompt_style"`
-	VersionArgs        StringList    `yaml:"version_args"`
-	ManualUpdate       bool          `yaml:"manual_update"`
-	Models             []ModelConfig `yaml:"models"`
+	RateLimitPatterns  []string `yaml:"rate_limit_patterns"`
+	RateLimitExitCodes []int    `yaml:"rate_limit_exit_codes"`
+	Preflight          string   `yaml:"preflight"`
+	Launch             string   `yaml:"launch"`
+	Resume             string   `yaml:"resume"`
+	ResumeRejectPrefix string   `yaml:"resume_reject_prefix"`
+	// ResumeRejectScanLines is how many trailing non-empty log lines are checked for
+	// resume_reject_prefix (1-5; 0 = driver default).
+	ResumeRejectScanLines int           `yaml:"resume_reject_scan_lines"`
+	SessionLogGlob        string        `yaml:"session_log_glob"`
+	SandboxFlag           string        `yaml:"sandbox_flag"`
+	PromptStyle           string        `yaml:"prompt_style"`
+	VersionArgs           StringList    `yaml:"version_args"`
+	ManualUpdate          bool          `yaml:"manual_update"`
+	Models                []ModelConfig `yaml:"models"`
 }
 
 // ValidSessionLogGlob reports whether g can be expanded unquoted by run.sh.
@@ -899,6 +902,9 @@ func (c *Config) Validate() error {
 	for name, a := range c.Agents {
 		if ps := strings.TrimSpace(a.PromptStyle); ps != "" && ps != PromptStyleStdin && ps != PromptStyleArgument {
 			errs = append(errs, fmt.Errorf("agents.%s.prompt_style must be %q or %q (got %q)", name, PromptStyleStdin, PromptStyleArgument, a.PromptStyle))
+		}
+		if a.ResumeRejectScanLines != 0 && (a.ResumeRejectScanLines < 1 || a.ResumeRejectScanLines > 5) {
+			errs = append(errs, fmt.Errorf("agents.%s.resume_reject_scan_lines must be between 1 and 5 (got %d)", name, a.ResumeRejectScanLines))
 		}
 		if g := strings.TrimSpace(a.SessionLogGlob); g != "" && !ValidSessionLogGlob(g) {
 			errs = append(errs, fmt.Errorf("agents.%s.session_log_glob may contain only ASCII letters, digits and /._-*?~ (got %q)", name, g))
