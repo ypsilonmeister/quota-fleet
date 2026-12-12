@@ -270,3 +270,28 @@ func TestReconcilerInterruptedAtAttemptsCap(t *testing.T) {
 		t.Fatalf("reports = %v", r.reportKinds())
 	}
 }
+
+// T-A-15: an interrupted attempt that never wrote agent.session still hands its session to the
+// next attempt when the sampler had seen it (the evidence comes from agent.session.cand).
+func TestReconcilerKeepsSessionFromCandidate(t *testing.T) {
+	const id = "12121212-2222-3333-4444-555555555555"
+	beh := lostDetach
+	beh.Revoke = &adapter.RevokeResult{Owner: "run"}
+	beh.Evidence = &adapter.Evidence{LaunchRecord: adapter.LaunchRecordOK, LaunchMode: adapter.LaunchModeFresh,
+		LaunchPinned: adapter.LaunchPinnedYes, SessionID: id, SessionFromCandidate: true}
+	r := newFencedRig(t, beh, 3)
+	r.reconcile()
+	if r.status() != store.StatusQueued {
+		t.Fatalf("status = %s, want queued", r.status())
+	}
+	job, err := r.st.GetJob(r.ctx, r.job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.SessionID != id || job.SessionSource != store.SessionSourceCaptured {
+		t.Fatalf("session = %q (%s)", job.SessionID, job.SessionSource)
+	}
+	if a := r.attempt(); a.SessionID != id || a.Outcome != store.AttemptOutcomeInterrupted {
+		t.Fatalf("attempt: %+v", a)
+	}
+}
