@@ -492,3 +492,75 @@ func TestJobLogReadsAttemptDirectory(t *testing.T) {
 		t.Fatalf("with current -> other: %+v", got)
 	}
 }
+
+// T-B3 (worker side): RevokeAttempt in a real sh against each state of an attempt directory.
+func TestRevokeAttemptStates(t *testing.T) {
+	r := newSessionRun(t, "codex", "echo ok\n", nil)
+	ctx := context.Background()
+	job := fenceJob("claim-r")
+	nonce := store.ClaimNonce("claim-r")
+	dir := r.runDir(job)
+
+	// No directory yet (staging never ran): the revoke creates it and takes the start right.
+	res, err := r.a.RevokeAttempt(ctx, job, nonce)
+	if err != nil || res.Owner != ownerRevoked || !res.Created || !res.Stopped || len(res.Processes) != 0 {
+		t.Fatalf("absent: %+v %v", res, err)
+	}
+	if owner, _ := os.Readlink(filepath.Join(dir, "owner")); owner != ownerRevoked {
+		t.Fatalf("owner = %q", owner)
+	}
+	// A second revoke finds it revoked and does not create it again.
+	if res, err = r.a.RevokeAttempt(ctx, job, nonce); err != nil || res.Owner != ownerRevoked || res.Created {
+		t.Fatalf("again: %+v %v", res, err)
+	}
+
+	// A run attempt with a live process carrying the nonce, and one without.
+	job2 := fenceJob("claim-r2")
+	nonce2 := store.ClaimNonce("claim-r2")
+	dir2 := r.runDir(job2)
+	if err := os.MkdirAll(dir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ownerRun, filepath.Join(dir2, "owner")); err != nil {
+		t.Fatal(err)
+	}
+	res, err = r.a.RevokeAttempt(ctx, job2, nonce2)
+	if err != nil || res.Owner != ownerRun || res.Created || res.Done || len(res.Processes) != 0 {
+		t.Fatalf("run without process: %+v %v", res, err)
+	}
+	sleeper := exec.Command("sleep", "30")
+	sleeper.Env = append(os.Environ(), "QF_LAUNCH_NONCE="+nonce2)
+	if err := sleeper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Skip("no /proc")
+	}
+	res, err = r.a.RevokeAttempt(ctx, job2, nonce2)
+	if err != nil || res.Owner != ownerRun || len(res.Processes) != 1 || res.Processes[0].PID != sleeper.Process.Pid || res.Processes[0].StartTime == "" {
+		t.Fatalf("run with process: %+v %v", res, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, "done"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ = r.a.RevokeAttempt(ctx, job2, nonce2); !res.Done {
+		t.Fatalf("done not reported: %+v", res)
+	}
+	if err := r.a.MarkStopped(ctx, job2, nonce2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir2, "stopped")); err != nil {
+		t.Fatal("stopped marker not written")
+	}
+	proc := AttemptProcess{PID: sleeper.Process.Pid, StartTime: "12345"}
+	if err := r.a.RecordAttemptPID(ctx, job2, nonce2, proc); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir2, "agent.pid")); strings.TrimSpace(string(b)) != fmt.Sprintf("%d 12345", proc.PID) {
+		t.Fatalf("agent.pid = %q", b)
+	}
+	if _, err := r.a.RevokeAttempt(ctx, job2, "../escape"); err == nil {
+		t.Fatal("an invalid nonce was accepted")
+	}
+}
