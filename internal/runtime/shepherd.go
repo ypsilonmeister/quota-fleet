@@ -23,6 +23,8 @@ type ShepherdOptions struct {
 	Config         *config.Config
 	Store          *store.Store
 	Adapter        adapter.Adapter
+	HostAccess     adapter.HostFileAccessProvider
+	UsageMu        *sync.Mutex
 	Evaluator      evaluator.Evaluator
 	Notifier       Notifier
 	LauncherNotify chan<- struct{}
@@ -37,6 +39,11 @@ type evalFailureState struct {
 	count     int
 }
 
+type usageEndCacheEntry struct {
+	claimedBy   string
+	measurement *store.UsageMeasurement
+}
+
 // Shepherd periodically inspects claimed jobs, evaluates exited runs, transitions them
 // to done or failed, delivers results via Notifier, and signals Launcher when slots open.
 type Shepherd struct {
@@ -44,6 +51,9 @@ type Shepherd struct {
 	config         *config.Config
 	store          *store.Store
 	adapter        adapter.Adapter
+	hostAccess     adapter.HostFileAccessProvider
+	usageMu        *sync.Mutex
+	usageTimeout   time.Duration
 	evaluator      evaluator.Evaluator
 	notifier       Notifier
 	launcherNotify chan<- struct{}
@@ -52,9 +62,10 @@ type Shepherd struct {
 	now            func() time.Time
 	logger         *log.Logger
 
-	evalMu          sync.Mutex
-	evalFailures    map[int64]evalFailureState
-	captureFailures map[int64]evalFailureState
+	evalMu            sync.Mutex
+	evalFailures      map[int64]evalFailureState
+	captureFailures   map[int64]evalFailureState
+	usageEndAttempted map[int64]usageEndCacheEntry
 
 	finishMu  sync.Mutex
 	finishing map[int64]bool
@@ -85,20 +96,24 @@ func NewShepherd(opts ShepherdOptions) *Shepherd {
 		logger = log.Default()
 	}
 	return &Shepherd{
-		config:         opts.Config,
-		store:          opts.Store,
-		adapter:        opts.Adapter,
-		evaluator:      opts.Evaluator,
-		notifier:       opts.Notifier,
-		launcherNotify: opts.LauncherNotify,
-		interval:       interval,
-		maxEvalRetries: maxEvalRetries,
-		now:            nowFn,
-		logger:         logger,
-		evalFailures:   make(map[int64]evalFailureState),
-		finishing:      make(map[int64]bool),
-		stateGitHub:    newStateGitHub(opts.Config),
-		stateSlots:     make(chan struct{}, stateCheckParallel),
+		config:            opts.Config,
+		store:             opts.Store,
+		adapter:           opts.Adapter,
+		hostAccess:        opts.HostAccess,
+		usageMu:           opts.UsageMu,
+		usageTimeout:      DefaultUsagePluginTimeout,
+		evaluator:         opts.Evaluator,
+		notifier:          opts.Notifier,
+		launcherNotify:    opts.LauncherNotify,
+		interval:          interval,
+		maxEvalRetries:    maxEvalRetries,
+		now:               nowFn,
+		logger:            logger,
+		evalFailures:      make(map[int64]evalFailureState),
+		usageEndAttempted: make(map[int64]usageEndCacheEntry),
+		finishing:         make(map[int64]bool),
+		stateGitHub:       newStateGitHub(opts.Config),
+		stateSlots:        make(chan struct{}, stateCheckParallel),
 	}
 }
 
@@ -237,6 +252,9 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 		return nil
 	}
 	if current.Status != store.StatusClaimed || current.ClaimedBy != job.ClaimedBy {
+		return nil
+	}
+	if !s.ensureUsageEndRecorded(ctx, current, source) {
 		return nil
 	}
 
@@ -481,6 +499,79 @@ func (s *Shepherd) clearEvalFailure(jobID int64) {
 	s.evalMu.Lock()
 	defer s.evalMu.Unlock()
 	delete(s.evalFailures, jobID)
+}
+
+func (s *Shepherd) getUsageEndAttempt(jobID int64, claimedBy string) *store.UsageMeasurement {
+	s.evalMu.Lock()
+	defer s.evalMu.Unlock()
+	entry, ok := s.usageEndAttempted[jobID]
+	if !ok || entry.claimedBy != claimedBy {
+		return nil
+	}
+	return entry.measurement
+}
+
+func (s *Shepherd) setUsageEndAttempt(jobID int64, claimedBy string, m *store.UsageMeasurement) {
+	s.evalMu.Lock()
+	defer s.evalMu.Unlock()
+	if s.usageEndAttempted == nil {
+		s.usageEndAttempted = make(map[int64]usageEndCacheEntry)
+	}
+	s.usageEndAttempted[jobID] = usageEndCacheEntry{
+		claimedBy:   claimedBy,
+		measurement: m,
+	}
+}
+
+func (s *Shepherd) clearUsageEndAttempt(jobID int64) {
+	s.evalMu.Lock()
+	defer s.evalMu.Unlock()
+	delete(s.usageEndAttempted, jobID)
+}
+
+func (s *Shepherd) ensureUsageEndRecorded(ctx context.Context, current *store.Job, source string) bool {
+	pool, pluginCmd, ok := resolveEndUsagePool(s.config, current)
+	if !ok {
+		return true
+	}
+	if current.UsageEnd != nil && current.UsageEnd.ClaimNonce == store.ClaimNonce(current.ClaimedBy) {
+		s.clearUsageEndAttempt(current.ID)
+		return true
+	}
+
+	m := s.getUsageEndAttempt(current.ID, current.ClaimedBy)
+	if m == nil {
+		if source == "reconciler" {
+			m = &store.UsageMeasurement{
+				Pool:       pool,
+				Status:     "skipped",
+				MeasuredAt: s.now().UTC(),
+				Error:      "recovered_late",
+			}
+		} else {
+			var err error
+			m, err = runUsagePlugin(ctx, s.hostAccess, s.usageMu, s.now, s.usageTimeout, current, pool, pluginCmd, usageBoundaryEnd)
+			if err != nil {
+				return false
+			}
+		}
+		s.setUsageEndAttempt(current.ID, current.ClaimedBy, m)
+	}
+
+	if err := s.store.RecordUsageEnd(ctx, current, m); err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
+		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrTokenMismatch) {
+			s.clearUsageEndAttempt(current.ID)
+			s.logger.Printf("%s record usage_end ownership lost for job #%d: %v", source, current.ID, err)
+			return true
+		}
+		s.logger.Printf("%s record usage_end for job #%d error: %v", source, current.ID, err)
+		return true
+	}
+	s.clearUsageEndAttempt(current.ID)
+	return true
 }
 
 func (s *Shepherd) notifyLauncher() {

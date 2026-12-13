@@ -133,6 +133,38 @@ type Job struct {
 	RetryAfter *time.Time
 	// OnRateLimit is the per-job rate-limit policy: "" (config default), "requeue" or "fail".
 	OnRateLimit string
+
+	// Boundary pool usage plugin measurements (Issue #190).
+	UsageStart *UsageMeasurement
+	UsageEnd   *UsageMeasurement
+}
+
+// UsageMeasurement captures a pool-level usage plugin reading at job start or exit.
+type UsageMeasurement struct {
+	Pool               string    `json:"pool"`
+	Status             string    `json:"status"` // "ok" | "error" | "timeout" | "skipped"
+	MeasuredAt         time.Time `json:"measured_at"`
+	WeeklyRemainingPct *float64  `json:"weekly_remaining_pct"`
+	ShortRemainingPct  *float64  `json:"short_remaining_pct"`
+	ResetAt            *string   `json:"reset_at"`
+	ShortResetAt       *string   `json:"short_reset_at"`
+	AccountFP          *string   `json:"account_fp"`
+	Granularity        string    `json:"granularity,omitempty"` // "" | "integer_percent" | "fractional"
+	Error              string    `json:"error,omitempty"`
+	Stderr             string    `json:"stderr,omitempty"`
+	ClaimNonce         string    `json:"claim_nonce,omitempty"`
+}
+
+// UsageDelta captures the computed pool consumption across a job's start/end boundaries.
+type UsageDelta struct {
+	AccountFP        string   `json:"account_fp,omitempty"`
+	DurationSeconds  float64  `json:"duration_seconds"`
+	WeeklyUsedPct    *float64 `json:"weekly_used_pct"`
+	ShortUsedPct     *float64 `json:"short_used_pct"`
+	Granularity      string   `json:"granularity,omitempty"` // "" | "integer_percent" | "fractional"
+	Reason           string   `json:"reason,omitempty"`
+	WeeklySkipReason string   `json:"weekly_skip_reason,omitempty"`
+	ShortSkipReason  string   `json:"short_skip_reason,omitempty"`
 }
 
 // Values of jobs.session_source (Issue #176). Empty means unset, or an ID given through the API.

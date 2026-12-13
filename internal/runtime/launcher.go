@@ -6,29 +6,41 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
+	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
 // LauncherOptions configures a Launcher.
 type LauncherOptions struct {
+	Config     *config.Config
 	Store      *store.Store
 	Adapter    adapter.Adapter
+	HostAccess adapter.HostFileAccessProvider
+	UsageMu    *sync.Mutex
 	NotifyCh   <-chan struct{}
 	MaxClaimed int
+	Now        func() time.Time
 	Logger     *log.Logger
 }
 
 // Launcher waits for wakeup notifications, claims the oldest queued jobs up to MaxClaimed,
 // prepares their workdir, and launches them through Adapter. It never polls or patrols.
 type Launcher struct {
-	probeHost  func(string)
-	store      *store.Store
-	adapter    adapter.Adapter
-	notifyCh   <-chan struct{}
-	maxClaimed int
-	logger     *log.Logger
+	probeHost    func(string)
+	config       *config.Config
+	store        *store.Store
+	adapter      adapter.Adapter
+	hostAccess   adapter.HostFileAccessProvider
+	usageMu      *sync.Mutex
+	usageTimeout time.Duration
+	notifyCh     <-chan struct{}
+	maxClaimed   int
+	now          func() time.Time
+	logger       *log.Logger
 }
 
 // NewLauncher constructs a Launcher.
@@ -37,16 +49,25 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 	if maxClaimed <= 0 {
 		maxClaimed = 1
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = log.Default()
 	}
 	return &Launcher{
-		store:      opts.Store,
-		adapter:    opts.Adapter,
-		notifyCh:   opts.NotifyCh,
-		maxClaimed: maxClaimed,
-		logger:     logger,
+		config:       opts.Config,
+		store:        opts.Store,
+		adapter:      opts.Adapter,
+		hostAccess:   opts.HostAccess,
+		usageMu:      opts.UsageMu,
+		usageTimeout: DefaultUsagePluginTimeout,
+		notifyCh:     opts.NotifyCh,
+		maxClaimed:   maxClaimed,
+		now:          nowFn,
+		logger:       logger,
 	}
 }
 
@@ -142,6 +163,9 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			}
 			continue
 		}
+		if !l.measureUsageStart(ctx, job) {
+			return launched
+		}
 		if plan.Fenced {
 			stopped, serr := l.store.OperatorStoppedNonces(ctx, job.ID)
 			if serr != nil && ctx.Err() == nil {
@@ -185,6 +209,15 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 				}
 			}
 
+			// N-A: only record skipped usage_end when usage_start was already persisted.
+			if pool, _, ok := resolveEndUsagePool(l.config, job); ok {
+				skipErr := "launch_failed"
+				if errors.Is(err, adapter.ErrLaunchOutcomeUnknown) {
+					skipErr = "launch_outcome_unknown"
+				}
+				l.recordSkippedUsageEnd(ctx, job, pool, skipErr)
+			}
+
 			reason := fmt.Sprintf("launch failed: %v", err)
 			if _, ferr := l.store.Fail(ctx, job.ID, job.ClaimedBy, reason); ferr != nil {
 				l.logger.Printf("launcher fail job #%d after launch error: %v", job.ID, ferr)
@@ -212,5 +245,32 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 		if note := info.Meta[adapter.LaunchMetaSandboxNote]; note != "" {
 			l.logger.Printf("WARNING: launcher job #%d (agent=%s host=%s): %s", job.ID, job.Agent, job.Host, note)
 		}
+	}
+}
+
+func (l *Launcher) measureUsageStart(ctx context.Context, job *store.Job) bool {
+	pool, pluginCmd, ok := resolveStartUsagePool(l.config, job)
+	if !ok {
+		return true
+	}
+	m, err := runUsagePlugin(ctx, l.hostAccess, l.usageMu, l.now, l.usageTimeout, job, pool, pluginCmd, usageBoundaryStart)
+	if err != nil {
+		return false
+	}
+	if err := l.store.RecordUsageStart(ctx, job, m); err != nil && ctx.Err() == nil {
+		l.logger.Printf("launcher record usage_start for job #%d: %v", job.ID, err)
+	}
+	return true
+}
+
+func (l *Launcher) recordSkippedUsageEnd(ctx context.Context, job *store.Job, pool, skipErr string) {
+	m := &store.UsageMeasurement{
+		Pool:       pool,
+		Status:     "skipped",
+		MeasuredAt: l.now().UTC(),
+		Error:      skipErr,
+	}
+	if err := l.store.RecordUsageEnd(ctx, job, m); err != nil && ctx.Err() == nil {
+		l.logger.Printf("launcher record usage_end for job #%d: %v", job.ID, err)
 	}
 }

@@ -150,6 +150,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate chain columns: %w", err)
 	}
+	if err := ensureUsageColumns(ctx, writeDB); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate usage columns: %w", err)
+	}
 	if _, err := writeDB.ExecContext(ctx, stateCheckSchemaSQL); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate state checks: %w", err)
@@ -1086,6 +1090,8 @@ func (s *Store) Requeue(ctx context.Context, jobID int64) (*Job, error) {
 				claimed_by = '',
 				claimed_at = NULL,
 				launched_model = '',
+				usage_start = '',
+				usage_end = '',
 				last_error = '',
 				updated_at = ?
 			WHERE id = ? AND status IN ('failed', 'cancelled')
@@ -1193,6 +1199,8 @@ func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) 
 				claimed_by = '',
 				claimed_at = NULL,
 				launched_model = '',
+				usage_start = '',
+				usage_end = '',
 				attempts = attempts - ?,
 				updated_at = ?
 			WHERE id = ? AND status = 'claimed' AND claimed_by = ?
@@ -1693,6 +1701,7 @@ const jobColumns = `
 	selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
 	effort, chain_run_id, chain_seq,
 	rate_limit_retries, retry_after, on_rate_limit,
+	usage_start, usage_end,
 	coalesce((SELECT hold_id FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), ''),
 	coalesce((SELECT workdir FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), '')
 `
@@ -1729,6 +1738,8 @@ func scanJob(s rowScanner) (*Job, error) {
 		chainRunID      sql.NullString
 		chainSeq        sql.NullInt64
 		retryAfter      sql.NullString
+		usageStartStr   string
+		usageEndStr     string
 	)
 	err := s.Scan(
 		&j.ID, &j.RequestID, &j.Title, &statusStr,
@@ -1739,6 +1750,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&j.SelectedAgent, &j.SelectedModel, &j.SelectedPool, &j.SelectionReason, &j.SelectionMode,
 		&j.Effort, &chainRunID, &chainSeq,
 		&j.RateLimitRetries, &retryAfter, &j.OnRateLimit,
+		&usageStartStr, &usageEndStr,
 		&j.WorkspaceHoldID, &j.LaunchWorkdir,
 	)
 	if err != nil {
@@ -1794,6 +1806,18 @@ func scanJob(s rowScanner) (*Job, error) {
 		return nil, fmt.Errorf("decode worktree_spec: %w", err)
 	}
 	j.WorktreeSpec = wtSpec
+
+	usageStart, err := decodeUsageMeasurement(usageStartStr)
+	if err != nil {
+		return nil, fmt.Errorf("decode usage_start: %w", err)
+	}
+	j.UsageStart = usageStart
+
+	usageEnd, err := decodeUsageMeasurement(usageEndStr)
+	if err != nil {
+		return nil, fmt.Errorf("decode usage_end: %w", err)
+	}
+	j.UsageEnd = usageEnd
 	return &j, nil
 }
 

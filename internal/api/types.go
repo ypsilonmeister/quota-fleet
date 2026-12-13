@@ -57,8 +57,28 @@ type JobDTO struct {
 	RetryAfter       *time.Time `json:"retry_after,omitempty"`
 	OnRateLimit      string     `json:"on_rate_limit,omitempty"`
 
+	// Boundary pool usage plugin measurements and delta (Issue #190).
+	UsageStart *UsageMeasurementDTO `json:"usage_start,omitempty"`
+	UsageEnd   *UsageMeasurementDTO `json:"usage_end,omitempty"`
+	UsageDelta *store.UsageDelta    `json:"usage_delta,omitempty"`
+
 	// StateCheckEvidence is set only on GET /jobs/{id} for an allowed token (docs/25).
 	StateCheckEvidence []json.RawMessage `json:"state_check_evidence,omitempty"`
+}
+
+// UsageMeasurementDTO is the API representation of store.UsageMeasurement (omitting internal claim_nonce).
+type UsageMeasurementDTO struct {
+	Pool               string    `json:"pool"`
+	Status             string    `json:"status"`
+	MeasuredAt         time.Time `json:"measured_at"`
+	WeeklyRemainingPct *float64  `json:"weekly_remaining_pct"`
+	ShortRemainingPct  *float64  `json:"short_remaining_pct"`
+	ResetAt            *string   `json:"reset_at"`
+	ShortResetAt       *string   `json:"short_reset_at"`
+	AccountFP          *string   `json:"account_fp"`
+	Granularity        string    `json:"granularity,omitempty"`
+	Error              string    `json:"error,omitempty"`
+	Stderr             string    `json:"stderr,omitempty"`
 }
 
 func toJobDTO(j *store.Job) *JobDTO {
@@ -105,6 +125,44 @@ func toJobDTO(j *store.Job) *JobDTO {
 	dto.RateLimitRetries = j.RateLimitRetries
 	dto.RetryAfter = j.RetryAfter
 	dto.OnRateLimit = j.OnRateLimit
+	dto.UsageStart = toUsageMeasurementDTO(j.UsageStart)
+	dto.UsageEnd = toUsageMeasurementDTO(j.UsageEnd)
+	dto.UsageDelta = store.ComputeUsageDelta(j.UsageStart, j.UsageEnd)
+	return dto
+}
+
+func toUsageMeasurementDTO(m *store.UsageMeasurement) *UsageMeasurementDTO {
+	if m == nil {
+		return nil
+	}
+	dto := &UsageMeasurementDTO{
+		Pool:        m.Pool,
+		Status:      m.Status,
+		MeasuredAt:  m.MeasuredAt,
+		Granularity: m.Granularity,
+		Error:       m.Error,
+		Stderr:      m.Stderr,
+	}
+	if m.WeeklyRemainingPct != nil {
+		v := *m.WeeklyRemainingPct
+		dto.WeeklyRemainingPct = &v
+	}
+	if m.ShortRemainingPct != nil {
+		v := *m.ShortRemainingPct
+		dto.ShortRemainingPct = &v
+	}
+	if m.ResetAt != nil {
+		v := *m.ResetAt
+		dto.ResetAt = &v
+	}
+	if m.ShortResetAt != nil {
+		v := *m.ShortResetAt
+		dto.ShortResetAt = &v
+	}
+	if m.AccountFP != nil {
+		v := *m.AccountFP
+		dto.AccountFP = &v
+	}
 	return dto
 }
 

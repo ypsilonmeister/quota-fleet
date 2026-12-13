@@ -1290,6 +1290,11 @@ func isValidEnvKey(k string) bool {
 	return true
 }
 
+// ShellQuote single-quotes s for safe interpolation in POSIX sh.
+func ShellQuote(s string) string {
+	return shellQuote(s)
+}
+
 // shellQuote single-quotes s for safe interpolation in POSIX sh.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
