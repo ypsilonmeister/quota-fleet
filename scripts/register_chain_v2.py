@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--trial", required=True, type=int)
     parser.add_argument("--max-rounds", type=int, default=3)
     parser.add_argument("--step-settings", required=True, type=Path,
-                        help="JSON object keyed by job step, with agent and optional model or acceptance_criteria")
+                        help="JSON object keyed by job step, with agent and optional model, effort, or acceptance_criteria")
     parser.add_argument("--url", help="quota-fleet API URL")
     parser.add_argument("--state-checks", action="store_true", help="verify the GitHub PR and branch at job completion")
     parser.add_argument("--base-sha", help="verified base commit for --state-checks when the worker repository is remote")
@@ -77,15 +77,17 @@ def main():
         step["title"] = f"{issue_ref} {step['title']}"
         config = settings[name]
         if (not isinstance(config, dict)
-                or config.keys() - {"agent", "model", "acceptance_criteria"}
+                or config.keys() - {"agent", "model", "effort", "acceptance_criteria"}
                 or any(not isinstance(value, str) for value in config.values())
                 or not config.get("agent", "").strip()):
-            parser.error(f"{name} needs an agent and optional model or acceptance_criteria strings")
+            parser.error(f"{name} needs an agent and optional model, effort, or acceptance_criteria strings")
         step["instructions"] = f"Issue: {args.issue}\n" + step["instructions"].replace("$repo", repo)
         step["acceptance_criteria"] = step["acceptance_criteria"].replace("$issue", args.issue)
         step["agent"] = config["agent"]
         if config.get("model"):
             step["model"] = config["model"]
+        if config.get("effort"):
+            step["effort"] = config["effort"]
         if config.get("acceptance_criteria"):
             step["acceptance_criteria"] = "\n".join(filter(None, (step["acceptance_criteria"], config["acceptance_criteria"])))
 

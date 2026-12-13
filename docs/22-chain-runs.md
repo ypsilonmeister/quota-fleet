@@ -289,6 +289,11 @@ serve の専用 UID だけが鍵を読めるようにし、ワーカーから鍵
 `design_fix` の `agent` を追加し、必要に応じて `model` を指定する。個別の
 `acceptance_criteria` はテンプレートの条件に追加される。
 
+各ジョブ工程には任意の文字列 `effort` を指定できる（例：`"implement": {"agent": "codex", "effort": "high"}`）。
+省略時と空文字列の場合、出力に `effort` は含まれない。値とエージェントの組み合わせはサーバー側で検証する。
+`--render-only` で出力を確認できるが、登録には `steps.<name>.effort` に対応したサーバーが必要となる。
+現行サーバーはこのキーを未知の項目として拒否するため、登録時は下の例のように省略する。
+
 ```json
 {
   "design": {"agent": "codex", "model": "gpt-6.2-sol"},
