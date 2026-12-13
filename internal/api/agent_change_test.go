@@ -769,6 +769,8 @@ func TestReassignQueuedSessionAndEffortGuards(t *testing.T) {
 	}{
 		{name: "session", session: "existing-session", agent: "agy", model: "gemini-4-neon-high", message: "session_id"},
 		{name: "unsupported effort", agent: "agy", model: "gemini-4-neon-high", effort: "high", message: "effort cannot be combined"},
+		{name: "claude ultra effort", agent: "claude", model: "claude-opus", effort: "ultra", message: "not supported for agent claude"},
+		{name: "claude persistent effort", agent: "claude", model: "claude-opus", effort: "persistent", message: "not supported for agent claude"},
 		{name: "host CLI", agent: "claude", model: "claude-opus", effort: "high", message: "not the claude CLI"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -799,4 +801,61 @@ func TestReassignQueuedSessionAndEffortGuards(t *testing.T) {
 			assertAgentChangeCount(t, db, 0)
 		})
 	}
+
+	t.Run("codex persistent reassigned to claude requires clearing or downgrading effort", func(t *testing.T) {
+		ctx := context.Background()
+		cfg := agentChangeConfig()
+		cfg.Agents["codex"] = config.AgentConfig{Models: []config.ModelConfig{{ID: "gpt-6.3-astra"}}}
+		cfg.Pools["codex"] = config.PoolConfig{AppliesTo: []config.PoolTarget{{Agent: "codex"}}}
+		st, ts, db := newAgentChangeTestServer(t, Options{Config: cfg, Pools: cfg.Pools})
+		job, _, err := st.CreateJob(ctx, store.CreateJobParams{
+			RequestID: "codex-persistent", Title: "codex persistent", Agent: "codex", Model: "gpt-6.3-astra", Pool: "codex", Host: "worker", Effort: "persistent",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		url := fmt.Sprintf("%s/jobs/%d/agent", ts.URL, job.ID)
+
+		// Omitting effort inherits "persistent", which claude does not support.
+		resp := doJSON(t, http.MethodPatch, url, "", map[string]string{
+			"agent": "claude", "model": "claude-opus", "reason": "switch to claude",
+		})
+		out := decodeResp[ErrorResponse](t, resp)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(out.Error, `send effort: ""`) {
+			t.Fatalf("PATCH without effort status %d: %+v", resp.StatusCode, out)
+		}
+		assertAgentChangeCount(t, db, 0)
+
+		// Changing effort to a claude-supported value ("max") succeeds.
+		resp = doJSON(t, http.MethodPatch, url, "", map[string]string{
+			"agent": "claude", "model": "claude-opus", "effort": "max", "reason": "switch to claude max",
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH with effort=max status %d: %+v", resp.StatusCode, decodeResp[ErrorResponse](t, resp))
+		}
+		res := decodeResp[queuedAgentChangeResponse](t, resp)
+		if res.Job.Agent != "claude" || res.Job.Effort != "max" {
+			t.Fatalf("reassigned job = %+v, want claude/max", res.Job)
+		}
+		assertAgentChangeCount(t, db, 1)
+
+		// Clearing effort on another codex persistent job also succeeds.
+		job2, _, err := st.CreateJob(ctx, store.CreateJobParams{
+			RequestID: "codex-persistent-2", Title: "codex persistent 2", Agent: "codex", Model: "gpt-6.3-astra", Pool: "codex", Host: "worker", Effort: "persistent",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp = doJSON(t, http.MethodPatch, fmt.Sprintf("%s/jobs/%d/agent", ts.URL, job2.ID), "", map[string]string{
+			"agent": "claude", "model": "claude-opus", "effort": "", "reason": "clear effort",
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH with effort=\"\" status %d: %+v", resp.StatusCode, decodeResp[ErrorResponse](t, resp))
+		}
+		res2 := decodeResp[queuedAgentChangeResponse](t, resp)
+		if res2.Job.Agent != "claude" || res2.Job.Effort != "" {
+			t.Fatalf("reassigned job2 = %+v, want claude with empty effort", res2.Job)
+		}
+		assertAgentChangeCount(t, db, 2)
+	})
 }

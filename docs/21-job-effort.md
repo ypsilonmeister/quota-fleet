@@ -4,9 +4,15 @@ Issue #27 の実装メモ。ジョブ登録時に推論の深さ（effort）を�
 実装: `internal/store/effort.go`（検証）、`internal/adapter/driver.go` の `effortArgs`（起動コマンド）、`internal/api` の `POST /jobs`、MCP `create_job`。
 
 ## 1. 値
-- 登録フィールド `effort`（任意）: `low` | `medium` | `high` | `xhigh`。
-- 前後の空白は除いて扱う。大文字（`HIGH`）や上記以外（`max`、`minimal`、`none` など）は不正値として **400**。
-- `max` は CLI 側（codex / claude）が受け付けるが、fleet では受理しない（運用で使わない段のため）。
+- 登録フィールド `effort`（任意、エージェント単位で許可値を検証）:
+  - `codex`: `low` | `medium` | `high` | `xhigh` | `max` | `ultra` | `persistent`（7 段）
+  - `claude`: `low` | `medium` | `high` | `xhigh` | `max`（5 段。`ultra` / `persistent` は **400**）
+- 前後の空白は除いて扱う。大文字（`HIGH`）や上記以外（`minimal`、`none` など）は不正値として **400**。
+- 当初（#27）は運用で使わない段として `max` を受理していなかったが、2026-12-13（#188）の GPT-6.3 Astra 対応に伴い、`codex` は 7 段、`claude` は CLI の受理範囲（§3.1）に合わせて 5 段を受理するように見直した。
+- **エージェント単位のみを検証し、`model × effort` の組み合わせ検証は行わない**:
+  - `POST /jobs` では `model` の省略が可能（実行先ホストの既定モデルに委ねる）であり、非対応のモデル×段の組み合わせは Codex 側 API の `invalid_enum_value` が歯止めになる前提としている。
+  - **未検証事項・既知の制約**: §3.1 で記録した `invalid_enum_value` の受理値一覧は `codex-cli 0.169.1` 時点の単発観測であり、`gpt-6.3-astra` が導入した `ultra` / `persistent` を含まない。そのため、他モデル（例: `gpt-6.2-astra` や `gpt-6.2-sol`）に `persistent` / `ultra` を渡したとき実行時に `invalid_enum_value` で拒否されるか、バックエンド側でサイレントダウングレード／無視されるかは未検証である。なお、`invalid_enum_value` で終了コード非 0 となった場合でも、`internal/runtime/rate_limit.go` のレート制限判定には一致しないためプールクールダウンや再キューは誤発火しない。
+  - **Claude との非対称性**: Claude Code CLI（2.1.331）は未対応の `--effort` 値でもエラーにせず実行する（§3.1）ため、`claude` については fleet 側の 5 段許可リストが引き続き一次の歯止めとなる。
 
 ## 2. 保存と応答
 - ジョブの `effort` 列（TEXT、既定 `''`）に保存する。既存 DB は起動時に列を追加する（既存行は `''`）。
@@ -32,17 +38,21 @@ Issue #27 の実装メモ。ジョブ登録時に推論の深さ（effort）を�
   - Windows（agent-run.cmd）はテンプレートのトークンを値として引用し直すため、トークンが `--` そのものの場合だけが終端になる（`'--'` はリテラルの `'--'` として渡る）。
 - **登録時に実行先で渡せるかを確かめる**。`POST /jobs` は fleet.yaml からジョブの `host` と agent のドライバ（`launch` / `resume` テンプレートとホスト別 `command` 上書き）を解決し、実際に起動する実行ファイルがその agent 自身の CLI でなければ **400** にする。判定は実行ファイルのベース名（ディレクトリと Windows の拡張子 `.exe` / `.cmd` / `.bat` / `.ps1` を除く）が agent 名（`claude` / `codex`）と一致するか。`/home/u/.local/bin/claude` や `C:\...\npm\claude.cmd` は受理、`/opt/bin/run-agent.sh` のようなラッパーや別名のバイナリは、`--effort` / `-c` を受けるか分からないので拒否する。effort 未指定のジョブはこの判定をしない。
   - fleet.yaml を読み込んでいない API サーバー、または `host` が fleet.yaml に無いジョブではこの判定を省く（ホスト未定義は起動時に別途失敗する）。
-  - 続けて、サーバーが実ホストに届く構成（`runtime.adapter: ssh`）では **ジョブの host 上でその CLI に `--help` を実行** し、ヘルプに effort の指定手段（claude は `--effort`、codex は `-c, --config`）があるかを確かめる。無ければ **400**（例: `/opt/legacy/bin/claude` のように名前は claude でも `--effort` を持たない古い CLI）。実行ファイルが host に無い場合も 400。
+  - 続けて、サーバーが実ホストに届く構成（`runtime.adapter: ssh`）では **ジョブの host 上でその CLI に `--help` を実行** し、ヘルプに effort の指定手段（claude は `--effort`、codex は `-c, --config`）があるかを確かめる。無ければ **400**（例: `/opt/legacy/bin/claude` のように名前は claude でも `--effort` を持たない古い CLI）。実行ファイルが host に無い場合も 400。なお、このプローブはフラグ有無のみを確認し、個々の enum 値（`max` / `ultra` / `persistent` など）を CLI が受理するかまでは検証しない（既知の制約: 古い `codex` CLI が動くホストでは登録を通過し、実行時に §1 の `invalid_enum_value` 側で失敗する）。
   - host に接続できない・プローブがタイムアウトした（15 秒）など、判定できなかったときは **503**（受理も「非対応」の断定もしない）。
   - 判定が付いた結果（対応・非対応）は (host, agent, 実行ファイル) ごとに 10 分間再利用する。接続失敗は記憶しない。
   - 実行ファイルが **相対パス**（`./claude`、`bin/claude`、`.\claude.exe` など、区切り文字を含むが `/`・`~/`・ドライブ文字・UNC で始まらないもの）のときは、プローブせずに **400** にする。起動時はジョブの workdir に移動してから実行するため、どのファイルが起動されるかは workdir（worktree モードでは起動直前に作られる）で決まり、登録時のプローブ（host のログインディレクトリで実行）とは別のファイルを判定しうるため。絶対パスかコマンド名だけ（PATH で解決）を指定する。effort 未指定のジョブはこれまでどおり受理する。
   - mock アダプタ（実ホストが無い）ではこのプローブを行わず、上の構成上の判定だけをする（相対パスの拒否は構成上の判定なので mock でも行う）。
 - Windows（agent-run.cmd）でも同じ引数を付ける（`=` を含むため `"model_reasoning_effort=<値>"` と引用される）。
 
-### 3.1 CLI の確認（2026-11-26、ubuntu 上のプローブ）
-- codex-cli 0.169.1: `codex exec --help` に `-c, --config <key=value>` がある。`-c model_reasoning_effort=low` で実行すると起動ヘッダに `reasoning effort: low` と出て応答が返った。`-c model_reasoning_effort=bogus` ではヘッダに `bogus` と出たうえで API が `invalid_enum_value`（受理値: none, minimal, low, medium, high, xhigh, max）で拒否した。値が API まで届いていることはこれで確認できる。
-- Claude Code 2.1.331: `claude --help` に `--effort <level>  Effort level for the current session (low, medium, high, xhigh, max)` がある。`claude -p --effort low` は正常終了した。ただし `--effort bogus` も **エラーにならず** に実行された（CLI は値を検証しない）。どの段で推論したかは CLI の出力からは確認できなかった。よって fleet 側の値検証（§1）が唯一の歯止め。
-- 登録時のプローブ（§3）は上記のヘルプ行で判定する。codex-cli 0.169.1 の `codex --help` に対してプローブを実行し、対応と判定されることを確認した。claude の判定はテスト用の偽 CLI（`--effort <level>` 行の有無）で確認しており、実機の Claude Code に対しては未実行。
+### 3.1 CLI の確認
+- **2026-11-26（ubuntu 上のプローブ）**:
+  - codex-cli 0.169.1: `codex exec --help` に `-c, --config <key=value>` がある。`-c model_reasoning_effort=low` で実行すると起動ヘッダに `reasoning effort: low` と出て応答が返った。`-c model_reasoning_effort=bogus` ではヘッダに `bogus` と出たうえで API が `invalid_enum_value`（受理値: none, minimal, low, medium, high, xhigh, max）で拒否した。値が API まで届いていることはこれで確認できる。
+  - Claude Code 2.1.331: `claude --help` に `--effort <level>  Effort level for the current session (low, medium, high, xhigh, max)` がある。`claude -p --effort low` は正常終了した。ただし `--effort bogus` も **エラーにならず** に実行された（CLI は値を検証しない）。どの段で推論したかは CLI の出力からは確認できなかった。よって fleet 側の値検証（§1）が唯一の歯止め。
+  - 登録時のプローブ（§3）は上記のヘルプ行で判定する。codex-cli 0.169.1 の `codex --help` に対してプローブを実行し、対応と判定されることを確認した。claude の判定はテスト用の偽 CLI（`--effort <level>` 行の有無）で確認しており、実機の Claude Code に対しては未実行。
+- **2026-12-13（ubuntu-vm 上の確認、#188）**:
+  - `codex 0.175.0` の `codex debug models` で、`gpt-6.3-astra` の `supported_reasoning_levels` として `low`（既定） / `medium` / `high` / `xhigh` / `max` / `ultra` / `persistent` の 7 段を確認した（`gpt-6.2-astra` は `persistent` 無しの 6 段）。
+  - `codex exec -m gpt-6.3-astra` の実行ではモデル未対応の拒否ではなく利用上限エラー（当時の 5 時間枠枯渇）となり、モデル名自体はサーバーに受理されることを確認した。
 
 ## 4. 検証の順序
 1. Selector（docs/19）が空の agent / model / pool を埋める。**Selector は effort を選ばない・変えない**（登録者の指定をそのまま使う）。

@@ -171,8 +171,9 @@ Selector stage S3, and superseding held jobs.
 >   `ok_to_merge` or `changes_needed` (requires an API key and an
 >   `operate`-scoped token).
 > - **Per-job reasoning effort** ([docs/21](docs/21-job-effort.md)): optional
->   `effort` (`low` | `medium` | `high` | `xhigh`) on `POST /jobs` and MCP
->   `create_job` for `codex` and `claude` jobs.
+>   `effort` (`low` | `medium` | `high` | `xhigh` | `max` for `claude`, plus
+>   `ultra` | `persistent` for `codex`) on `POST /jobs` and MCP `create_job` for
+>   `codex` and `claude` jobs.
 > - **Agent version inventory** (`quota-fleet agents`,
 >   [docs/08](docs/08-agent-versions.md)): probes versions across hosts with
 >   drift detection (no automatic updates).
