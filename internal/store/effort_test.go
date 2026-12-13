@@ -21,16 +21,25 @@ func TestValidateEffort(t *testing.T) {
 		{"codex", "medium", true},
 		{"codex", "high", true},
 		{"codex", "xhigh", true},
+		{"codex", "max", true},
+		{"codex", "ultra", true},
+		{"codex", "persistent", true},
 		{"claude", "low", true},
+		{"claude", "medium", true},
+		{"claude", "high", true},
 		{"claude", "xhigh", true},
-		{" codex ", " high ", true},
-		{"codex", "max", false},
+		{"claude", "max", true},
+		{" codex ", " persistent ", true},
+		{" claude ", " max ", true},
 		{"codex", "HIGH", false},
 		{"codex", "minimal", false},
 		{"codex", "bogus", false},
+		{"claude", "ultra", false},
+		{"claude", "persistent", false},
 		{"claude", "none", false},
 		{"agy", "high", false},
 		{"agy", "low", false},
+		{"agy", "bogus", false},
 		{"", "high", false},
 		{"custom", "high", false},
 	}
@@ -70,9 +79,23 @@ func TestCreateJobStoresEffort(t *testing.T) {
 		t.Fatalf("unset effort = %q (%v), want empty", plain.Effort, err)
 	}
 
+	for _, tc := range []struct {
+		id, agent, effort string
+	}{
+		{"e-codex-persistent", "codex", "persistent"},
+		{"e-claude-max", "claude", "max"},
+	} {
+		j, ok, err := st.CreateJob(ctx, CreateJobParams{RequestID: tc.id, Title: "t", Agent: tc.agent, Effort: tc.effort})
+		if err != nil || !ok || j.Effort != tc.effort {
+			t.Fatalf("CreateJob(%s/%s) = (%+v, %v, %v)", tc.agent, tc.effort, j, ok, err)
+		}
+	}
+
 	for _, p := range []CreateJobParams{
 		{RequestID: "e3", Title: "t", Agent: "agy", Model: "gemini-4-neon-medium", Effort: "high"},
-		{RequestID: "e4", Title: "t", Agent: "codex", Effort: "max"},
+		{RequestID: "e4", Title: "t", Agent: "codex", Effort: "bogus"},
+		{RequestID: "e5", Title: "t", Agent: "claude", Effort: "ultra"},
+		{RequestID: "e6", Title: "t", Agent: "claude", Effort: "persistent"},
 	} {
 		if _, _, err := st.CreateJob(ctx, p); !errors.Is(err, ErrInvalidInput) {
 			t.Errorf("CreateJob(%+v) err = %v, want ErrInvalidInput", p, err)

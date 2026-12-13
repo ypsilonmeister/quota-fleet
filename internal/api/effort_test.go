@@ -21,17 +21,21 @@ func TestCreateJobEffort(t *testing.T) {
 	now := time.Now()
 	url := selectorGateServer(t, config.SelectorModeOff, config.GateModeOff, healthySnap(now), now, nil)
 
-	status, job, body := postJob(t, url, CreateJobRequest{RequestID: "e-codex", Title: "t", Agent: "codex", Effort: "xhigh"})
-	if status != http.StatusCreated || job.Effort != "xhigh" {
-		t.Fatalf("codex+xhigh: status=%d job=%+v body=%s", status, job, body)
-	}
-	if got := getJob(t, url, job.ID); got.Effort != "xhigh" {
-		t.Fatalf("GET /jobs/{id} effort = %q, want xhigh", got.Effort)
+	for _, effort := range []string{"xhigh", "max", "ultra", "persistent"} {
+		status, job, body := postJob(t, url, CreateJobRequest{RequestID: "e-codex-" + effort, Title: "t", Agent: "codex", Effort: effort})
+		if status != http.StatusCreated || job.Effort != effort {
+			t.Fatalf("codex+%s: status=%d job=%+v body=%s", effort, status, job, body)
+		}
+		if got := getJob(t, url, job.ID); got.Effort != effort {
+			t.Fatalf("GET /jobs/{id} effort = %q, want %s", got.Effort, effort)
+		}
 	}
 
-	status, job, body = postJob(t, url, CreateJobRequest{RequestID: "e-claude", Title: "t", Agent: "claude", Effort: "high"})
-	if status != http.StatusCreated || job.Effort != "high" {
-		t.Fatalf("claude+high: status=%d job=%+v body=%s", status, job, body)
+	for _, effort := range []string{"high", "max"} {
+		status, job, body := postJob(t, url, CreateJobRequest{RequestID: "e-claude-" + effort, Title: "t", Agent: "claude", Effort: effort})
+		if status != http.StatusCreated || job.Effort != effort {
+			t.Fatalf("claude+%s: status=%d job=%+v body=%s", effort, status, job, body)
+		}
 	}
 
 	// Unset effort: field omitted from the response (legacy shape).
@@ -52,7 +56,9 @@ func TestCreateJobEffort(t *testing.T) {
 		req  CreateJobRequest
 		want string
 	}{
-		{"invalid value", CreateJobRequest{RequestID: "bad-1", Title: "t", Agent: "codex", Effort: "max"}, "not supported"},
+		{"invalid value", CreateJobRequest{RequestID: "bad-1", Title: "t", Agent: "codex", Effort: "bogus"}, "not supported"},
+		{"claude ultra", CreateJobRequest{RequestID: "bad-claude-ultra", Title: "t", Agent: "claude", Effort: "ultra"}, "not supported for agent claude"},
+		{"claude persistent", CreateJobRequest{RequestID: "bad-claude-persistent", Title: "t", Agent: "claude", Effort: "persistent"}, "not supported for agent claude"},
 		{"agy", CreateJobRequest{RequestID: "bad-2", Title: "t", Agent: "agy", Model: "gemini-4-neon-medium", Effort: "high"}, "agy"},
 		{"no agent", CreateJobRequest{RequestID: "bad-3", Title: "t", Effort: "high"}, "requires an agent"},
 		{"other agent", CreateJobRequest{RequestID: "bad-4", Title: "t", Agent: "custom", Effort: "low"}, "not supported for agent"},
@@ -64,18 +70,20 @@ func TestCreateJobEffort(t *testing.T) {
 	}
 }
 
-// The Gate keeps effort in the held payload, and a rejected effort is 400 before any hold.
+// The Gate keeps effort in the held payload (including persistent), and a rejected effort is 400 before any hold.
 func TestCreateJobEffortGateHold(t *testing.T) {
 	now := time.Now()
 	url := selectorGateServer(t, config.SelectorModeOff, config.GateModeEnforce, healthySnap(now, "codex", "agy-gemini"), now, nil)
 
-	resp := doJSON(t, http.MethodPost, url+"/jobs", "", CreateJobRequest{RequestID: "held-e", Title: "t", Agent: "codex", Pool: "codex", Effort: "medium"})
-	if resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", resp.StatusCode)
-	}
-	hold := decodeResp[HoldJobResponse](t, resp)
-	if hold.Held == nil || hold.Held.Payload.Effort != "medium" {
-		t.Fatalf("held payload = %+v, want effort medium", hold.Held)
+	for _, effort := range []string{"medium", "persistent"} {
+		resp := doJSON(t, http.MethodPost, url+"/jobs", "", CreateJobRequest{RequestID: "held-" + effort, Title: "t", Agent: "codex", Pool: "codex", Effort: effort})
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("%s: status = %d, want 202", effort, resp.StatusCode)
+		}
+		hold := decodeResp[HoldJobResponse](t, resp)
+		if hold.Held == nil || hold.Held.Payload.Effort != effort {
+			t.Fatalf("%s: held payload = %+v, want effort %s", effort, hold.Held, effort)
+		}
 	}
 
 	status, _, body := postJob(t, url, CreateJobRequest{RequestID: "held-agy", Title: "t", Agent: "agy", Pool: "agy-gemini", Effort: "high"})
@@ -251,9 +259,13 @@ func TestCreateJobEffortHostCLIProbe(t *testing.T) {
 		{"p-legacy-none", "claude", "legacy", "", http.StatusCreated, "", 0},
 		{"p-current", "claude", "current", "high", http.StatusCreated, "", 1},
 		{"p-current-again", "claude", "current", "medium", http.StatusCreated, "", 0},
+		{"p-current-max", "claude", "current", "max", http.StatusCreated, "", 0},
+		{"p-claude-ultra-rejected", "claude", "current", "ultra", http.StatusBadRequest, "not supported for agent claude", 0},
+		{"p-claude-persistent-rejected", "claude", "current", "persistent", http.StatusBadRequest, "not supported for agent claude", 0},
 		{"p-missing", "claude", "missing", "high", http.StatusBadRequest, "was not found", 0},
 		{"p-codex-legacy", "codex", "codex-legacy", "low", http.StatusBadRequest, "does not list -c/--config", 1},
 		{"p-codex-current", "codex", "codex-current", "low", http.StatusCreated, "", 1},
+		{"p-codex-persistent", "codex", "codex-current", "persistent", http.StatusCreated, "", 0},
 		{"p-down", "claude", "down", "high", http.StatusServiceUnavailable, "cannot confirm effort support", 0},
 		{"p-wrapped", "claude", "wrapped", "high", http.StatusBadRequest, "not the claude CLI", 0},
 	} {

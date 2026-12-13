@@ -26,6 +26,27 @@ func TestBuildLaunchCommandEffort(t *testing.T) {
 			wantWin: `codex exec --skip-git-repo-check -c "model_reasoning_effort=xhigh" - < prompt.txt > agent.log 2> agent.err.log`,
 		},
 		{
+			name:    "codex with max effort",
+			agent:   "codex",
+			job:     store.Job{ID: 1, Agent: "codex", Effort: "max"},
+			wantLin: `codex exec --skip-git-repo-check -c 'model_reasoning_effort=max' < '/w/prompt.txt' > '/w/agent.log' 2>&1`,
+			wantWin: `codex exec --skip-git-repo-check -c "model_reasoning_effort=max" - < prompt.txt > agent.log 2> agent.err.log`,
+		},
+		{
+			name:    "codex with ultra effort",
+			agent:   "codex",
+			job:     store.Job{ID: 1, Agent: "codex", Effort: "ultra"},
+			wantLin: `codex exec --skip-git-repo-check -c 'model_reasoning_effort=ultra' < '/w/prompt.txt' > '/w/agent.log' 2>&1`,
+			wantWin: `codex exec --skip-git-repo-check -c "model_reasoning_effort=ultra" - < prompt.txt > agent.log 2> agent.err.log`,
+		},
+		{
+			name:    "codex with persistent effort",
+			agent:   "codex",
+			job:     store.Job{ID: 1, Agent: "codex", Model: "gpt-6.3-astra", Effort: "persistent"},
+			wantLin: `codex exec --skip-git-repo-check --model 'gpt-6.3-astra' -c 'model_reasoning_effort=persistent' < '/w/prompt.txt' > '/w/agent.log' 2>&1`,
+			wantWin: `codex exec --skip-git-repo-check --model gpt-6.3-astra -c "model_reasoning_effort=persistent" - < prompt.txt > agent.log 2> agent.err.log`,
+		},
+		{
 			name:    "codex without effort is unchanged",
 			agent:   "codex",
 			job:     store.Job{ID: 1, Agent: "codex"},
@@ -40,6 +61,13 @@ func TestBuildLaunchCommandEffort(t *testing.T) {
 			wantWin: `claude -p --model claude-opus-5-5 --effort high < prompt.txt > agent.log 2> agent.err.log`,
 		},
 		{
+			name:    "claude with max effort",
+			agent:   "claude",
+			job:     store.Job{ID: 1, Agent: "claude", Model: "claude-opus-5-5", Effort: "max"},
+			wantLin: `claude -p --model 'claude-opus-5-5' --effort max < '/w/prompt.txt' > '/w/agent.log' 2>&1`,
+			wantWin: `claude -p --model claude-opus-5-5 --effort max < prompt.txt > agent.log 2> agent.err.log`,
+		},
+		{
 			name:    "claude without effort is unchanged",
 			agent:   "claude",
 			job:     store.Job{ID: 1, Agent: "claude", Model: "claude-opus-5-5"},
@@ -52,6 +80,13 @@ func TestBuildLaunchCommandEffort(t *testing.T) {
 			job:     store.Job{ID: 1, Agent: "claude", Model: "claude-opus-5-5", SessionID: "s1", Effort: "low"},
 			wantLin: `claude -p --effort low --resume 's1' < '/w/prompt.txt' > '/w/agent.log' 2>&1`,
 			wantWin: `claude -p --resume s1 --effort low < prompt.txt > agent.log 2> agent.err.log`,
+		},
+		{
+			name:    "claude resume with max effort",
+			agent:   "claude",
+			job:     store.Job{ID: 1, Agent: "claude", Model: "claude-opus-5-5", SessionID: "s1", Effort: "max"},
+			wantLin: `claude -p --effort max --resume 's1' < '/w/prompt.txt' > '/w/agent.log' 2>&1`,
+			wantWin: `claude -p --resume s1 --effort max < prompt.txt > agent.log 2> agent.err.log`,
 		},
 	}
 	for _, c := range cases {
@@ -77,6 +112,29 @@ func TestBuildLaunchCommandEffort(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("codex resume with persistent effort", func(t *testing.T) {
+		drv, err := ResolveDriver(nil, config.HostConfig{OS: "linux"}, "codex")
+		if err != nil {
+			t.Fatalf("ResolveDriver: %v", err)
+		}
+		job := store.Job{
+			ID:            1,
+			Agent:         "codex",
+			Model:         "gpt-6.3-astra",
+			Effort:        "persistent",
+			SessionID:     testSessionID,
+			SessionSource: store.SessionSourceCaptured,
+		}
+		got, err := drv.BuildLaunchCommand(&job, "/w", "/w/prompt.txt", "/w/agent.log", false)
+		if err != nil {
+			t.Fatalf("BuildLaunchCommand: %v", err)
+		}
+		want := `codex exec resume --skip-git-repo-check --model 'gpt-6.3-astra' -c 'model_reasoning_effort=persistent' '` + testSessionID + `' - < '/w/prompt.txt' > '/w/agent.log' 2>&1`
+		if got != want {
+			t.Errorf("linux resume = %q\n want %q", got, want)
+		}
+	})
 }
 
 func TestBuildLaunchCommandEffortBeforeSandboxFlag(t *testing.T) {

@@ -190,7 +190,8 @@ type CreateJobParams struct {
 	SelectionReason string `json:"selection_reason,omitempty"`
 	SelectionMode   string `json:"selection_mode,omitempty"`
 
-	// Effort is the per-job reasoning effort (docs/21): low|medium|high|xhigh, empty = agent default.
+	// Effort is the per-job reasoning effort (docs/21): low|medium|high|xhigh|max for claude,
+	// plus ultra|persistent for codex; empty = agent default.
 	Effort string `json:"effort,omitempty"`
 
 	// OnRateLimit is the per-job rate-limit policy (Issue #56): "" | "requeue" | "fail".

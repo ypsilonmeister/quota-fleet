@@ -235,7 +235,7 @@ func TestChainDoubleDriveCounterexamples(t *testing.T) {
 		e := newChainEnv(t, config.GateModeOff)
 		d := e.definition("init", 0, "")
 		js, hash, _ := d.CanonicalJSON()
-		bad := store.ChainStepWrite{Params: store.CreateJobParams{Title: "x", Agent: "codex", Effort: "ultra"}}
+		bad := store.ChainStepWrite{Params: store.CreateJobParams{Title: "x", Agent: "codex", Effort: "bogus"}}
 		_, _, err := e.st.CreateChainRun(e.ctx, store.CreateChainRunParams{
 			RequestID: "init", Owner: "o", Title: "t", DefinitionJSON: js, DefinitionHash: hash,
 			DefinitionVersion: 1, MaxRounds: 3, MaxSteps: 7, FirstStep: store.ChainStepImplement, First: bad,

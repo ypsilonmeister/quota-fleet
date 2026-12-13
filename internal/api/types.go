@@ -147,7 +147,8 @@ type CreateJobRequest struct {
 	// Selector hints (docs/19). Optional.
 	Role   string `json:"role"`
 	Weight string `json:"weight"`
-	// Effort is the optional per-job reasoning effort (docs/21): low|medium|high|xhigh.
+	// Effort is the optional per-job reasoning effort (docs/21): low|medium|high|xhigh|max for claude,
+	// plus ultra|persistent for codex.
 	Effort string `json:"effort"`
 	// OnRateLimit is the optional per-job rate-limit policy (Issue #56): requeue | fail.
 	OnRateLimit string `json:"on_rate_limit"`
