@@ -53,6 +53,12 @@ func TestDesignChainV2(t *testing.T) {
 			d.Steps.Review.Instructions += " {{publish.repo}} {{publish.pr}} previous={{prev_review.verdict}}:{{prev_review.reviewed_commit}}"
 			d.Steps.Fix.Instructions += " round={{prev.round}} PR={{publish.repo}}#{{publish.pr}}"
 			d.Steps.Publish = &chain.StepTemplate{Action: "gh_pr_ready"}
+			efforts := map[string]string{"design": "high", "design_review": "medium", "design_fix": "max", "implement": "xhigh", "review": "low", "fix": "ultra"}
+			for name, effort := range efforts {
+				if step := d.Step(name); step != nil {
+					step.Effort = effort
+				}
+			}
 			raw, _, err := d.CanonicalJSON()
 			if err != nil {
 				t.Fatal(err)
@@ -147,6 +153,15 @@ func TestDesignChainV2(t *testing.T) {
 			}
 			if tc.revisions > 0 && tc.next == "ok_to_merge" && s.Step.Seq != wantBudget {
 				t.Fatalf("publish seq = %d, want final seq %d", s.Step.Seq, wantBudget)
+			}
+			for _, step := range e.steps(r.ID) {
+				if step.JobID == nil {
+					continue
+				}
+				job, err := e.st.GetJob(e.ctx, *step.JobID)
+				if err != nil || job.Effort != efforts[step.Step] {
+					t.Fatalf("%s seq %d: %+v %v", step.Step, step.Seq, job, err)
+				}
 			}
 			f := &githubPublishStub{
 				Read: func(query int) string {

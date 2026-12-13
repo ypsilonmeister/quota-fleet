@@ -46,6 +46,7 @@ type StepTemplate struct {
 	Title              string   `json:"title"`
 	Agent              string   `json:"agent"`
 	Model              string   `json:"model,omitempty"`
+	Effort             string   `json:"effort,omitempty"`
 	Pool               string   `json:"pool,omitempty"`
 	AltPools           []string `json:"alt_pools,omitempty"`
 	Instructions       string   `json:"instructions"`
@@ -143,23 +144,39 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 	if len(wire.Version) != 0 && d.Version != 1 && d.Version != 2 {
 		return nil, fmt.Errorf("%w: unsupported definition_version", ErrInvalidDefinition)
 	}
+	stateful := len(wire.Target) != 0
 	for name, step := range wire.Steps {
-		if d.Version == 2 && name == store.ChainStepPublish {
-			continue
+		publish := d.Version == 2 && strings.EqualFold(name, store.ChainStepPublish)
+		if publish && name != store.ChainStepPublish {
+			return nil, fmt.Errorf("%w: use steps.publish instead of steps.%s", ErrInvalidDefinition, name)
 		}
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(step, &fields); err != nil {
 			return nil, ErrInvalidDefinition
 		}
 		for k := range fields {
-			if strings.EqualFold(k, "action") {
+			stateful = stateful || strings.EqualFold(k, "state_checks")
+			if publish && strings.EqualFold(k, "effort") {
+				return nil, fmt.Errorf("%w: steps.publish.effort is not allowed on v2 publish", ErrInvalidDefinition)
+			}
+			if !publish && strings.EqualFold(k, "action") {
 				return nil, fmt.Errorf("%w: action is only allowed on v2 publish", ErrInvalidDefinition)
 			}
 		}
 	}
+	// The struct decoder merges repeated objects, while a map keeps only
+	// the last value. Check the original keys before trusting the action.
+	if stateful || d.Version == 2 {
+		if err := statecheck.RejectDuplicateKeys(raw); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
+		}
+	}
 	if d.Version == 2 {
 		fields, err := decodeStrictObject(wire.Steps[store.ChainStepPublish], []string{"action"})
-		if err != nil || len(fields) != 1 || d.Steps.Publish == nil || d.Steps.Publish.Action != "gh_pr_ready" || !repoPattern.MatchString(d.PublishRepo) || strings.HasSuffix(d.PublishRepo, "/.") || strings.HasSuffix(d.PublishRepo, "/..") {
+		if err != nil {
+			return nil, fmt.Errorf("%w: steps.publish: %v", ErrInvalidDefinition, err)
+		}
+		if len(fields) != 1 || d.Steps.Publish == nil || d.Steps.Publish.Action != "gh_pr_ready" || !repoPattern.MatchString(d.PublishRepo) || strings.HasSuffix(d.PublishRepo, "/.") || strings.HasSuffix(d.PublishRepo, "/..") {
 			return nil, fmt.Errorf("%w: v2 requires publish_repo and steps.publish.action=gh_pr_ready", ErrInvalidDefinition)
 		}
 		d.PublishRepo = strings.ToLower(d.PublishRepo)
@@ -172,15 +189,6 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 		}
 		d.Version = 0
 	}
-	stateful := len(wire.Target) != 0
-	for _, step := range wire.Steps {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(step, &fields) == nil {
-			for k := range fields {
-				stateful = stateful || strings.EqualFold(k, "state_checks")
-			}
-		}
-	}
 	if stateful {
 		if d.Version == 2 && (len(allowV2State) == 0 || !allowV2State[0]) {
 			return nil, fmt.Errorf("%w: v2 state checks are disabled", ErrInvalidDefinition)
@@ -188,14 +196,26 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 		if len(wire.Target) != 0 && d.StateTarget == nil {
 			return nil, fmt.Errorf("%w: state_target must be an object", ErrInvalidDefinition)
 		}
-		if err := statecheck.RejectDuplicateKeys(raw); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
-		}
 	}
 	if err := d.normalize(maxRoundsCap); err != nil {
 		return nil, err
 	}
 	return &d, nil
+}
+
+// JobSteps lists the job templates required by the selected start and version.
+func (d *Definition) JobSteps() []string {
+	names := []string{store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix}
+	if d.Start == store.ChainStepDesign {
+		names = append(names, store.ChainStepDesign, store.ChainStepDesignReview)
+		if d.Steps.DesignFix != nil {
+			names = append(names, store.ChainStepDesignFix)
+		}
+	}
+	if d.Version != 2 {
+		names = append(names, store.ChainStepPublish)
+	}
+	return names
 }
 
 func (d *Definition) normalize(maxRoundsCap int) error {
@@ -256,17 +276,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		}
 		return fmt.Errorf("%w: workspace.workdir is required (all steps share it)", ErrInvalidDefinition)
 	}
-	names := []string{store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish}
-	if d.Start == store.ChainStepDesign {
-		names = append(names, store.ChainStepDesign, store.ChainStepDesignReview)
-		if d.Steps.DesignFix != nil {
-			names = append(names, store.ChainStepDesignFix)
-		}
-	}
-	for _, name := range names {
-		if name == store.ChainStepPublish && d.Version == 2 {
-			continue
-		}
+	for _, name := range d.JobSteps() {
 		t := d.Step(name)
 		if t != nil && t.Action != "" {
 			return fmt.Errorf("%w: action is only allowed on v2 publish", ErrInvalidDefinition)
@@ -277,6 +287,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		t.Title = strings.TrimSpace(t.Title)
 		t.Agent = strings.TrimSpace(t.Agent)
 		t.Model = strings.TrimSpace(t.Model)
+		t.Effort = strings.TrimSpace(t.Effort)
 		t.Pool = strings.TrimSpace(t.Pool)
 		t.TargetRef = strings.TrimSpace(t.TargetRef)
 		t.OnRateLimit = strings.TrimSpace(t.OnRateLimit)
@@ -288,6 +299,9 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		}
 		if t.Agent == "" {
 			return fmt.Errorf("%w: steps.%s.agent is required in C1", ErrInvalidDefinition, name)
+		}
+		if err := store.ValidateEffort(t.Agent, t.Effort); err != nil {
+			return fmt.Errorf("%w: steps.%s.effort: %v", ErrInvalidDefinition, name, err)
 		}
 		if strings.TrimSpace(t.Instructions) == "" {
 			return fmt.Errorf("%w: steps.%s.instructions must not be empty", ErrInvalidDefinition, name)
@@ -581,6 +595,7 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		Title:              title,
 		Agent:              t.Agent,
 		Model:              t.Model,
+		Effort:             strings.TrimSpace(t.Effort),
 		Pool:               t.Pool,
 		AltPools:           append([]string(nil), t.AltPools...),
 		Host:               d.Workspace.Host,
