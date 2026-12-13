@@ -4,8 +4,11 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -351,5 +354,117 @@ func TestListChainsCurrentStep(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid cursor: HTTP %d", resp.StatusCode)
+	}
+}
+
+func TestChainEffortRegistration(t *testing.T) {
+	st, base := newChainAPI(t)
+	body := chainBody("effort", nil)
+	steps := body["steps"].(map[string]any)
+	steps["implement"].(map[string]any)["effort"] = "high"
+	steps["review"].(map[string]any)["effort"] = "medium"
+	fix := steps["fix"].(map[string]any)
+	fix["agent"], fix["effort"] = "claude", "persistent"
+	resp := doJSON(t, "POST", base+"/chains", "tok-alice", body)
+	raw, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != 400 || !strings.Contains(string(raw), "steps.fix.effort") {
+		t.Fatalf("HTTP %d: %s %v", resp.StatusCode, raw, err)
+	}
+	ctx := context.Background()
+	page, err := st.ListChainRunsPage(ctx, store.ListChainRunsFilter{})
+	if err != nil || len(page.Runs) != 0 {
+		t.Fatalf("runs: %+v %v", page, err)
+	}
+	holds, err := st.ListHeldJobs(ctx, "", 10)
+	if err != nil || len(holds) != 0 {
+		t.Fatalf("holds: %+v %v", holds, err)
+	}
+	counts, err := st.CountByStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, count := range counts {
+		if count != 0 {
+			t.Fatalf("jobs: %v", counts)
+		}
+	}
+	fix["effort"] = "max"
+	for _, effort := range []string{"high", ""} {
+		body["request_id"] = "effort-" + effort
+		steps["implement"].(map[string]any)["effort"] = effort
+		resp := doJSON(t, "POST", base+"/chains", "tok-alice", body)
+		if resp.StatusCode != 201 {
+			t.Fatalf("create: %d", resp.StatusCode)
+		}
+		run := decodeResp[ChainDetailResponse](t, resp)
+		job := decodeResp[map[string]any](t, doJSON(t, "GET", base+"/jobs/"+itoa(*run.Steps[0].JobID), "tok-alice", nil))
+		if got, ok := job["effort"]; ok != (effort != "") || ok && got != effort {
+			t.Fatalf("effort: %v, present: %v", got, ok)
+		}
+	}
+}
+
+func TestChainEffortLaunch(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "codex")
+	writeFakeCLI(t, legacy, "Usage: codex [OPTIONS]", filepath.Join(dir, "calls"))
+	for _, tc := range []struct {
+		name, command, resume string
+		status                int
+	}{
+		{"wrapper", "wrapper", "", 400},
+		{"relative", "./codex", "", 400},
+		{"legacy", legacy, "", 400},
+		{"down", "codex", "", 503},
+		{"resume", "", "wrapper resume", 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "legacy" && runtime.GOOS == "windows" {
+				t.Skip("fake CLI is a shell script")
+			}
+			cfg := &config.Config{Hosts: map[string]config.HostConfig{
+				"h1": {OS: "linux", Agents: map[string]config.HostAgentOverride{"codex": {Command: tc.command}}},
+			}}
+			opts := Options{Config: cfg, Hosts: []string{"h1"}, Agents: []string{"codex"}}
+			if tc.resume != "" {
+				cfg.Agents = map[string]config.AgentConfig{"codex": {Launch: "codex exec", Resume: tc.resume}}
+			} else {
+				opts.HostAccess = fakeHostAccess{up: map[string]bool{"h1": tc.name != "down"}}
+			}
+			_, st, ts := newTestServer(t, opts)
+			body := chainBody("probe", nil)
+			fix := body["steps"].(map[string]any)["fix"].(map[string]any)
+			fix["effort"] = "high"
+			resp := doJSON(t, "POST", ts.URL+"/chains", "", body)
+			raw, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != tc.status || !strings.Contains(string(raw), "steps.fix.effort") {
+				t.Fatalf("HTTP %d: %s %v", resp.StatusCode, raw, err)
+			}
+			// Register against the same store without the failing host checks.
+			// Retrying on the original server must bypass the probe.
+			other := httptest.NewServer(NewServer(st, Options{}).Handler())
+			defer other.Close()
+			for _, request := range []struct {
+				base, effort string
+				status       int
+			}{
+				{other.URL, "high", 201},
+				{ts.URL, "high", 200},
+				{ts.URL, "low", 409},
+				{ts.URL, "", 201},
+			} {
+				if request.effort == "" {
+					body["request_id"] = "blank"
+				}
+				fix["effort"] = request.effort
+				resp := doJSON(t, "POST", request.base+"/chains", "", body)
+				resp.Body.Close()
+				if resp.StatusCode != request.status {
+					t.Fatalf("effort %q: HTTP %d, want %d", request.effort, resp.StatusCode, request.status)
+				}
+			}
+		})
 	}
 }

@@ -154,6 +154,7 @@ func (e *resumeEnv) report(runID, name, body string) {
 // newReuseRun is newPublishRun with the standard same-head verdict reuse setting.
 func newReuseRun(e *chainEnv, id string) *store.ChainRun {
 	d := e.definition(id, 3, "codex")
+	d.Steps.Fix.Effort, d.Steps.Review.Effort = "high", "medium"
 	d.Version, d.PublishRepo, d.ReuseVerdictOnSameHead = 2, publishRepo, true
 	d.Steps.Implement.Instructions = "{{publish_target.path}} {{publish_target.nonce}}"
 	d.Steps.Review.Instructions += " {{publish.repo}} {{publish.pr}} prev={{prev_review.verdict}}@{{prev_review.reviewed_commit}} findings={{prev_review.unresolved_findings}}"
@@ -287,10 +288,15 @@ func TestResumeFixToReady(t *testing.T) {
 		t.Fatal("requeue of a resumed chain job succeeded")
 	}
 
-	e.finishCurrent(id, "") // fix
+	if job := e.finishCurrent(id, ""); job.Effort != "high" {
+		t.Fatalf("resumed fix effort: %q", job.Effort)
+	}
 	fixed := e.commit()
 	e.sweep()
 	e.wantPriorReview(id, e.head)
+	if job := e.snapshot(id).Job; job.Effort != "medium" {
+		t.Fatalf("resumed review effort: %q", job.Effort)
+	}
 	capturePublishReviewAt(e.chainEnv, e.run(id), 17, "ok_to_merge", fixed)
 	e.sweep()
 	f := &githubPublishStub{

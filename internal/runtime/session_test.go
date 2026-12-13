@@ -362,7 +362,9 @@ func TestChainFixInheritsSession(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newChainEnv(t, config.GateModeOff)
-			run := e.createRun("inherit", 0, "")
+			d := e.definition("inherit", 0, "")
+			d.Steps.Fix.Effort = "high"
+			run := e.createDefinedRun(d)
 			impl := e.claimCurrent(run.ID)
 			if err := e.st.RecordJobSession(e.ctx, impl, store.JobSessionOutcome{
 				SessionID: session, SessionSource: tc.source, LaunchedModel: &tc.launched,
@@ -386,6 +388,14 @@ func TestChainFixInheritsSession(t *testing.T) {
 			want, wantSource := "", ""
 			if tc.inherit {
 				want, wantSource = session, store.SessionSourceInherited
+				driver, err := adapter.ResolveDriver(nil, config.HostConfig{}, "codex")
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd, err := driver.BuildLaunchCommand(s.Job, "/tmp/work", "/tmp/prompt", "/tmp/log", false)
+				if err != nil || !strings.Contains(cmd, "exec resume") || !strings.Contains(cmd, "model_reasoning_effort=high") {
+					t.Fatalf("resume: %s %v", cmd, err)
+				}
 			}
 			if s.Job.SessionID != want || s.Job.SessionSource != wantSource {
 				t.Fatalf("fix session = %q %q", s.Job.SessionID, s.Job.SessionSource)

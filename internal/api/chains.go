@@ -316,6 +316,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if status, err := s.checkChainEffort(ctx, def); err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+
 	runID, err := chain.NewRunID()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -556,4 +561,38 @@ func (s *Server) handleCancelChain(w http.ResponseWriter, r *http.Request) {
 		out.Warning = fmt.Sprintf("job #%d is already running and was not stopped; its external side effects may remain. The run will not create further steps.", *res.RunningJobID)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// All jobs share a host. Fixes may also resume an inherited session, whose
+// launch template can use a different executable.
+func (s *Server) checkChainEffort(ctx context.Context, def *chain.Definition) (int, error) {
+	type launch struct {
+		agent  string
+		resume bool
+	}
+	checked := make(map[launch]bool)
+	for _, name := range def.JobSteps() {
+		step := def.Step(name)
+		if step.Effort == "" {
+			continue
+		}
+		modes := []launch{{agent: step.Agent}}
+		if name == store.ChainStepFix || name == store.ChainStepDesignFix {
+			modes = append(modes, launch{agent: step.Agent, resume: true})
+		}
+		for _, mode := range modes {
+			if checked[mode] {
+				continue
+			}
+			checked[mode] = true
+			p := store.CreateJobParams{Host: def.Workspace.Host, Agent: step.Agent, Effort: step.Effort}
+			if mode.resume {
+				p.SessionID = "probe"
+			}
+			if status, err := s.checkEffortLaunch(ctx, p); err != nil {
+				return status, fmt.Errorf("steps.%s.effort: %w", name, err)
+			}
+		}
+	}
+	return 0, nil
 }

@@ -985,3 +985,35 @@ func TestChainReviewRejectsLegacyLaunchAfterConfigUpdate(t *testing.T) {
 		}
 	})
 }
+
+func TestChainEffortAcrossRoundsAndHold(t *testing.T) {
+	e := newChainEnv(t, config.GateModeEnforce)
+	d := e.definition("effort", 3, "codex")
+	d.Steps.Implement.Effort, d.Steps.Review.Effort = "high", "low"
+	d.Steps.Fix.Effort, d.Steps.Publish.Effort = "xhigh", "medium"
+	r := e.createDefinedRun(d)
+	for i, step := range []struct{ name, effort, verdict string }{
+		{"implement", "high", ""}, {"review", "low", "changes_needed"}, {"fix", "xhigh", ""}, {"review", "low", "ok_to_merge"}, {"publish", "medium", ""},
+	} {
+		if i == 1 {
+			h := e.snapshot(r.ID).Held
+			if h == nil || h.Payload.Effort != "low" {
+				t.Fatalf("held review: %+v", h)
+			}
+			e.snap.set(false)
+			if _, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{ExpectedVersion: h.Version, HeldID: h.ID, SelectedPool: "codex"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := e.snapshot(r.ID)
+		if s.Step.Step != step.name || s.Job == nil || s.Job.Effort != step.effort {
+			t.Fatalf("seq %d: %s %+v", i+1, s.Step.Step, s.Job)
+		}
+		e.finishCurrent(r.ID, step.verdict)
+		if i == 0 {
+			e.snap.set(true)
+		}
+		e.sweep()
+	}
+	mustStatus(t, e.run(r.ID), store.ChainRunCompleted, "")
+}

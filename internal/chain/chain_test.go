@@ -426,3 +426,78 @@ func TestDesignFixDefinition(t *testing.T) {
 		})
 	}
 }
+
+func TestStepEffort(t *testing.T) {
+	base, err := parse(t, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON, wantHash, _ := base.CanonicalJSON()
+	for agent, levels := range map[string][]string{
+		"codex":  {"low", "medium", "high", "xhigh", "max", "ultra", "persistent"},
+		"claude": {"low", "medium", "high", "xhigh", "max"},
+	} {
+		for _, level := range levels {
+			d, err := parse(t, func(m map[string]any) {
+				step := m["steps"].(map[string]any)["fix"].(map[string]any)
+				step["agent"], step["effort"] = agent, " "+level+" "
+			})
+			if err != nil || d.Steps.Fix.Effort != level {
+				t.Fatalf("%s %s: %v", agent, level, err)
+			}
+		}
+	}
+	for _, blank := range []string{"", "   "} {
+		d, err := parse(t, func(m map[string]any) {
+			m["steps"].(map[string]any)["review"].(map[string]any)["effort"] = blank
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw, hash, err := d.CanonicalJSON(); err != nil || raw != wantJSON || hash != wantHash || strings.Contains(raw, "effort") {
+			t.Fatalf("blank effort changed definition: %s %v", raw, err)
+		}
+	}
+	for _, tc := range []struct{ agent, level string }{{"agy", "high"}, {"other", "high"}, {"claude", "ultra"}, {"claude", "persistent"}, {"codex", "HIGH"}, {"codex", "bogus"}} {
+		_, err := parse(t, func(m map[string]any) {
+			step := m["steps"].(map[string]any)["review"].(map[string]any)
+			step["agent"], step["effort"] = tc.agent, tc.level
+		})
+		if !errors.Is(err, ErrInvalidDefinition) || !strings.Contains(err.Error(), "steps.review.effort") {
+			t.Errorf("%v: %v", tc, err)
+		}
+	}
+}
+
+func TestPublishEffortKeys(t *testing.T) {
+	m := baseDef()
+	steps := m["steps"].(map[string]any)
+	steps["Publish"] = steps["publish"]
+	delete(steps, "publish")
+	raw, _ := json.Marshal(m)
+	if _, err := ParseDefinition(raw, 10); err != nil {
+		t.Fatal(err)
+	}
+	m["definition_version"], m["publish_repo"] = 2, "owner/repo"
+	steps["implement"].(map[string]any)["instructions"] = "{{publish_target.path}} {{publish_target.nonce}}"
+	steps["review"].(map[string]any)["instructions"] = "{{verdict.path}} {{verdict.nonce}} {{publish.repo}} {{publish.pr}}"
+	delete(steps, "Publish")
+	steps["publish"] = map[string]string{"action": "gh_pr_ready"}
+	raw, _ = json.Marshal(m)
+	if _, err := ParseDefinition(raw, 10); err != nil {
+		t.Fatal(err)
+	}
+	const action = `"publish":{"action":"gh_pr_ready"}`
+	for _, tc := range []struct{ fragment, want string }{
+		{`"publish":{"action":"gh_pr_ready","effort":"high"}`, "steps.publish.effort"},
+		{`"publish":{"action":"gh_pr_ready","Effort":""}`, "steps.publish.effort"},
+		{`"Publish":{"action":"gh_pr_ready"}`, "publish"},
+		{action + `,"Publish":{"effort":"high"}`, "steps.publish"},
+		{action + "," + action, "duplicate"},
+	} {
+		_, err := ParseDefinition([]byte(strings.Replace(string(raw), action, tc.fragment, 1)), 10)
+		if !errors.Is(err, ErrInvalidDefinition) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.fragment, err)
+		}
+	}
+}
