@@ -148,6 +148,8 @@ func (s *Store) RequeueOnRateLimitWithRetryAfter(ctx context.Context, jobID int6
 				claimed_by = '',
 				claimed_at = NULL,
 				launched_model = '',
+				usage_start = '',
+				usage_end = '',
 				attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
 				rate_limit_retries = rate_limit_retries + 1,
 				retry_after = ?,

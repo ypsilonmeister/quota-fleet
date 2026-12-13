@@ -755,8 +755,85 @@ func printJobDetails(w io.Writer, j *store.Job) {
 	if j.DeliveredAt != nil {
 		fmt.Fprintf(w, "delivered_at: %s\n", j.DeliveredAt.Format(time.RFC3339))
 	}
+	if j.UsageStart != nil {
+		fmt.Fprintf(w, "usage_start: %s\n", formatUsageMeasurementLine(j.UsageStart))
+	}
+	if j.UsageEnd != nil {
+		fmt.Fprintf(w, "usage_end:   %s\n", formatUsageMeasurementLine(j.UsageEnd))
+	} else if j.UsageStart != nil {
+		if j.Status == store.StatusClaimed {
+			fmt.Fprintf(w, "usage_end:   pending (running; end measurement not yet recorded)\n")
+		} else {
+			fmt.Fprintf(w, "usage_end:   none (no end measurement: cancelled, interrupted, or plugin removed)\n")
+		}
+	}
+	if delta := store.ComputeUsageDelta(j.UsageStart, j.UsageEnd); delta != nil {
+		fmt.Fprintf(w, "usage_delta: %s\n", formatUsageDeltaLine(delta))
+	}
 	fmt.Fprintf(w, "created_at:  %s\n", j.CreatedAt.Format(time.RFC3339))
 	fmt.Fprintf(w, "updated_at:  %s\n", j.UpdatedAt.Format(time.RFC3339))
+}
+
+func formatUsageMeasurementLine(m *store.UsageMeasurement) string {
+	parts := []string{
+		"pool=" + m.Pool,
+		"status=" + m.Status,
+		"measured_at=" + m.MeasuredAt.UTC().Format(time.RFC3339),
+	}
+	if m.WeeklyRemainingPct != nil {
+		parts = append(parts, "weekly_remaining="+strconv.FormatFloat(*m.WeeklyRemainingPct, 'f', -1, 64)+"%")
+	}
+	if m.ShortRemainingPct != nil {
+		parts = append(parts, "short_remaining="+strconv.FormatFloat(*m.ShortRemainingPct, 'f', -1, 64)+"%")
+	}
+	if m.ResetAt != nil {
+		parts = append(parts, "reset_at="+*m.ResetAt)
+	}
+	if m.ShortResetAt != nil {
+		parts = append(parts, "short_reset_at="+*m.ShortResetAt)
+	}
+	if m.AccountFP != nil {
+		parts = append(parts, "account_fp="+*m.AccountFP)
+	}
+	if m.Granularity != "" {
+		parts = append(parts, "granularity="+m.Granularity)
+	}
+	if m.Error != "" {
+		parts = append(parts, "error="+m.Error)
+	}
+	if m.Stderr != "" {
+		parts = append(parts, fmt.Sprintf("stderr=%q", m.Stderr))
+	}
+	return strings.Join(parts, " ")
+}
+
+func formatUsageDeltaLine(d *store.UsageDelta) string {
+	if d.Reason != "" {
+		return fmt.Sprintf("unavailable (reason=%s, duration=%.1fs)", d.Reason, d.DurationSeconds)
+	}
+	var parts []string
+	if d.WeeklyUsedPct != nil {
+		parts = append(parts, "weekly_used="+strconv.FormatFloat(*d.WeeklyUsedPct, 'f', -1, 64)+"%")
+	} else if d.WeeklySkipReason != "" {
+		parts = append(parts, "weekly=skipped("+d.WeeklySkipReason+")")
+	}
+	if d.ShortUsedPct != nil {
+		parts = append(parts, "short_used="+strconv.FormatFloat(*d.ShortUsedPct, 'f', -1, 64)+"%")
+	} else if d.ShortSkipReason != "" {
+		parts = append(parts, "short=skipped("+d.ShortSkipReason+")")
+	}
+	parts = append(parts, fmt.Sprintf("duration=%.1fs", d.DurationSeconds))
+	if d.AccountFP != "" {
+		parts = append(parts, "account_fp="+d.AccountFP)
+	}
+	if d.Granularity != "" {
+		parts = append(parts, "granularity="+d.Granularity)
+	}
+	line := strings.Join(parts, " ")
+	if d.Granularity == "integer_percent" && (d.WeeklyUsedPct != nil || d.ShortUsedPct != nil) {
+		line += " (note: 1% integer granularity; 0% includes usage under 1%)"
+	}
+	return line
 }
 
 func printWorkspaceBlocker(w io.Writer, blocker *store.WorkspaceBlocker) {

@@ -748,6 +748,7 @@ type PoolConfig struct {
 	Unmeasured              bool           `yaml:"unmeasured"`
 	ShortWindow             *bool          `yaml:"short_window"`
 	ShortWeeklyRatioPercent *float64       `yaml:"short_weekly_ratio_percent,omitempty"`
+	UsagePlugin             string         `yaml:"usage_plugin,omitempty"`
 	AppliesTo               []PoolTarget   `yaml:"applies_to"`
 }
 
@@ -989,6 +990,9 @@ func (c *Config) Validate() error {
 		}
 		if v := pool.ReservePercent; math.IsNaN(v) || v < 0 || v > 100 {
 			errs = append(errs, fmt.Errorf("pools.%s.reserve_percent must be between 0 and 100 (got %v)", name, v))
+		}
+		if strings.ContainsAny(pool.UsagePlugin, "\x00\r\n") {
+			errs = append(errs, fmt.Errorf("pools.%s.usage_plugin must not contain NUL or newline characters", name))
 		}
 	}
 

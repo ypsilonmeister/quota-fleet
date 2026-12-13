@@ -142,6 +142,11 @@ func New(opts Options) (*Runtime, error) {
 	}
 
 	notifyCh := make(chan struct{}, 1)
+	var hostFAProvider adapter.HostFileAccessProvider
+	if p, ok := opts.Adapter.(adapter.HostFileAccessProvider); ok {
+		hostFAProvider = p
+	}
+	usageMu := &sync.Mutex{}
 
 	dispatcher := NewDispatcher(DispatcherOptions{
 		Store:          opts.Store,
@@ -153,16 +158,22 @@ func New(opts Options) (*Runtime, error) {
 		Logger:         logger,
 	})
 	launcher := NewLauncher(LauncherOptions{
+		Config:     opts.Config,
 		Store:      opts.Store,
 		Adapter:    opts.Adapter,
+		HostAccess: hostFAProvider,
+		UsageMu:    usageMu,
 		NotifyCh:   notifyCh,
 		MaxClaimed: maxClaimed,
+		Now:        opts.Now,
 		Logger:     logger,
 	})
 	shepherd := NewShepherd(ShepherdOptions{
 		Config:         opts.Config,
 		Store:          opts.Store,
 		Adapter:        opts.Adapter,
+		HostAccess:     hostFAProvider,
+		UsageMu:        usageMu,
 		Evaluator:      eval,
 		Notifier:       notifier,
 		LauncherNotify: notifyCh,
@@ -239,10 +250,6 @@ func New(opts Options) (*Runtime, error) {
 		SnapshotLoader: opts.SnapshotLoader,
 	})
 
-	var hostFAProvider adapter.HostFileAccessProvider
-	if p, ok := opts.Adapter.(adapter.HostFileAccessProvider); ok {
-		hostFAProvider = p
-	}
 	agentChecker := NewAgentVersionChecker(AgentVersionCheckerOptions{
 		Store:    opts.Store,
 		Config:   opts.Config,

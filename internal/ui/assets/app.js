@@ -2761,6 +2761,121 @@ function formatTime(iso) {
 
     const decisions = (decisionsRes.ok && decisionsRes.data && decisionsRes.data.decisions) || [];
 
+    function usageReasonText(code) {
+      const map = {
+        incomplete_measurement: "usage.reasonIncomplete",
+        pool_mismatch: "usage.reasonPoolMismatch",
+        account_unknown: "usage.reasonAccountUnknown",
+        account_mismatch: "usage.reasonAccountMismatch",
+        value_missing: "usage.reasonValueMissing",
+        reset_at_unknown: "usage.reasonResetUnknown",
+        reset_crossed: "usage.reasonResetCrossed",
+        value_increased: "usage.reasonValueIncreased"
+      };
+      return map[code] ? t(map[code]) : (code || "-");
+    }
+
+    function formatPctOrDash(v) {
+      return (v !== null && v !== undefined) ? (String(v) + "%") : "-";
+    }
+
+    function buildUsageMeasurementNode(m) {
+      if (!m) {
+        return "-";
+      }
+      const lines = [];
+      if (m.status === "ok") {
+        lines.push(el("div", {
+          className: "mono",
+          text: L("usage.measurementOk", {
+            pool: m.pool || "-",
+            weekly: formatPctOrDash(m.weekly_remaining_pct),
+            short: formatPctOrDash(m.short_remaining_pct),
+            at: formatTime(m.measured_at)
+          })
+        }));
+        lines.push(el("div", {
+          className: "muted small mono",
+          text: L("usage.measurementMeta", {
+            account: m.account_fp || "-",
+            reset: m.reset_at ? formatTime(m.reset_at) : "-",
+            shortReset: m.short_reset_at ? formatTime(m.short_reset_at) : "-",
+            granularity: m.granularity || "-"
+          })
+        }));
+      } else {
+        lines.push(el("div", {
+          className: "muted mono",
+          text: L("usage.measurementFailed", {
+            pool: m.pool || "-",
+            status: m.status || "error",
+            error: m.error || "-",
+            at: formatTime(m.measured_at)
+          })
+        }));
+        if (m.stderr) {
+          lines.push(el("div", { className: "muted small mono", text: m.stderr }));
+        }
+      }
+      return el("div", null, lines);
+    }
+
+    function buildUsageEndNode(curJob) {
+      if (curJob.usage_end) {
+        return buildUsageMeasurementNode(curJob.usage_end);
+      }
+      if (curJob.usage_start) {
+        const key = curJob.status === "claimed" ? "usage.endPendingRunning" : "usage.endNone";
+        return el("span", { className: "muted", text: L(key) });
+      }
+      return "-";
+    }
+
+    function buildUsageDeltaNode(curJob) {
+      const d = curJob.usage_delta;
+      if (!d) {
+        return "-";
+      }
+      if (d.reason) {
+        return el("span", {
+          className: "muted",
+          text: function () {
+            return t("usage.deltaUnavailable", {
+              reason: usageReasonText(d.reason),
+              duration: String(d.duration_seconds)
+            });
+          }
+        });
+      }
+      const hasWeekly = d.weekly_used_pct !== null && d.weekly_used_pct !== undefined;
+      const hasShort = d.short_used_pct !== null && d.short_used_pct !== undefined;
+      const nodes = [
+        el("div", {
+          className: "mono",
+          text: function () {
+            const wText = hasWeekly
+              ? (String(d.weekly_used_pct) + "%")
+              : t("usage.windowSkipped", { reason: usageReasonText(d.weekly_skip_reason) });
+            const sText = hasShort
+              ? (String(d.short_used_pct) + "%")
+              : t("usage.windowSkipped", { reason: usageReasonText(d.short_skip_reason) });
+            return t("usage.deltaSummary", {
+              weekly: wText,
+              short: sText,
+              duration: String(d.duration_seconds)
+            });
+          }
+        })
+      ];
+      if (hasWeekly || hasShort) {
+        nodes.push(el("div", { className: "muted small", text: L("usage.windowCaveat") }));
+        if (d.granularity === "integer_percent") {
+          nodes.push(el("div", { className: "muted small", text: L("usage.integerGranularityNote") }));
+        }
+      }
+      return el("div", null, nodes);
+    }
+
     function kv(label, valueNode) {
       const content = (valueNode instanceof Node)
         ? valueNode
@@ -2806,7 +2921,10 @@ function formatTime(iso) {
       kv(L("field.createdAt"), el("span", { className: "mono", text: formatTime(job.created_at) })),
       kv(L("field.updatedAt"), el("span", { className: "mono", text: formatTime(job.updated_at) })),
       kv(L("field.deliveredAt"), el("span", { className: "mono", text: formatTime(job.delivered_at) })),
-      kv(L("field.sessionID"), el("span", { className: "mono", text: job.session_id || "-" }))
+      kv(L("field.sessionID"), el("span", { className: "mono", text: job.session_id || "-" })),
+      kv(L("field.usageStart"), buildUsageMeasurementNode(job.usage_start)),
+      kv(L("field.usageEnd"), buildUsageEndNode(job)),
+      kv(L("field.usageDelta"), buildUsageDeltaNode(job))
     ]);
 
     // Allowed actions strictly per state:
