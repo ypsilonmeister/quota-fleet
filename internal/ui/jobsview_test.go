@@ -52,6 +52,8 @@ class El {
   get textContent() { return this.children.map((c) => c.textContent).join(""); }
 }
 
+globalThis.Node = El;
+
 function storage(init) {
   const m = new Map(Object.entries(init || {}));
   return {
@@ -72,7 +74,7 @@ async function settle() {
 }
 
 // open loads a fresh page at href, like a new visit that shares localStorage.
-async function open(href, local, chainDetails = {}) {
+async function open(href, local, responses = {}) {
   const ids = {};
   const docEvents = new El("document");
   const winEvents = new El("window");
@@ -111,8 +113,9 @@ async function open(href, local, chainDetails = {}) {
   };
   globalThis.fetch = async (url) => {
     requests.push(url);
-    if (url.startsWith("/chains/")) {
-      const detail = chainDetails[url];
+    const route = url in responses ? url : url.split("?")[0];
+    if (route.startsWith("/chains/") || route in responses) {
+      const detail = responses[route];
       return { ok: !!detail, status: detail ? 200 : 503, text: async () => JSON.stringify(detail || {}) };
     }
     const body = url.startsWith("/jobs") ? { jobs: [] } : { counts: {}, total: 0 };
@@ -176,7 +179,8 @@ async function open(href, local, chainDetails = {}) {
       const view = { "チェーン表示": "chain", "フラット表示": "flat" }[pressed[0]];
       assert.ok(view, "unknown active view label: " + pressed[0]);
       const tab = nodes().find((n) => n.className === "tab active");
-      const status = tab.children[0].textContent;
+      const label = tab.children[0].textContent;
+      const status = { "待機中": "queued", "完了": "done", "失敗": "failed" }[label] || label;
       const lists = requests.filter((u) => u.startsWith("/jobs?"));
       const expected = view === "chain"
         ? CHAIN_STATUSES.map((st) => "/jobs?status=" + st + "&desc=true&limit=100")
@@ -219,6 +223,50 @@ async function open(href, local, chainDetails = {}) {
   await chainPage.link("/ui/chains/unavailable");
   assert.ok(chainPage.nodes().some((n) => n.tagName === "P" && n.textContent.includes("現在の状態は不明")));
 
+  // Both detail routes render the same chain failure. Only fallback logs are reports.
+  const check = "file_exists: <notes>";
+  const failure = "acceptance criteria failed (1): " + check;
+  const report = "overall: PASS\n- [PASS] " + check + " (ok)";
+  const tail = "overall: FAIL\nexit_code: 2\nagent_log_tail:\n- [PASS] command: echo example\n- [FAIL] " + check;
+  const job = { id: 7, title: "example", status: "failed", chain_run_id: "sample",
+    acceptance_criteria: check, result_text: report, last_error: failure };
+  const responses = {
+    "/chains/sample": { run: { outcome: "failed", stop_reason: "step_failed",
+      stop_detail: "build job #7 failed: " + failure } },
+    "/jobs/7": job,
+    "/deliveries": { jobs: [job, { ...job, id: 8, status: "done" }] }
+  };
+  for (const [locale, label] of [["ja", "ファイルが存在すること"], ["en", "File exists"]]) {
+    const annotated = label + " — " + check;
+    const expected = failure.replace(check, annotated);
+    const result = report.replace(check, annotated);
+    const stop = "step_failed — build job #7 failed: " + expected;
+    const visit = url => open(url, storage({ "qf-locale": locale }), responses);
+    const chain = await visit("/ui/chains/sample");
+    assert.ok(chain.nodes().some(n => n.textContent === stop));
+    const deliveries = await visit("/ui/deliveries");
+    assert.deepEqual(deliveries.nodes().filter(n => n.className.includes("preview-cell")).map(n => n.textContent),
+      [expected, result]);
+    for (const [source, content, output] of [["result_text", report, result], ["stdout", report, report],
+                                           ["result_text", tail, tail]]) {
+      responses["/jobs/7/log"] = { job_status: "failed", available: true, source, content };
+      job.result_text = content;
+      const detail = await visit("/ui/jobs/7");
+      assert.ok(detail.nodes().some(n => n.textContent === stop), detail.nodes()[0].textContent);
+      const blocks = detail.nodes().filter(n => n.tagName === "PRE").map(n => n.textContent);
+      assert.deepEqual(blocks.filter(s => s.startsWith("overall:")), [output, content === tail ? tail : result]);
+      assert.ok(blocks.includes(annotated) && blocks.includes(expected));
+    }
+  }
+
+  const queuedURL = "/jobs?status=queued&desc=true&limit=100";
+  const waitingURL = "/jobs?status=waiting&desc=true&limit=100";
+  const truncated = { jobs: [], has_more: true };
+  const partial = await open("/ui/jobs", storage(), { [queuedURL]: truncated, [waitingURL]: truncated });
+  assert.ok(partial.nodes()[0].textContent.includes("待機中, 親ジョブの完了待ち"));
+  const missing = await open("/ui/jobs", storage(), { [waitingURL]: null });
+  assert.ok(missing.nodes()[0].textContent.includes("ジョブ一覧 (親ジョブの完了待ち) の取得に失敗しました (HTTP 503)"));
+
   // Default: chain with every status, and nothing is stored until the user picks.
   let local = storage();
   let page = await open("/ui/jobs", local);
@@ -238,7 +286,7 @@ async function open(href, local, chainDetails = {}) {
   assert.strictEqual(page.shown(), "flat queued");
 
   // Status tabs and filters stay in flat.
-  await page.click("done");
+  await page.click("完了");
   assert.strictEqual(page.shown(), "flat done");
   assert.strictEqual(page.url(), "/ui/jobs?view=flat&status=done");
   await page.click("クリア");
@@ -247,7 +295,7 @@ async function open(href, local, chainDetails = {}) {
   // view=chain in the URL wins over the stored flat and does not replace it.
   page = await open("/ui/jobs?view=chain", local);
   assert.strictEqual(page.shown(), "chain すべて");
-  await page.click("failed");
+  await page.click("失敗");
   assert.strictEqual(page.shown(), "chain failed");
   assert.strictEqual(page.url(), "/ui/jobs?view=chain&status=failed");
   await page.click("すべて");
