@@ -242,11 +242,30 @@ async function open(href, local, responses = {}) {
     const result = report.replace(check, annotated);
     const stop = "step_failed — build job #7 failed: " + expected;
     const visit = url => open(url, storage({ "qf-locale": locale }), responses);
+    const cascade = "parent job 1 failed: acceptance criteria failed (1): file_nonempty: a";
+    responses["/jobs/9"] = { id: 9, status: "cancelled", parent_id: 1, last_error: cascade };
+    responses["/jobs/1"] = { id: 1, status: "failed" };
+    const child = await visit("/ui/jobs/9");
+    const nonempty = locale === "ja" ? "ファイルが存在し、空でないこと" : "File exists and is nonempty";
+    assert.ok(child.nodes().some(n => n.tagName === "PRE" &&
+      n.textContent === cascade.replace("file_nonempty:", nonempty + " — file_nonempty:")));
     const chain = await visit("/ui/chains/sample");
     assert.ok(chain.nodes().some(n => n.textContent === stop));
     const deliveries = await visit("/ui/deliveries");
     assert.deepEqual(deliveries.nodes().filter(n => n.className.includes("preview-cell")).map(n => n.textContent),
       [expected, result]);
+    for (const [full, content, want] of [
+      [report, report.split("\n")[1], result.split("\n")[1]],
+      [tail, tail.split("\n").slice(-2).join("\n"), tail.split("\n").slice(-2).join("\n")],
+      [tail + "\n" + report, report, report],
+      ["overall: PASS\npartial " + report.split("\n")[1], report.split("\n")[1], report.split("\n")[1]]
+    ]) {
+      job.result_text = full;
+      responses["/jobs/7/log"] = { job_status: "failed", available: true, source: "result_text",
+        truncated: true, size_bytes: full.length, content };
+      const detail = await visit("/ui/jobs/7");
+      assert.equal(detail.nodes().find(n => n.className === "log-viewer").textContent, want);
+    }
     for (const [source, content, output] of [["result_text", report, result], ["stdout", report, report],
                                            ["result_text", tail, tail]]) {
       responses["/jobs/7/log"] = { job_status: "failed", available: true, source, content };

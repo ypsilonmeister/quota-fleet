@@ -69,10 +69,14 @@
     return text.split("\n").map(describeCriterion).join("\n");
   }
 
-  function describeResult(text) {
-    if (!/^overall: (PASS|FAIL)\r?(?:\n|$)/.test(text)) return text;
+  function describeResult(text, full = text) {
+    if (!/^overall: (PASS|FAIL)\r?(?:\n|$)/.test(full) || !full.endsWith(text)) return text;
+    // A truncated fallback can start inside a check or after the log marker.
+    const start = full.length - text.length;
+    if (start && /^[^\S\n]*agent_log_tail:[^\S\n]*$/m.test(full.slice(0, start))) return text;
     const lines = text.split("\n");
-    for (let i = 1; i < lines.length; i++) {
+    const first = full[start - 1] === "\n" ? 0 : 1;
+    for (let i = first; i < lines.length; i++) {
       if (lines[i].trim() === "agent_log_tail:") break;
       lines[i] = lines[i].replace(/^(- \[(?:PASS|FAIL)\] )(.*)/,
         (_, tag, check) => tag + describeCriterion(check));
@@ -81,8 +85,10 @@
   }
 
   function describeFailure(text, criteria = "") {
-    const header = /^(?:\S+ job #\d+ failed: )?acceptance criteria failed \((\d+)\): /.exec(text);
+    const header = /^(?:(?:\S+ job #|parent job )\d+ failed: )?acceptance criteria failed \((\d+)\): /.exec(text);
     if (!header) return text;
+    // A cancelled child carries its parent's failure, not its own criteria.
+    if (header[0].startsWith("parent job ")) criteria = "";
     // Match whole criteria first because a command can contain "; " itself.
     // Chain failures may only have a truncated summary and no original criteria.
     const originals = criteria.split("\n").map(line => line.trim()).filter(Boolean)
@@ -1049,6 +1055,7 @@
     void refresh();
     return {
       refresh,
+      paint,
       select(next) {
         if (next === stream) return;
         stream = next;
@@ -2649,7 +2656,9 @@ function formatTime(iso) {
       if (available && data.content) {
         const content = stripLogANSI(data.content);
         const fallback = data.source === "result_text";
-        const text = fallback ? () => describeResult(content) : content;
+        const text = fallback
+          ? () => describeResult(content, data.truncated ? stripLogANSI(job.result_text || "") : content)
+          : content;
         if (output.textContent !== i18n.resolve(text) || output.dataset.empty) {
           delete output.dataset.empty;
           i18n.setText(output, text);
@@ -2684,7 +2693,13 @@ function formatTime(iso) {
           },
           render,
           onFinal() {
-            void renderJobDetail(String(job.id), panel).catch((err) => {
+            void renderJobDetail(String(job.id), panel).then(finalJob => {
+              // The last log poll may have arrived before the full result.
+              if (finalJob && panel.isConnected) {
+                job = finalJob;
+                controller.paint();
+              }
+            }).catch((err) => {
               if (panel.isConnected && (!err || err.status !== 401)) {
                 showBanner("error", errorAlert("detail.fetchFailed", err));
               }
@@ -3162,6 +3177,7 @@ function formatTime(iso) {
       }
       existingLogPanel.before(...beforeLog);
       existingLogPanel.after(...afterLog);
+      return job;
     } else {
       dom.app.replaceChildren(...beforeLog, jobLog.panel, ...afterLog);
       jobLog.start();
