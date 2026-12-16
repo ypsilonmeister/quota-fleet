@@ -502,8 +502,8 @@ const messages = () => [
 ];
 
 const japanese = messages();
-assert.strictEqual(japanese[2], "一部の子ジョブ取得に失敗したため、チェーン構成に欠落がある可能性があります（失敗: #1 [waiting: 通信エラー]、不明な親 [不明な状態: HTTP 200 不正なレスポンス形式]）。取得できた分のみ表示しています。");
-assert.strictEqual(japanese[3], "ジョブ #5 の直下の子ジョブ取得が一部失敗したため、一覧に欠落がある可能性があります（失敗状態: queued [HTTP 500 db]）。取得できた分のみ表示しています。");
+assert.strictEqual(japanese[2], "一部の子ジョブ取得に失敗したため、チェーン構成に欠落がある可能性があります（失敗: #1 [親ジョブの完了待ち: 通信エラー]、不明な親 [不明な状態: HTTP 200 不正なレスポンス形式]）。取得できた分のみ表示しています。");
+assert.strictEqual(japanese[3], "ジョブ #5 の直下の子ジョブ取得が一部失敗したため、一覧に欠落がある可能性があります（失敗状態: 待機中 [HTTP 500 db]）。取得できた分のみ表示しています。");
 assert.strictEqual(japanese[4], "チェーンが大きいため一部省略されています（他 3 件のノード配下の探索を上限で打ち切りました・祖先の探索を上限で打ち切りました・一部の子ジョブ一覧がページ取得上限に達しました）。");
 assert.strictEqual(japanese[5], "チェーンが大きいため一部省略されています（祖先の探索を上限で打ち切りました）。表示中ジョブの直下の子ジョブは全件取得済みです。");
 
@@ -579,4 +579,78 @@ assert.equal(node.text, i18n.t("cooldown.until", { until: "12:01", minutes: 1 })
 console.log("cooldown countdown ok");
 `
 	runNode(t, "cooldown countdown ok", script, nil)
+}
+
+func TestJapaneseJobLabels(t *testing.T) {
+	ja := dictionaries(t)["ja"]
+	for key, want := range map[string]string{
+		"status.queued": "待機中", "status.waiting": "親ジョブの完了待ち",
+		"status.draft": "下書き", "status.done": "完了", "dashboard.total": "合計",
+		"status.claimed": "実行中", "status.failed": "失敗", "status.cancelled": "キャンセル",
+		"hostGate.status": "ホストの状態確認 — {reason}", "hostGate.report": "ホストの状態確認 — {reason}",
+		"hostGate.observed": "最終確認 {at}", "hostGate.reasonObservationStale": "再確認待ち",
+		"hostGate.reasonReconciling": "実行状態の確認中", "hostGate.reasonExecutionUnknown": "実行状態の確認待ち",
+		"hostGate.reasonUnreachable": "ホストから応答なし", "hostGate.reasonPrepareReview": "起動準備の確認待ち",
+		"detail.instructions": "指示文", "detail.acceptance": "受け入れ条件", "detail.result": "結果",
+	} {
+		if ja[key] != want {
+			t.Errorf("%s = %q, want %q", key, ja[key], want)
+		}
+	}
+	for key, value := range ja {
+		if strings.HasPrefix(key, "hostGate.") && strings.Contains(value, "観測") {
+			t.Errorf("%s = %q", key, value)
+		}
+		if strings.HasPrefix(key, "status.") && !japaneseText.MatchString(value) {
+			t.Errorf("%s = %q", key, value)
+		}
+	}
+}
+
+func TestCriterionDescriptionsWithNode(t *testing.T) {
+	runNode(t, "criteria ok", `
+const assert = require("node:assert/strict");
+const i18n = require("./assets/i18n.js");
+const { describeCriteria, describeResult, describeFailure, jobStatusLabel } = require("./assets/app.js");
+const checks = ["file_exists: <a>", "file_nonempty: 結果", "contains: a :: <ok>", "command: echo a; echo b"];
+const header = "acceptance criteria failed (4): ";
+const wrapper = "build job #43 failed: ";
+for (const [locale, labels] of Object.entries({
+  ja: ["ファイルが存在すること", "ファイルが存在し、空でないこと", "指定の文字列を含むこと", "コマンドが終了コード 0 で完了すること"],
+  en: ["File exists", "File exists and is nonempty", "File contains the specified text", "Command exits with code 0"]
+})) {
+  i18n.setLocale(locale, false);
+  const annotated = checks.map((c,i) => labels[i] + " — " + c);
+  assert.equal(jobStatusLabel("future"), "future");
+  assert.equal(jobStatusLabel("waiting"), locale === "ja" ? "親ジョブの完了待ち" : "waiting");
+  assert.equal(describeCriteria("  " + checks.join("\r\n")), "  " + annotated.join("\r\n"));
+  const report = list => "overall: FAIL\n" + list.map((c,i) =>
+    (i%2 ? "- [PASS] " : "- [FAIL] ") + c + " (evidence)").join("\n") + "\nrecovered";
+  const tail = "\nagent_log_tail:\n- [PASS] command: echo example\n- [FAIL] contains: a :: b";
+  assert.equal(describeResult(report(checks) + tail), report(annotated) + tail);
+  const exit = "overall: FAIL\nexit_code: 2" + tail;
+  assert.equal(describeResult(exit), exit);
+  for (const prefix of ["", wrapper]) {
+    assert.equal(describeFailure(prefix + header + checks.join("; ")), prefix + header + annotated.join("; "));
+  }
+  const single = "acceptance criteria failed (1): ";
+  const cmd = checks[3] + "; file_exists: fake";
+  assert.equal(describeFailure(single + cmd), single + labels[3] + " — " + cmd);
+  const pair = "acceptance criteria failed (2): ";
+  assert.equal(describeFailure(pair + cmd + "; " + checks[0], cmd + "\n" + checks[0]),
+    pair + labels[3] + " — " + cmd + "; " + annotated[0]);
+  assert.equal(describeFailure(pair + checks[3] + "; " + checks[0]), pair + annotated[3] + "; " + annotated[0]);
+  for (const suffix of ["file_nonem", "file_nonempty: ab"]) {
+    const padding = "x".repeat(300 - (header + checks[0] + "; " + suffix).length);
+    const raw = header + checks[0] + padding + "; " + suffix;
+    const want = header + annotated[0] + padding + "; " + (suffix.includes(":") ? labels[1] + " — " : "") + suffix;
+    assert.equal(describeFailure(wrapper + raw + "..."), wrapper + want + "...");
+  }
+  for (const raw of ["", "COMMAND: x", "unknown: x", "note: command: x", "- [FAIL] command: x",
+                     wrapper + "acceptance criteria fa...", "other " + header + checks[0]]) {
+    for (const fn of [describeCriteria, describeResult, describeFailure]) assert.equal(fn(raw), raw);
+  }
+}
+console.log("criteria ok");
+`, nil)
 }

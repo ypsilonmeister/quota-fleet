@@ -367,7 +367,7 @@ const chain = require("./assets/app.js");
   assert.strictEqual(sumA.counts.waiting, 1);
   assert.strictEqual(
     chain.formatChainProgressSummary(sumA),
-    "全4件中 done 2件・実行中 1件・waiting 1件"
+    "全4件中 完了 2件・実行中 1件・親ジョブの完了待ち 1件"
   );
 
   // Flatten check: depths, guides, isLast
@@ -440,7 +440,7 @@ const chain = require("./assets/app.js");
   assert.deepStrictEqual(chain.flattenChainTree(tailCycle[0]).map(r => r.job.id), [1, 2, 3]);
 }
 
-// 4. Progress summary exact example check: 全3件中 done 2件・実行中 1件
+// 4. Progress summary exact example check: 全3件中 完了 2件・実行中 1件
 {
   const forest = chain.buildJobForest([
     { id: 1, title: "Step 1", status: "done", parent_id: null },
@@ -450,7 +450,7 @@ const chain = require("./assets/app.js");
   const summary = chain.summarizeChainProgress(forest[0]);
   assert.strictEqual(
     chain.formatChainProgressSummary(summary),
-    "全3件中 done 2件・実行中 1件"
+    "全3件中 完了 2件・実行中 1件"
   );
 }
 
@@ -651,10 +651,10 @@ function makeMockFetcher(allJobs, serverMaxLimit) {
 
     // Failure notices clearly identify target, status, and HTTP 500
     const chainErrNotice = chain.formatChainFetchErrorNotice(res);
-    assert.ok(chainErrNotice && chainErrNotice.includes("#151") && chainErrNotice.includes("waiting") && chainErrNotice.includes("HTTP 500"),
+    assert.ok(chainErrNotice && chainErrNotice.includes("#151") && chainErrNotice.includes("親ジョブの完了待ち") && chainErrNotice.includes("HTTP 500"),
       "chain error notice must describe failed parent, status, and HTTP code: " + chainErrNotice);
     const directErrNotice = chain.formatDirectChildrenFetchErrorNotice(res, 151);
-    assert.ok(directErrNotice && directErrNotice.includes("#151") && directErrNotice.includes("waiting") && directErrNotice.includes("HTTP 500"),
+    assert.ok(directErrNotice && directErrNotice.includes("#151") && directErrNotice.includes("親ジョブの完了待ち") && directErrNotice.includes("HTTP 500"),
       "direct children error notice must describe failed job, status, and HTTP code: " + directErrNotice);
 
     // Truncation notice must NOT claim "全件取得済み" when any fetch error occurred
@@ -687,9 +687,9 @@ function makeMockFetcher(allJobs, serverMaxLimit) {
     assert.strictEqual(res.currentJobChildrenFailed, true);
     assert.strictEqual(chain.formatChainTruncationNotice(res), null);
     const chainErrNotice = chain.formatChainFetchErrorNotice(res);
-    assert.ok(chainErrNotice && chainErrNotice.includes("#2") && chainErrNotice.includes("waiting") && chainErrNotice.includes("HTTP 500"));
+    assert.ok(chainErrNotice && chainErrNotice.includes("#2") && chainErrNotice.includes("親ジョブの完了待ち") && chainErrNotice.includes("HTTP 500"));
     const directErrNotice = chain.formatDirectChildrenFetchErrorNotice(res, 2);
-    assert.ok(directErrNotice && directErrNotice.includes("#2") && directErrNotice.includes("waiting") && directErrNotice.includes("HTTP 500"));
+    assert.ok(directErrNotice && directErrNotice.includes("#2") && directErrNotice.includes("親ジョブの完了待ち") && directErrNotice.includes("HTTP 500"));
     assert.deepStrictEqual(res.jobs.filter(j => j.parent_id === 2).map(j => j.id), [4]);
   }
 
@@ -713,7 +713,7 @@ function makeMockFetcher(allJobs, serverMaxLimit) {
     assert.strictEqual(res.currentJobChildrenFailed, false);
     assert.strictEqual(chain.formatDirectChildrenFetchErrorNotice(res, 151), null);
     const chainErrNotice = chain.formatChainFetchErrorNotice(res);
-    assert.ok(chainErrNotice && chainErrNotice.includes("#100") && chainErrNotice.includes("failed") && chainErrNotice.includes("HTTP 503"));
+    assert.ok(chainErrNotice && chainErrNotice.includes("#100") && chainErrNotice.includes("失敗") && chainErrNotice.includes("HTTP 503"));
     const truncNotice = chain.formatChainTruncationNotice(res);
     assert.ok(truncNotice && !truncNotice.includes("全件取得済み"), "any chain fetch error must suppress 全件取得済み");
   }

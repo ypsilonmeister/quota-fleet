@@ -40,6 +40,74 @@
     { key: "draft", labelKey: "status.draft" }
   ];
 
+  function jobStatusLabel(value) {
+    const item = SUMMARY_STATUS_ORDER.find(item => item.key === value);
+    return item ? t(item.labelKey) : value;
+  }
+
+  // Keep these prefixes in sync with internal/evaluator/typed.go.
+  const criterionKeys = [
+    ["file_exists:", "criterion.fileExists"],
+    ["file_nonempty:", "criterion.fileNonempty"],
+    ["contains:", "criterion.contains"],
+    ["command:", "criterion.command"]
+  ];
+
+  function criterionKeyAt(text, offset = 0) {
+    const match = criterionKeys.find(([prefix]) => text.startsWith(prefix, offset));
+    return match && match[1];
+  }
+
+  function describeCriterion(line) {
+    const trimmed = line.trimStart();
+    const key = criterionKeyAt(trimmed);
+    if (!key) return line;
+    return line.slice(0, line.length - trimmed.length) + t(key) + " — " + trimmed;
+  }
+
+  function describeCriteria(text) {
+    return text.split("\n").map(describeCriterion).join("\n");
+  }
+
+  function describeResult(text, full = text) {
+    if (!/^overall: (PASS|FAIL)\r?(?:\n|$)/.test(full) || !full.endsWith(text)) return text;
+    // A truncated fallback can start inside a check or after the log marker.
+    const start = full.length - text.length;
+    if (start && /^[^\S\n]*agent_log_tail:[^\S\n]*$/m.test(full.slice(0, start))) return text;
+    const lines = text.split("\n");
+    const first = full[start - 1] === "\n" ? 0 : 1;
+    for (let i = first; i < lines.length; i++) {
+      if (lines[i].trim() === "agent_log_tail:") break;
+      lines[i] = lines[i].replace(/^(- \[(?:PASS|FAIL)\] )(.*)/,
+        (_, tag, check) => tag + describeCriterion(check));
+    }
+    return lines.join("\n");
+  }
+
+  function describeFailure(text, criteria = "") {
+    const header = /^(?:(?:\S+ job #|parent job )\d+ failed: )?acceptance criteria failed \((\d+)\): /.exec(text);
+    if (!header) return text;
+    // A cancelled child carries its parent's failure, not its own criteria.
+    if (header[0].startsWith("parent job ")) criteria = "";
+    // Match whole criteria first because a command can contain "; " itself.
+    // Chain failures may only have a truncated summary and no original criteria.
+    const originals = criteria.split("\n").map(line => line.trim()).filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    let rest = text.slice(header[0].length);
+    let result = header[0];
+    for (let remaining = Number(header[1]); remaining > 1; remaining--) {
+      const original = originals.find(line => rest.startsWith(line + "; "));
+      let end = original ? original.length : rest.indexOf("; ");
+      while (!original && end >= 0 && !criterionKeyAt(rest, end + 2)) {
+        end = rest.indexOf("; ", end + 2);
+      }
+      if (end < 0) break;
+      result += describeCriterion(rest.slice(0, end)) + "; ";
+      rest = rest.slice(end + 2);
+    }
+    return result + describeCriterion(rest);
+  }
+
   // ==================== Pure Chain / Tree Helpers ====================
   function buildJobForest(jobs) {
     const byId = new Map();
@@ -579,7 +647,7 @@
       const parentLabel = (errItem && errItem.parentId !== undefined && errItem.parentId !== null)
         ? ("#" + errItem.parentId)
         : t("chain.unknownParent");
-      const statusLabel = (errItem && errItem.status) ? String(errItem.status) : t("chain.unknownStatus");
+      const statusLabel = (errItem && errItem.status) ? jobStatusLabel(errItem.status) : t("chain.unknownStatus");
       return parentLabel + " [" + statusLabel + ": " + formatFetchErrorDetail(errItem) + "]";
     });
     const extra = chainMeta.fetchErrors.length > maxItems
@@ -596,7 +664,7 @@
       return null;
     }
     const items = chainMeta.currentJobChildrenErrors.map(function (errItem) {
-      const statusLabel = (errItem && errItem.status) ? String(errItem.status) : t("chain.unknownStatus");
+      const statusLabel = (errItem && errItem.status) ? jobStatusLabel(errItem.status) : t("chain.unknownStatus");
       return statusLabel + " [" + formatFetchErrorDetail(errItem) + "]";
     });
     const targetLabel = (currentJobID !== undefined && currentJobID !== null)
@@ -987,6 +1055,7 @@
     void refresh();
     return {
       refresh,
+      paint,
       select(next) {
         if (next === stream) return;
         stream = next;
@@ -1006,6 +1075,7 @@
 
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
+      jobStatusLabel, describeCriteria, describeResult, describeFailure,
       createJobLogController,
       stripLogANSI,
       detectPreferredDirection: detectPreferredDirection,
@@ -1186,7 +1256,7 @@
     const label = value || "-";
     return el("span", {
       className: "badge badge-" + String(label).replace(/[^a-zA-Z0-9_-]/g, ""),
-      text: label === "cooldown" ? L("cooldown.badge") : label
+      text: label === "cooldown" ? L("cooldown.badge") : () => jobStatusLabel(label)
     });
   }
 
@@ -1234,10 +1304,10 @@
       }
       nodes.push(el("div", {
         className: "small muted",
-        text: L(gate.applied ? "hostGate.status" : "hostGate.report", { reason: reason })
+        text: () => t(gate.applied ? "hostGate.status" : "hostGate.report", { reason: i18n.resolve(reason) })
       }));
       if (details.length) {
-        nodes.push(el("div", { className: "small muted", text: details.join(" · ") }));
+        nodes.push(el("div", { className: "small muted", text: () => details.map(i18n.resolve).join(" · ") }));
       }
     }
     if (job.workspace_conflict) {
@@ -1758,7 +1828,7 @@ function formatTime(iso) {
         className: "stat-card",
         dataset: { nav: "true" }
       }, [
-        el("div", { className: "stat-label", text: st }),
+        el("div", { className: "stat-label", text: () => jobStatusLabel(st) }),
         el("div", { className: "stat-value", text: String(counts[st] || 0) })
       ]);
     });
@@ -2128,7 +2198,9 @@ function formatTime(iso) {
       }
       for (const item of listResults) {
         if (!item.res.ok) {
-          throw i18nError(errorMessageFromResp(item.res, "jobs.statusListFetchFailed", { status: item.status }));
+          throw i18nError(errorMessageFromResp(item.res, "jobs.statusListFetchFailed", {
+            get status() { return jobStatusLabel(item.status); }
+          }));
         }
         const jobs = (item.res.data && Array.isArray(item.res.data.jobs)) ? item.res.data.jobs : [];
         loadedJobs = loadedJobs.concat(jobs);
@@ -2239,7 +2311,7 @@ function formatTime(iso) {
             navigate(buildJobsURL(activeView, st, filterAgent, filterHost, filterQ));
           }
         }, [
-          el("span", { text: st }),
+          el("span", { text: () => jobStatusLabel(st) }),
           el("span", { className: "tab-count", text: String(counts[st] || 0) })
         ])
       );
@@ -2308,7 +2380,7 @@ function formatTime(iso) {
     const truncationNotice = (activeView === "chain" && truncatedStatuses.length > 0)
       ? el("div", {
           className: "alert alert-info small",
-          text: L("jobs.chainTruncated", { statuses: truncatedStatuses.join(", ") })
+          text: () => t("jobs.chainTruncated", { statuses: truncatedStatuses.map(jobStatusLabel).join(", ") })
         })
       : null;
 
@@ -2582,8 +2654,12 @@ function formatTime(iso) {
       notices.hidden = messages.length === 0;
 
       if (available && data.content) {
-        const text = stripLogANSI(data.content);
-        if (output.textContent !== text || output.dataset.empty) {
+        const content = stripLogANSI(data.content);
+        const fallback = data.source === "result_text";
+        const text = fallback
+          ? () => describeResult(content, data.truncated ? stripLogANSI(job.result_text || "") : content)
+          : content;
+        if (output.textContent !== i18n.resolve(text) || output.dataset.empty) {
           delete output.dataset.empty;
           i18n.setText(output, text);
           if (following) scrollToTail();
@@ -2617,7 +2693,13 @@ function formatTime(iso) {
           },
           render,
           onFinal() {
-            void renderJobDetail(String(job.id), panel).catch((err) => {
+            void renderJobDetail(String(job.id), panel).then(finalJob => {
+              // The last log poll may have arrived before the full result.
+              if (finalJob && panel.isConnected) {
+                job = finalJob;
+                controller.paint();
+              }
+            }).catch((err) => {
               if (panel.isConnected && (!err || err.status !== 401)) {
                 showBanner("error", errorAlert("detail.fetchFailed", err));
               }
@@ -2698,7 +2780,9 @@ function formatTime(iso) {
     } else {
       nodes.push(el("p", { text: L(labels[run.outcome] || "chain.unknown") }));
       if (run.stop_reason || run.stop_detail) {
-        nodes.push(el("p", { text: [run.stop_reason, run.stop_detail].filter(Boolean).join(" — ") }));
+        nodes.push(el("p", {
+          text: () => [run.stop_reason, describeFailure(run.stop_detail || "")].filter(Boolean).join(" — ")
+        }));
       }
     }
     if (run.resumed_from_run_id) {
@@ -3066,15 +3150,15 @@ function formatTime(iso) {
       ]),
       el("section", { className: "section card" }, [
         el("h2", { className: "section-title", text: L("detail.acceptance") }),
-        el("pre", { text: job.acceptance_criteria || L("common.emptyText") })
+        el("pre", { text: () => describeCriteria(job.acceptance_criteria || "") || t("common.emptyText") })
       ]),
       el("section", { className: "section card" }, [
         el("h2", { className: "section-title", text: L("detail.result") }),
-        el("pre", { text: job.result_text || L("common.emptyText") })
+        el("pre", { text: () => describeResult(job.result_text || "") || t("common.emptyText") })
       ]),
       el("section", { className: "section card" }, [
         el("h2", { className: "section-title", text: L("detail.lastError") }),
-        el("pre", { text: job.last_error || L("common.emptyText") })
+        el("pre", { text: () => describeFailure(job.last_error || "", job.acceptance_criteria || "") || t("common.emptyText") })
       ]),
       el("section", { className: "section" }, childrenSectionNodes),
       el("section", { className: "section" }, [
@@ -3093,6 +3177,7 @@ function formatTime(iso) {
       }
       existingLogPanel.before(...beforeLog);
       existingLogPanel.after(...afterLog);
+      return job;
     } else {
       dom.app.replaceChildren(...beforeLog, jobLog.panel, ...afterLog);
       jobLog.start();
@@ -3296,7 +3381,7 @@ function formatTime(iso) {
         return el("option", {
           value: String(j.id),
           text: function () {
-            return "#" + j.id + " [" + j.status + "] " + (j.title || t("common.untitled"));
+            return "#" + j.id + " [" + jobStatusLabel(j.status) + "] " + (j.title || t("common.untitled"));
           }
         });
       })
@@ -3432,7 +3517,9 @@ function formatTime(iso) {
               el("div", { className: "alert alert-success" }, [
                 el("strong", { text: heading }),
                 job
-                  ? el("div", { text: L("newJob.createdSummary", { id: job.id, title: job.title, status: job.status }) })
+                  ? el("div", { text: () => t("newJob.createdSummary", {
+                    id: job.id, title: job.title, status: jobStatusLabel(job.status)
+                  }) })
                   : null,
                 job ? workspaceConflictNode(job.workspace_conflict) : null,
                 job
@@ -3890,7 +3977,9 @@ function formatTime(iso) {
     }
     const rows = jobs.map(function (j) {
       const deliveredBadge = j.delivered_at ? statusBadge("delivered") : statusBadge("undelivered");
-      const previewText = j.status === "failed" ? (j.last_error || "-") : (j.result_text || "-");
+      const previewText = () => j.status === "failed"
+        ? describeFailure(j.last_error || "", j.acceptance_criteria || "") || "-"
+        : describeResult(j.result_text || "") || "-";
       const actionNodes = [];
       if (!j.delivered_at && typeof onDelivered === "function") {
         const markBtn = el("button", {
