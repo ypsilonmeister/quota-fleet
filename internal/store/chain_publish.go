@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS chain_publish (
  observed_draft INTEGER NULL,
  reason TEXT NOT NULL DEFAULT '',
  detail TEXT NOT NULL DEFAULT '',
+ require_body_head INTEGER NOT NULL DEFAULT 0,
+ observed_body_head TEXT NOT NULL DEFAULT '',
  PRIMARY KEY(run_id,seq),
  FOREIGN KEY(run_id,seq) REFERENCES chain_steps(run_id,seq)
 );
@@ -80,8 +83,25 @@ func migrateChainPublish(ctx context.Context, db *sql.DB) error {
 				return err
 			}
 		}
-		_, err := c.ExecContext(ctx, publishSchema)
-		return err
+		if _, err := c.ExecContext(ctx, publishSchema); err != nil {
+			return err
+		}
+		// Tables created before Issue #173 lack these columns.
+		for _, col := range []struct{ name, definition string }{
+			{"require_body_head", "INTEGER NOT NULL DEFAULT 0"},
+			{"observed_body_head", "TEXT NOT NULL DEFAULT ''"},
+		} {
+			var n int
+			if err := c.QueryRowContext(ctx, "SELECT count(*) FROM pragma_table_info('chain_publish') WHERE name=?", col.name).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				if _, err := c.ExecContext(ctx, "ALTER TABLE chain_publish ADD COLUMN "+col.name+" "+col.definition); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 }
 
@@ -128,10 +148,15 @@ type ChainPublish struct {
 	ObservedDraft *bool  `json:"observed_draft,omitempty"`
 	Reason        string `json:"reason,omitempty"`
 	Detail        string `json:"detail,omitempty"`
+	// RequireBodyHead is copied from the run definition. ObservedBodyHead is the
+	// marker read from the pull request body: a SHA, "pending" or "missing".
+	RequireBodyHead  bool   `json:"require_body_head,omitempty"`
+	ObservedBodyHead string `json:"observed_body_head,omitempty"`
 }
 
 const chainPublishColumns = `run_id,seq,repo,repo_id,pr,review_seq,verdict_hash,expected_sha,state,attempt_id,
-  started_at,deadline,finished_at,pr_node,observed_sha,observed_draft,reason,detail`
+  started_at,deadline,finished_at,pr_node,observed_sha,observed_draft,reason,detail,
+  require_body_head,observed_body_head`
 
 func queryChainPublish(ctx context.Context, q queryRower, id string, seq int) (*ChainPublish, error) {
 	p, err := scanChainPublish(q.QueryRowContext(ctx, `SELECT `+chainPublishColumns+` FROM chain_publish WHERE run_id=? AND seq=?`, id, seq))
@@ -144,7 +169,8 @@ func queryChainPublish(ctx context.Context, q queryRower, id string, seq int) (*
 func scanChainPublish(row rowScanner) (*ChainPublish, error) {
 	var p ChainPublish
 	err := row.Scan(&p.RunID, &p.Seq, &p.Repo, &p.RepoID, &p.PR, &p.ReviewSeq, &p.VerdictHash, &p.ExpectedSHA, &p.State, &p.AttemptID,
-		&p.StartedAt, &p.Deadline, &p.FinishedAt, &p.PRNode, &p.ObservedSHA, &p.ObservedDraft, &p.Reason, &p.Detail)
+		&p.StartedAt, &p.Deadline, &p.FinishedAt, &p.PRNode, &p.ObservedSHA, &p.ObservedDraft, &p.Reason, &p.Detail,
+		&p.RequireBodyHead, &p.ObservedBodyHead)
 	return &p, err
 }
 
@@ -158,9 +184,21 @@ func insertChainPublishTx(ctx context.Context, c *sql.Conn, r *ChainRun, seq, ro
   VALUES (?,?,'publish',?,?,?,'ok_to_merge',?,'gh_pr_ready')`, r.ID, seq, round, ChainStepRequestID(r.ID, seq), from, now); err != nil {
 		return err
 	}
+	// The definition is immutable, so it is the source of the publish options.
+	var def struct {
+		Steps struct {
+			Publish struct {
+				RequireBodyHead bool `json:"require_body_head"`
+			} `json:"publish"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal([]byte(r.DefinitionJSON), &def); err != nil {
+		return err
+	}
 	_, err := c.ExecContext(ctx, `INSERT INTO chain_publish
-  (run_id,seq,repo,repo_id,pr,review_seq,verdict_hash,expected_sha,state)
-  VALUES (?,?,?,?,?,?,?,?,'pending')`, r.ID, seq, p.Repo, p.RepoID, p.PR, from, p.VerdictHash, p.ExpectedSHA)
+  (run_id,seq,repo,repo_id,pr,review_seq,verdict_hash,expected_sha,state,require_body_head)
+  VALUES (?,?,?,?,?,?,?,?,'pending',?)`, r.ID, seq, p.Repo, p.RepoID, p.PR, from, p.VerdictHash, p.ExpectedSHA,
+		def.Steps.Publish.RequireBodyHead)
 	return err
 }
 
@@ -261,6 +299,7 @@ func (s *Store) MarkChainPublishIntent(ctx context.Context, p *ChainPublishClaim
 type ChainPublishResult struct {
 	Reason, Detail, SHA string
 	Draft               *bool
+	BodyHead            string
 }
 
 func (s *Store) FinishChainPublish(ctx context.Context, p *ChainPublishClaim, result ChainPublishResult) error {
@@ -287,14 +326,18 @@ func (s *Store) FinishChainPublish(ctx context.Context, p *ChainPublishClaim, re
 		if r.Status == ChainRunCancelled {
 			state = "cancelled"
 		}
-		if _, err = c.ExecContext(ctx, `UPDATE chain_publish SET state=?,finished_at=?,observed_sha=?,observed_draft=?,reason=?,detail=?
-   WHERE run_id=? AND seq=?`, state, now, result.SHA, result.Draft, result.Reason, result.Detail, p.RunID, p.Seq); err != nil {
+		if _, err = c.ExecContext(ctx, `UPDATE chain_publish SET state=?,finished_at=?,observed_sha=?,observed_draft=?,reason=?,detail=?,observed_body_head=?
+   WHERE run_id=? AND seq=?`, state, now, result.SHA, result.Draft, result.Reason, result.Detail, result.BodyHead, p.RunID, p.Seq); err != nil {
 			return err
 		}
+		x.ObservedBodyHead = result.BodyHead
 		x.State, x.FinishedAt, x.ObservedSHA, x.ObservedDraft, x.Reason, x.Detail = state, now, result.SHA, result.Draft, result.Reason, result.Detail
 		detail := fmt.Sprintf("%s; %s#%d expected=%s observed=%s", result.Detail, x.Repo, x.PR, x.ExpectedSHA, result.SHA)
 		if result.Draft != nil {
 			detail += fmt.Sprintf(" draft=%t", *result.Draft)
+		}
+		if result.BodyHead != "" {
+			detail += " body_head=" + result.BodyHead
 		}
 		if r.Status == ChainRunCancelled {
 			// Intent may have caused a side effect even when the observation changed.

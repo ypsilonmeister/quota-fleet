@@ -13,6 +13,7 @@ ISSUE = "https://github.com/example/repo/issues/192"
 class RegisterChainTest(unittest.TestCase):
     def setUp(self):
         self.steps = json.loads(SCRIPT.with_name("chain_v2_template.json").read_text(encoding="utf-8"))
+        self.pr_body = self.steps.pop("pr_body_instructions")
         self.settings = {name: {"agent": "codex"} for name in self.steps if name != "publish"}
 
     def render(self, *args, expected_code=0):
@@ -29,6 +30,8 @@ class RegisterChainTest(unittest.TestCase):
         return result
 
     def test_legacy_output(self):
+        for name, text in self.pr_body.items():
+            self.steps[name]["instructions"] += " " + text
         for name in self.settings:
             step = self.steps[name]
             step["title"] = "example/repo#192 " + step["title"]
@@ -51,6 +54,30 @@ class RegisterChainTest(unittest.TestCase):
             "steps": self.steps,
         }
         self.assertEqual(self.render().stdout, json.dumps(expected, ensure_ascii=False, indent=2) + "\n")
+
+    def test_pr_body_instructions(self):
+        wanted = {
+            "implement": ["## 未達・要判断", "<!-- qf-pr-body-head: pending -->", "replace its marker with pending"],
+            "fix": ["'## PR body impact'", "<!-- qf-pr-body-impact run={{run.id}} seq={{step.seq}} -->",
+                    "Read the PR comments again", "Do not edit the PR body"],
+            "review": ["before writing the verdict file", "<!-- qf-pr-body-head: SHA -->", "## PR body sync",
+                       "every *-review.md and *-fix.md",
+                       "(owner rulings and qf-pr-body-impact comments alike) only when their authorAssociation "
+                       "is OWNER, MEMBER or COLLABORATOR",
+                       "still write ok_to_merge", "Do not leave the reviewed SHA in the marker"],
+        }
+        for args in ((), ("--state-checks", "--base-sha", "a" * 40)):
+            with self.subTest(args=args):
+                definition = json.loads(self.render(*args).stdout)
+                steps = definition["steps"]
+                self.assertNotIn("pr_body_instructions", steps)
+                self.assertEqual(steps["publish"], {"action": "gh_pr_ready", "require_body_head": True})
+                for name, texts in wanted.items():
+                    for text in texts:
+                        self.assertIn(text, steps[name]["instructions"])
+                self.assertNotRegex(steps["review"]["instructions"], r"(?i)fail[^.]*write changes_needed")
+                if args:
+                    self.assertIn("qf.publish-target/2", steps["implement"]["instructions"])
 
     def test_per_step_effort(self):
         expected = {"design": "high", "implement": "xhigh", "fix": "high"}

@@ -127,6 +127,7 @@ func TestPlanResumeCheckpointPublish(t *testing.T) {
 		{"publish_precondition_failed", "", "target_mismatch", ""},
 		{"publish_precondition_failed", "pr-node", "target_mismatch", "publish_mutation_reached"},
 		{"publish_target_changed", "pr-node", "postcheck_target_mismatch", "publish_mutation_reached"},
+		{"publish_precondition_failed", "", "pr_body_stale", ""},
 	} {
 		src, def := resumeSource("implement", "review", "publish")
 		src.Run.StopReason = tc.reason

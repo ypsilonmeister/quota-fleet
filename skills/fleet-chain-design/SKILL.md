@@ -72,6 +72,8 @@ run は登録時の定義で動き、fix / review は Issue コメントの追�
 
 - implement は Draft PR を作り、`qf.publish-target/1` を書く（標準テンプレートどおり）。
 - review は PR head の exact SHA をレビューし、所見を PR へコメント投稿する（fleet の運用規約）。
+- PR 本文は「概要／変更内容／検証（実測した head）／未達・要判断／経緯」の節で書き、最後の行は `<!-- qf-pr-body-head: pending -->` にする。review が `ok_to_merge` のときに本文を最終化し、値を `reviewed_commit` にする。コーディネーターが手で直す場合も同じ形式にする（docs/22 §14）。
+- publish が `pr_body_stale` で止まったら、Draft のまま review から resume する。Ready になっていれば `gh pr ready --undo` で Draft に戻してから resume する（docs/22 §13）。
 - publish（`gh_pr_ready`、docs/22 §13）は、確定済み PR に一致する `ok_to_merge` のときだけ Ready 化する。マージは人間が行う。
 
 注記: 標準テンプレートの review 指示は、報告を `.qf-chain/<run>/<round>-review.md` に書くところまでで、PR コメントの投稿は含まない。PR コメントを必須にしたいときは、Issue の受け入れ条件に書く（review は Issue を基準にレビューする）か、運用で補う。

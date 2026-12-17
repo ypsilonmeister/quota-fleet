@@ -41,7 +41,18 @@ const (
 	githubRejected
 )
 
+// Responses are capped at githubResponseLimit. A pull request read carries the body
+// (up to 65,536 characters, several bytes each once JSON encoded) and gets more room.
+const (
+	githubResponseLimit = 64 << 10
+	githubPRReadLimit   = 512 << 10
+)
+
 func (c *githubPublishClient) post(ctx context.Context, path, token string, payload, out any) githubOutcome {
+	return c.postLimit(ctx, path, token, payload, out, githubResponseLimit)
+}
+
+func (c *githubPublishClient) postLimit(ctx context.Context, path, token string, payload, out any, limit int) githubOutcome {
 	ctx, cancel := context.WithTimeout(ctx, githubTimeout)
 	defer cancel()
 	body, err := json.Marshal(payload)
@@ -70,11 +81,11 @@ func (c *githubPublishClient) post(ctx context.Context, path, token string, payl
 	case resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated:
 		return githubInvalid
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return githubRetryable
 	}
-	if len(raw) > 65536 || json.Unmarshal(raw, out) != nil {
+	if len(raw) > limit || json.Unmarshal(raw, out) != nil {
 		return githubInvalid
 	}
 	return githubOK
@@ -126,6 +137,7 @@ type githubPR struct {
 	State  string
 	Head   string `json:"headRefOid"`
 	Draft  *bool  `json:"isDraft"`
+	Body   string
 }
 
 type githubRepository struct {
@@ -156,10 +168,10 @@ func (c *githubPublishClient) readPR(ctx context.Context, token, repo string, pr
 		Owner  string `json:"owner"`
 		Name   string `json:"name"`
 		Number int    `json:"number"`
-	}]{`query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){id pullRequest(number:$number){id number state headRefOid isDraft}}}`, variables}
+	}]{`query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){id pullRequest(number:$number){id number state headRefOid isDraft body}}}`, variables}
 	for i := 0; i < 3; i++ {
 		var response graphqlResponse[struct{ Repository *githubRepository }]
-		outcome := c.post(ctx, "/graphql", token, request, &response)
+		outcome := c.postLimit(ctx, "/graphql", token, request, &response, githubPRReadLimit)
 		if outcome == githubOK && len(response.Errors) == 0 {
 			r := response.Data.Repository
 			if r == nil || r.ID == "" {
@@ -182,6 +194,18 @@ func (c *githubPublishClient) readPR(ctx context.Context, token, repo string, pr
 		}
 	}
 	return nil, false
+}
+
+var bodyHeadPattern = regexp.MustCompile(`^<!-- qf-pr-body-head: ([0-9a-f]{40}|pending) -->$`)
+
+// bodyHeadMarker returns the value of the marker on the last non-blank line of a pull
+// request body, or "missing". Markers elsewhere are ignored: they may be quotes.
+func bodyHeadMarker(body string) string {
+	body = strings.TrimRight(body, " \t\r\n")
+	if m := bodyHeadPattern.FindStringSubmatch(body[strings.LastIndexByte(body, '\n')+1:]); m != nil {
+		return m[1]
+	}
+	return "missing"
 }
 
 func (c *githubPublishClient) markReady(ctx context.Context, token, node string) githubOutcome {

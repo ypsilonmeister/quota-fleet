@@ -63,6 +63,11 @@ func (d *ChainDriver) publishOnce(ctx context.Context) error {
 			observed.Reason, observed.Detail = "publish_precondition_failed", "target_unavailable"
 		case !matchesPublish(repo, p):
 			observed.Reason, observed.Detail = "publish_precondition_failed", "target_mismatch"
+		// Checked before the draft state: a Ready pull request with a stale body is
+		// not a completed publish.
+		case p.RequireBodyHead && bodyHeadMarker(repo.PR.Body) != p.ExpectedSHA:
+			observed.Reason, observed.Detail = "publish_precondition_failed", "pr_body_stale"
+			observed.BodyHead = bodyHeadMarker(repo.PR.Body)
 		case !*repo.PR.Draft:
 			observed.Detail = "already_ready"
 		default:
