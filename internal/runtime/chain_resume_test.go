@@ -54,6 +54,8 @@ type resumeEnv struct {
 	head string
 	pr   *fakePRReader
 	url  string
+
+	grant chain.PublishGrant
 }
 
 func newResumeEnv(t *testing.T, gateMode string) *resumeEnv {
@@ -67,6 +69,7 @@ func newResumeEnv(t *testing.T, gateMode string) *resumeEnv {
 	e.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "a")
 	e.head = e.git("rev-parse", "HEAD")
 	e.pr = &fakePRReader{state: chain.PRState{RepoID: "repo-node", Number: 17, State: "OPEN", Head: e.head, Draft: true}}
+	e.grant = chain.PublishGrant{Status: chain.PublishGrantOK, RepoID: "repo-node"}
 	e.serve()
 	return e
 }
@@ -80,6 +83,8 @@ func (e *resumeEnv) git(args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+func (e *resumeEnv) ResolvePublishRepo(context.Context, string) chain.PublishGrant { return e.grant }
+
 // serve (re)starts the API on the current store.
 func (e *resumeEnv) serve() {
 	cfg := publishConfig(e.t)
@@ -87,7 +92,7 @@ func (e *resumeEnv) serve() {
 	srv := api.NewServer(e.st, api.Options{
 		Config: cfg, Tokens: cfg.API.Tokens, GateMode: e.gateMode, Pools: e.pools,
 		Now: e.nowFn, SnapshotLoader: e.snap.load, Logger: discardLogger(),
-		PRReader: e.pr, WorkdirAccess: localWorkdirs{},
+		PRReader: e.pr, WorkdirAccess: localWorkdirs{}, PublishGrants: e,
 	})
 	ts := httptest.NewServer(srv.Handler())
 	e.t.Cleanup(ts.Close)
@@ -497,6 +502,9 @@ func TestResumeRejectsStaleState(t *testing.T) {
 		{"forward entry", nil, map[string]any{"entry_step": "implement"}, 409, "entry_step_not_allowed"},
 		{"unknown key", nil, map[string]any{"command": "x"}, 400, "invalid_request"},
 		{"github down", func() { e.pr.err = chain.ErrPRUnavailable }, nil, 503, "github_unavailable"},
+		{"app not installed", func() { e.grant = chain.PublishGrant{Status: chain.PublishGrantNotInstalled} }, nil, 403, "forbidden"},
+		{"grant unavailable", func() { e.grant = chain.PublishGrant{Status: chain.PublishGrantUnavailable} }, nil, 503, "publish_grant_unavailable"},
+		{"repository recreated", func() { e.grant.RepoID = "new-node" }, nil, 403, "forbidden"},
 		{"repo mismatch", func() { e.pr.state.RepoID = "other" }, nil, 409, "publish_target_mismatch"},
 		{"closed", func() { e.pr.state.State = "CLOSED" }, nil, 409, "pr_not_open"},
 		{"ready", func() { e.pr.state.Draft = false }, nil, 409, "pr_already_ready"},
@@ -510,6 +518,7 @@ func TestResumeRejectsStaleState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e.pr.state, e.pr.err = good, nil
+			e.grant = chain.PublishGrant{Status: chain.PublishGrantOK, RepoID: "repo-node"}
 			_ = os.Remove(filepath.Join(e.workdir, "b.txt"))
 			_ = os.Remove(reviewPath)
 			report()
@@ -530,6 +539,7 @@ func TestResumeRejectsStaleState(t *testing.T) {
 		})
 	}
 	e.pr.err = nil
+	e.grant = chain.PublishGrant{Status: chain.PublishGrantOK, RepoID: "repo-node"}
 	_ = os.Remove(reviewPath)
 
 	// A missing review report falls back to a new review only when asked.
@@ -541,6 +551,13 @@ func TestResumeRejectsStaleState(t *testing.T) {
 	if _, err := e.st.CancelChainRun(e.ctx, got.Run.ID, "test"); err != nil {
 		t.Fatal(err)
 	}
+	// A resend is answered without asking GitHub.
+	e.grant = chain.PublishGrant{Status: chain.PublishGrantUnavailable}
+	status0, again, _ := e.resume(src.ID, map[string]any{"request_id": "fallback-report", "on_stale_checkpoint": "reverify"})
+	if status0 != http.StatusOK || again.Run.ID != got.Run.ID {
+		t.Fatalf("resend: HTTP %d %+v", status0, again.Run)
+	}
+	e.grant = chain.PublishGrant{Status: chain.PublishGrantOK, RepoID: "repo-node"}
 
 	// The head moved after the review (workdir and PR agree).
 	report()

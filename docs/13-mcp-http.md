@@ -27,7 +27,7 @@
 
 - `fleet.yaml` に `api.mcp_http`（bool、既定 false）を追加し、有効化は明示設定のみ。無効時は `/mcp` を登録しない（404）。
 - `api.mcp_allowed_origin_hosts`（文字列の配列、既定は空）に、Origin を許可する tailnet ホスト名を書く（スキーム・ポート・ワイルドカードは不可）。
-- `quota-fleet mcp config` に HTTP 形式の接続スニペット出力を追加する（URL と `Authorization: Bearer ${QUOTA_FLEET_TOKEN}`）。通常のジョブ登録には `mcp-register`、v2 チェーン登録には [docs/22 §13](22-chain-runs.md#13-v2-の-publish) の専用トークンを使う。read を付けた接続でチェーンを参照できる。登録が 403 の場合はトークン名、register・publish、`chains.publish.enabled`、対象リポジトリの node ID と許可トークンを確認する。stdio の接続では同じ資格情報を `QUOTA_FLEET_TOKEN` に設定する。
+- `quota-fleet mcp config` に HTTP 形式の接続スニペット出力を追加する（URL と `Authorization: Bearer ${QUOTA_FLEET_TOKEN}`）。通常のジョブ登録には `mcp-register`、v2 チェーン登録には [docs/22 §13](22-chain-runs.md#13-v2-の-publish) の専用トークンを使う。read を付けた接続でチェーンを参照できる。登録が 403 の場合はトークン名、register・publish、`chains.publish.enabled`、対象 repo への publish App の導入を確認する。503 は GitHub 側を確認できない状態なので、時間をおいて再試行する。stdio の接続では同じ資格情報を `QUOTA_FLEET_TOKEN` に設定する。
 
 ## 5. ツール面
 

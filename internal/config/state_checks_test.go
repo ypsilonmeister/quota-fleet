@@ -39,26 +39,30 @@ func TestStateChecksValidation(t *testing.T) {
 	}
 }
 
-func TestV2StateChecksRequireMatchingPublishNodeOnlyWhenEnabled(t *testing.T) {
-	for _, tc := range []struct {
-		state, v2, publish, mismatch, reject bool
-	}{
-		{true, false, true, true, false},
-		{false, true, true, true, false},
-		{true, true, false, true, false},
-		{true, true, true, true, true},
-		{true, true, true, false, false},
-	} {
-		cfg := &Config{StateChecks: StateChecksConfig{Enabled: tc.state, V2Enabled: tc.v2,
-			AppID: 2, InstallationID: 3, PrivateKeyFile: "/k/state.pem",
-			Repositories: map[string]StateCheckRepository{"o/r": {NodeID: "R"}}}}
-		node := "R"
-		if tc.mismatch {
-			node = "other"
+func TestPublishTokenAllowed(t *testing.T) {
+	both := []string{ScopeRegister, ScopePublish}
+	cfg := &Config{
+		API: APIConfig{Tokens: []APITokenConfig{
+			{Name: "publisher", Token: "a", Scopes: both},
+			{Name: "register", Token: "b", Scopes: []string{ScopeRegister}},
+			{Name: "publish", Token: "c", Scopes: []string{ScopePublish}},
+			{Name: "mcp-register", Token: "d", Scopes: both},
+			{Name: LegacyTokenName, Token: "e", Scopes: both},
+		}},
+		Chains: ChainsConfig{Publish: ChainPublishConfig{Enabled: true, AppID: 1, InstallationID: 1, PrivateKeyFile: "/k/publish.pem"}},
+	}
+	for name, want := range map[string]bool{"publisher": true, "register": false, "publish": false, "mcp-register": false, LegacyTokenName: false, "": false, "other": false} {
+		if got := cfg.PublishTokenAllowed(name); got != want {
+			t.Errorf("%q: %v", name, got)
 		}
-		cfg.Chains.Publish = ChainPublishConfig{Enabled: tc.publish, Repositories: map[string]ChainPublishRepository{"o/r": {NodeID: node}}}
-		if err := cfg.validateStateChecks(); (err != nil) != tc.reject {
-			t.Errorf("%+v: %v", tc, err)
-		}
+	}
+	cfg.Chains.Publish.Enabled = false
+	if cfg.PublishTokenAllowed("publisher") {
+		t.Error("disabled publish allowed")
+	}
+	cfg.API.Tokens = cfg.API.Tokens[:1]
+	cfg.Chains.Publish.Enabled = true
+	if err := cfg.validateChainPublish(); err != nil {
+		t.Errorf("config without repositories rejected: %v", err)
 	}
 }

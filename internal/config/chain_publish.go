@@ -10,11 +10,13 @@ import (
 // ChainPublishConfig is server-only configuration. Enable it on an isolated
 // serve host with a dedicated GitHub App installed on the permitted repositories.
 type ChainPublishConfig struct {
-	Enabled        bool                              `yaml:"enabled"`
-	AppID          int64                             `yaml:"app_id"`
-	InstallationID int64                             `yaml:"installation_id"`
-	PrivateKeyFile string                            `yaml:"private_key_file"`
-	Repositories   map[string]ChainPublishRepository `yaml:"repositories"`
+	Enabled        bool   `yaml:"enabled"`
+	AppID          int64  `yaml:"app_id"`
+	InstallationID int64  `yaml:"installation_id"`
+	PrivateKeyFile string `yaml:"private_key_file"`
+	// LegacyRepositories is the removed per-repository grant list. It authorizes nothing;
+	// doctor compares it with the App installation during migration (docs/22 §13).
+	LegacyRepositories map[string]ChainPublishRepository `yaml:"repositories"`
 }
 
 type ChainPublishRepository struct {
@@ -22,27 +24,24 @@ type ChainPublishRepository struct {
 	Tokens []string `yaml:"tokens"`
 }
 
-// PublishRepoID checks the current configuration's grant, including token scopes.
-func (c *Config) PublishRepoID(owner, repo string) string {
+// PublishTokenAllowed reports whether the named token may currently publish. Which
+// repositories it reaches is decided by the publish GitHub App installation.
+func (c *Config) PublishTokenAllowed(owner string) bool {
 	if c == nil || !c.Chains.Publish.Enabled || owner == "" || owner == LegacyTokenName || owner == "mcp-register" {
-		return ""
+		return false
 	}
-	r := c.Chains.Publish.Repositories[repo]
-	if !slices.Contains(r.Tokens, owner) {
-		return ""
-	}
-	for _, token := range c.API.Tokens {
-		if strings.TrimSpace(token.Name) == owner && strings.TrimSpace(token.Token) != "" && slices.Contains(token.Scopes, ScopeRegister) && slices.Contains(token.Scopes, ScopePublish) {
-			return r.NodeID
+	for _, t := range c.API.Tokens {
+		if strings.TrimSpace(t.Name) == owner && strings.TrimSpace(t.Token) != "" && slices.Contains(t.Scopes, ScopeRegister) && slices.Contains(t.Scopes, ScopePublish) {
+			return true
 		}
 	}
-	return ""
+	return false
 }
 
 func (c *Config) validateChainPublish() error {
 	p := c.Chains.Publish
-	if p.Enabled && (p.AppID <= 0 || p.InstallationID <= 0 || !filepath.IsAbs(p.PrivateKeyFile) || len(p.Repositories) == 0) {
-		return errors.New("chains.publish requires app_id, installation_id, an absolute private_key_file, and repositories")
+	if p.Enabled && (p.AppID <= 0 || p.InstallationID <= 0 || !filepath.IsAbs(p.PrivateKeyFile)) {
+		return errors.New("chains.publish requires app_id, installation_id, and an absolute private_key_file")
 	}
 	// A local transport launches jobs under the same identity as serve.
 	if p.PrivateKeyFile != "" && c.Runtime.EffectiveAdapter() == RuntimeAdapterSSH {

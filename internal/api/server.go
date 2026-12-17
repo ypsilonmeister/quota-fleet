@@ -114,6 +114,9 @@ type Options struct {
 	// PRReader reads pull requests (read only) for POST /chains/{id}/resume. Without it a
 	// resume that needs the PR answers 503.
 	PRReader chain.PRReader
+	// PublishGrants resolves publish_repo against the publish GitHub App installation.
+	// Without it v2 registration and resume are refused.
+	PublishGrants chain.PublishGrantResolver
 	// WorkdirAccess gives file access to a chain workspace for POST /chains/{id}/resume.
 	WorkdirAccess     adapter.WorkdirFileAccessProvider
 	JobLogReader      adapter.JobLogReader
@@ -205,6 +208,7 @@ type Server struct {
 	adm              *admission.Admission
 	chains           ChainOptions
 	prReader         chain.PRReader
+	publishGrants    chain.PublishGrantResolver
 	workdirAccess    adapter.WorkdirFileAccessProvider
 	jobLogs          jobLogReads
 
@@ -313,6 +317,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 		webPushPublicKey: opts.WebPushPublicKey,
 		chains:           opts.Chains,
 		prReader:         opts.PRReader,
+		publishGrants:    opts.PublishGrants,
 		workdirAccess:    opts.WorkdirAccess,
 		jobLogs:          jobLogReads{reader: opts.JobLogReader, timeout: opts.JobLogReadTimeout},
 

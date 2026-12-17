@@ -100,8 +100,9 @@ GitHub の ref・PR・SHA を照合する。未許可 repo・未許可トーク�
 ## 7. v2 チェーンの state checks
 
 `state_checks.enabled` と `state_checks.v2_enabled` の両方を有効にする。登録と再開に使う
-名前付きトークンには `register`・`publish` スコープ、および両方の App 設定で対象 repo の
-許可が必要。両 App を有効にした設定では、共通する repo の `node_id` を揃える。
+名前付きトークンには `register`・`publish` スコープが必要。対象 repo は `state_checks.repositories` で
+許可し、publish App も導入する。`state_checks` の `node_id` は GitHub の node ID と一致させる
+（不一致は登録・再開・評価で拒否する）。
 
 `state_target: {repo: owner/repo, branch: fix/issue-95}` で対象を固定する。repo は
 `publish_repo` と一致させ、`worktree_spec.branch` を指定する場合は同じ branch を使う。

@@ -101,7 +101,7 @@ type githubAppSpec struct {
 	requiredPerms  map[string]string
 }
 
-func checkOneGitHubApp(ctx context.Context, spec githubAppSpec, _ *config.Config, opts Options, now time.Time) githubProbeOutcome {
+func checkOneGitHubApp(ctx context.Context, spec githubAppSpec, cfg *config.Config, opts Options, now time.Time) githubProbeOutcome {
 	out := githubProbeOutcome{}
 
 	// Local static key validation (no network).
@@ -336,14 +336,22 @@ func checkOneGitHubApp(ctx context.Context, spec githubAppSpec, _ *config.Config
 	}
 
 	// Explicit SKIPs for unconfirmable boundaries (§4.9.2).
-	out.Checks = append(out.Checks, Check{
-		ID:         spec.idPrefix + ".repo_membership",
-		Category:   "github",
-		Status:     StatusSkip,
-		ReasonCode: ReasonGitHubRepoMembershipUnconfirmed,
-		Message:    "per-repository membership and node_id are not verified in read-only mode",
-		Hint:       "read-only --probe-github does not mint installation tokens via POST /access_tokens",
-	})
+	if !spec.readOnlyApp && opts.ProbeGitHubRepos {
+		out.Checks = append(out.Checks, checkPublishRepoMembership(ctx, client, baseURL, jwt, spec, cfg))
+	} else {
+		hint := "read-only --probe-github does not mint installation tokens via POST /access_tokens"
+		if !spec.readOnlyApp {
+			hint += "; pass --probe-github-repos to list the installation repositories"
+		}
+		out.Checks = append(out.Checks, Check{
+			ID:         spec.idPrefix + ".repo_membership",
+			Category:   "github",
+			Status:     StatusSkip,
+			ReasonCode: ReasonGitHubRepoMembershipUnconfirmed,
+			Message:    "per-repository membership and node_id are not verified in read-only mode",
+			Hint:       hint,
+		})
+	}
 	if !spec.readOnlyApp {
 		out.Checks = append(out.Checks, Check{
 			ID:         spec.idPrefix + ".write_eligibility",
@@ -469,12 +477,14 @@ func checkStateChecksTokenGrants(cfg *config.Config) Check {
 }
 
 func checkChainsPublishTokenGrants(cfg *config.Config) Check {
-	brokenCount := 0
-	for _, repo := range cfg.Chains.Publish.Repositories {
-		for _, tokName := range repo.Tokens {
-			if !namedTokenHasAllScopes(cfg, tokName, config.ScopeRegister, config.ScopePublish) {
-				brokenCount++
-			}
+	brokenCount, publishers := 0, 0
+	for _, t := range cfg.API.Tokens {
+		if !slices.Contains(t.Scopes, config.ScopePublish) {
+			continue
+		}
+		publishers++
+		if !cfg.PublishTokenAllowed(strings.TrimSpace(t.Name)) {
+			brokenCount++
 		}
 	}
 	if brokenCount > 0 {
@@ -483,8 +493,8 @@ func checkChainsPublishTokenGrants(cfg *config.Config) Check {
 			Category:   "github",
 			Status:     StatusFail,
 			ReasonCode: ReasonGitHubTokenGrantBroken,
-			Message:    "one or more chains.publish repository token grants reference missing or under-scoped api.tokens",
-			Hint:       "Ensure every chains.publish token entry exists in api.tokens with both register and publish scopes",
+			Message:    "one or more api.tokens with the publish scope cannot publish",
+			Hint:       "Give every publish token a dedicated name and both register and publish scopes",
 			Detail:     map[string]any{"broken_grant_count": brokenCount},
 		}
 	}
@@ -493,8 +503,8 @@ func checkChainsPublishTokenGrants(cfg *config.Config) Check {
 		Category:   "github",
 		Status:     StatusPass,
 		ReasonCode: ReasonOK,
-		Message:    "all chains.publish repository token grants match api.tokens scopes",
-		Detail:     map[string]any{"repository_count": len(cfg.Chains.Publish.Repositories)},
+		Message:    "all api.tokens with the publish scope can publish",
+		Detail:     map[string]any{"publish_token_count": publishers},
 	}
 }
 

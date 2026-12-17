@@ -197,8 +197,9 @@ func TestV2StateCheckChainRegistration(t *testing.T) {
 				repo.NodeID = "different"
 			}
 			cfg.StateChecks.Repositories["o/r"] = repo
-			cfg.Chains.Publish = config.ChainPublishConfig{Enabled: true, Repositories: map[string]config.ChainPublishRepository{"o/r": {NodeID: "R_1", Tokens: []string{"alice"}}}}
-			_, st, ts := newTestServer(t, Options{Config: cfg, Tokens: tokens})
+			cfg.Chains.Publish = config.ChainPublishConfig{Enabled: true}
+			_, st, ts := newTestServer(t, Options{Config: cfg, Tokens: tokens,
+				PublishGrants: &fakeGrants{repos: map[string]string{"o/r": "R_1"}}})
 			body := chainBody("v2-state", 2)
 			body["definition_version"], body["publish_repo"] = 2, "o/r"
 			body["state_target"] = map[string]string{"repo": "o/r", "branch": "fix/x"}
@@ -222,6 +223,17 @@ func TestV2StateCheckChainRegistration(t *testing.T) {
 			if resp.StatusCode != tc.want {
 				detail, _ := io.ReadAll(resp.Body)
 				t.Fatalf("status %d, want %d: %s", resp.StatusCode, tc.want, detail)
+			}
+			if tc.want == http.StatusCreated {
+				// Removing the state_checks grant also refuses a resend of the run.
+				revoked := cfg.StateChecks.Repositories["o/r"]
+				revoked.RegisterTokens = nil
+				cfg.StateChecks.Repositories["o/r"] = revoked
+				again := doJSON(t, http.MethodPost, ts.URL+"/chains", "tok-alice", body)
+				defer again.Body.Close()
+				if again.StatusCode != http.StatusForbidden {
+					t.Fatalf("resend after revocation: HTTP %d", again.StatusCode)
+				}
 			}
 			if tc.want != http.StatusCreated {
 				if _, err := st.GetChainRunByRequestID(context.Background(), "v2-state"); err != store.ErrNotFound {

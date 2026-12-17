@@ -44,19 +44,15 @@ func newChainMCPFixture(t *testing.T, wrapBackend func(http.Handler) http.Handle
 		{Name: "register-only", Token: "tok-register", Scopes: []string{"register"}},
 	}
 	cfg := &config.Config{
-		API: config.APIConfig{Tokens: tokens},
-		Chains: config.ChainsConfig{Publish: config.ChainPublishConfig{
-			Enabled: true, Repositories: map[string]config.ChainPublishRepository{
-				"owner/repo": {NodeID: "repo-node", Tokens: []string{"publisher", "other", "mcp-register", "register-only"}},
-			},
-		}},
+		API:    config.APIConfig{Tokens: tokens},
+		Chains: config.ChainsConfig{Publish: config.ChainPublishConfig{Enabled: true}},
 	}
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "fleet.db"), store.Options{Config: cfg})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	opts := api.Options{Config: cfg, Tokens: tokens, Logger: log.New(io.Discard, "", 0)}
+	opts := api.Options{Config: cfg, Tokens: tokens, Logger: log.New(io.Discard, "", 0), PublishGrants: fakeGrants{}}
 	opts.MCPHandler = func(backend http.Handler) http.Handler {
 		if wrapBackend != nil {
 			backend = wrapBackend(backend)
@@ -66,6 +62,19 @@ func newChainMCPFixture(t *testing.T, wrapBackend func(http.Handler) http.Handle
 	ts := httptest.NewServer(api.NewServer(st, opts).Handler())
 	t.Cleanup(ts.Close)
 	return ts, st, cfg
+}
+
+// fakeGrants has owner/repo installed; owner/down cannot be verified.
+type fakeGrants struct{}
+
+func (fakeGrants) ResolvePublishRepo(_ context.Context, repo string) chain.PublishGrant {
+	switch repo {
+	case "owner/repo":
+		return chain.PublishGrant{Status: chain.PublishGrantOK, RepoID: "repo-node"}
+	case "owner/down":
+		return chain.PublishGrant{Status: chain.PublishGrantUnavailable}
+	}
+	return chain.PublishGrant{Status: chain.PublishGrantNotInstalled}
 }
 
 func callChainTool(t *testing.T, session *mcp.ClientSession, name string, args any, wantError string) map[string]any {
@@ -150,6 +159,9 @@ func TestChainMCPWritesUseAPIAuthorizationAndIdempotency(t *testing.T) {
 	unlisted := chainTestDefinition("unlisted")
 	unlisted["publish_repo"] = "owner/other"
 	create(pub, unlisted, "HTTP 403")
+	down := chainTestDefinition("unverifiable")
+	down["publish_repo"] = "owner/down"
+	create(pub, down, "HTTP 503")
 	badTarget := chainTestDefinition("state-target")
 	badTarget["state_target"] = map[string]any{}
 	create(pub, badTarget, "HTTP 400")

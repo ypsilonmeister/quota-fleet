@@ -216,7 +216,7 @@ chains:
 
 ### MCP からのチェーン操作
 
-- `create_chain(definition)` は v2 定義を受け取る。[§13](#13-v2-の-publish) の専用トークン（register＋publish とリポジトリ許可）を使い、再送時は同じ `definition.request_id` を渡す。最初の工程が held でも登録成功として返る。
+- `create_chain(definition)` は v2 定義を受け取る。[§13](#13-v2-の-publish) の専用トークン（register＋publish）と publish App を導入した repo を使い、再送時は同じ `definition.request_id` を渡す。最初の工程が held でも登録成功として返る。
 - `get_chain(id)` と `list_chains` には read が必要。一覧は status・scope・cursor・limit を指定できる。現在工程の job／held と保存済みの publish 照合結果を返す。ページごとに観測時点が異なる。一覧は保存された `(created_at, id)` の降順で、同じ秒の整数秒と小数秒を含む場合は SQLite の文字列比較に従う。長文のプレビューは `fields_truncated` に記録し、`has_more` が true の間は同じフィルタと `next_cursor` で続ける。詳細が MCP のサイズ上限を超える場合は `GET /chains/{id}` から取得する。
 - `cancel_chain(id, reason)` には operate または登録時と同じ名前のトークンが必要。claimed ジョブや送信予定が確定した publish が続行し得る場合は警告を返す。
 - 登録や取消で応答がタイムアウトした場合は、同じキーまたは ID で再送するか、read で状態を照会する。停止 run の再開は [§15 の JSON API](#15-停止した-run-からの再開post-chainsidresumeissue-104) を使う。publish は PR の Ready for review 化まで。
@@ -246,7 +246,7 @@ steps:
 
 ### serve の設定
 
-既定は無効。許可 repo にのみインストールした専用 GitHub App に Pull requests の書き込み権限と Contents の読み書き権限を付与する。serve はアクションごとに対象 repo と権限を絞った installation token を取得する。［[GitHub App の installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)］
+既定は無効。公開を許可する repo にのみインストールした専用 GitHub App に Pull requests の書き込み権限と Contents の読み書き権限を付与する。serve はアクションごとに対象 repo と権限を絞った installation token を取得する。［[GitHub App の installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)］
 
 ```yaml
 chains:
@@ -255,16 +255,26 @@ chains:
     app_id: 123
     installation_id: 456
     private_key_file: /etc/quota-fleet/publish-app.pem
-    repositories:
-      owner/repo:
-        node_id: R_…
-        tokens: [chain-publisher]
 api:
   tokens:
     - name: chain-publisher
       token: "<管理者が配備する登録用トークン>"
       scopes: [read, register, publish]
 ```
+
+公開先の許可は App の導入で決まる。App を repo に導入すれば、設定変更も serve の再起動もなく登録できる（yaml の repo 一覧は廃止した）。
+
+- **権限の範囲**: `register` と `publish` の両方を持つ名前付きトークンは、App を導入した全 repo へ publish できる（`legacy` と `mcp-register` は除く）。以前の repo ごとのトークン一覧より広がる。installation の `repository_selection: all` は避ける（doctor が警告する）。
+- 登録と再開では installation の repo 一覧を読む。App の導入は、直前に一覧を読んだ場合でも約 10 秒後には反映される。取り消しは最長 60 秒で反映され、走行中 run の Ready 化には即時に効く。
+- App 未導入は 403（`the publish GitHub App is not installed on owner/repo`）。GitHub 側を確認できない場合は 503（resume のコードは `publish_grant_unavailable`）で、時間をおいて再試行する。どちらも run は作らない。
+- 同じ `request_id` の再送は GitHub を参照せず、既存の run を返す。
+
+旧 `chains.publish.repositories` を持つ環境の移行手順:
+
+1. 現在の fleet.yaml を同じ権限で控える（例: `fleet.yaml.pre-197`）。ロールバックでは、控えの `repositories` を戻してから旧版を起動する（旧版は一覧がないと起動しない）。
+2. 旧 yaml のまま新版の serve へ入れ替える。一覧は無視され、起動時に警告が 1 行出る。
+3. `quota-fleet doctor --probe-github-repos` で、`github.chains_publish.repo_membership` が WARN（旧一覧の全 repo が一致）になることを確認する。FAIL の repo には App を導入する。このオプションは metadata:read の一時トークンを発行し、使用後に失効させる。
+4. 一覧を削除して serve を入れ替え、doctor が PASS になることを確認する。
 
 serve の専用 UID だけが鍵を読めるようにし、ワーカーから鍵・DB・serve のプロセス環境にアクセスできない構成で使う。同じ DB を使う serve は単一の設定世代で運用し、許可変更時は旧設定の serve を停止してから切り替える。新規 v2 登録と送信前の工程を止めるには `enabled: false` に切り替える。送信予定を記録済みの工程を照合できるよう、v2 対応の serve と App の読み取り経路を残す。
 

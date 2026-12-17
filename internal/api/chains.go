@@ -275,21 +275,26 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		owner = p.name
 	}
 
-	repoID := ""
+	// Only local checks come before the request_id lookup, so a resend of an existing run
+	// is answered while GitHub is unreachable.
 	if def.Version == 2 {
 		p, _ := authPrincipalFromContext(ctx)
 		if p.tokenID == "" {
 			writeError(w, http.StatusUnauthorized, "publish requires a named bearer token")
 			return
 		}
-		repoID = s.cfg.PublishRepoID(p.name, def.PublishRepo)
-		if !p.hasScope(config.ScopePublish) || !p.hasScope(config.ScopeRegister) || repoID == "" {
-			writeError(w, http.StatusForbidden, "publish is not authorized for this repository")
+		refusal := s.publishRefusal(p.name)
+		if refusal == "" && (!p.hasScope(config.ScopePublish) || !p.hasScope(config.ScopeRegister)) {
+			refusal = publishTokenMessage
+		}
+		if refusal != "" {
+			writeError(w, http.StatusForbidden, refusal)
 			return
 		}
 	}
-	if def.Version == 2 && def.StateTarget != nil && s.cfg.StateCheckRepoID(owner, def.PublishRepo) != repoID {
-		writeError(w, http.StatusForbidden, "state checks are not authorized for the publish repository")
+	const stateRefusal = "state checks are not authorized for the publish repository"
+	if def.Version == 2 && def.StateTarget != nil && s.cfg.StateCheckRepoID(owner, def.PublishRepo) == "" {
+		writeError(w, http.StatusForbidden, stateRefusal)
 		return
 	}
 	// docs/25: every repository the run may query needs a grant, before any lookup.
@@ -319,6 +324,20 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	if status, err := s.checkChainEffort(ctx, def); err != nil {
 		writeError(w, status, err.Error())
 		return
+	}
+
+	repoID := ""
+	if def.Version == 2 {
+		id, status, msg := s.resolvePublishGrant(ctx, def.PublishRepo)
+		if status != 0 {
+			writeError(w, status, msg)
+			return
+		}
+		if def.StateTarget != nil && s.cfg.StateCheckRepoID(owner, def.PublishRepo) != id {
+			writeError(w, http.StatusForbidden, stateRefusal)
+			return
+		}
+		repoID = id
 	}
 
 	runID, err := chain.NewRunID()
