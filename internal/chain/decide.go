@@ -64,7 +64,7 @@ func Decide(s store.ChainSnapshot, now time.Time, stallAfter time.Duration) stor
 		default:
 			return stop(store.ChainStopInternalInconsistency, fmt.Sprintf("job #%d has unknown status %q", job.ID, job.Status))
 		}
-		return decideDone(s, stop)
+		return decideDone(s, stop, wait)
 	}
 
 	// Current step is a hold.
@@ -89,7 +89,7 @@ func Decide(s store.ChainSnapshot, now time.Time, stallAfter time.Duration) stor
 	return stop(store.ChainStopInternalInconsistency, fmt.Sprintf("held %s has unknown status %q", h.ID, h.Status))
 }
 
-func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDecision) store.ChainDecision {
+func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDecision, wait func() store.ChainDecision) store.ChainDecision {
 	run, st := s.Run, s.Step
 	advance := func(next string, round int, branch string) store.ChainDecision {
 		if run.CurrentSeq+1 > run.MaxSteps {
@@ -150,6 +150,23 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 		}
 		return advance(store.ChainStepReview, 1, store.ChainBranchDone) // R2
 	case store.ChainStepFix:
+		if run.DefinitionVersion == 2 {
+			d, err := DecodeStored(run.DefinitionJSON)
+			if err != nil {
+				return stop(store.ChainStopInternalInconsistency, err.Error())
+			}
+			if p := UnchangedFixReview(s.PrevReview); d.StopOnUnchangedFix && p != nil {
+				h := s.FixHead
+				switch {
+				case h == nil:
+					return wait() // the Driver has not settled the head yet
+				case h.Result == store.ChainFixUnchanged && h.ComparedCommit == p.ReviewedCommit && h.HeadSHA == p.ReviewedCommit:
+					return stop(store.ChainStopFixNoChange, fmt.Sprintf("fix round %d made no change: head %s equals reviewed commit (%s)", st.Round, h.HeadSHA, h.Source))
+				case h.Source == store.ChainFixHeadUnavailable && s.FixDeclared == store.ChainFixOutcomeNoChange:
+					return stop(store.ChainStopFixNoChange, fmt.Sprintf("fix round %d made no change: head not verified, declared by the fix report", st.Round))
+				}
+			}
+		}
 		return advance(store.ChainStepReview, run.Round, store.ChainBranchDone) // R2
 	case store.ChainStepPublish:
 		return store.ChainDecision{Action: store.ChainActionComplete} // R5
@@ -196,6 +213,14 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 		return stop(store.ChainStopVerdictUnavailable, fmt.Sprintf("unknown verdict %q", a.Verdict)) // R4
 	}
 	return stop(store.ChainStopInternalInconsistency, fmt.Sprintf("unknown step %q", st.Step))
+}
+
+// UnchangedFixReview returns prev when it is a review a fix head can be compared with.
+func UnchangedFixReview(prev *store.ChainArtifact) *store.ChainArtifact {
+	if prev == nil || prev.Verdict != store.ChainBranchChangesNeeded || !commitRe.MatchString(prev.ReviewedCommit) {
+		return nil
+	}
+	return prev
 }
 
 func truncate(s string, n int) string {

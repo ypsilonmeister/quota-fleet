@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"bytes"
 	"strconv"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -19,5 +20,21 @@ func ReportNames(step string, round int) []string {
 	if step == store.ChainStepReview {
 		names = append(names, strconv.Itoa(round)+"-review.md")
 	}
+	if step == store.ChainStepFix {
+		names = append(names, FixReportName(round))
+	}
 	return names
+}
+
+// FixReportName is the report a fix step of this round writes.
+func FixReportName(round int) string { return strconv.Itoa(round) + "-fix.md" }
+
+// ParseFixOutcome returns store.ChainFixOutcomeNoChange when the first line of a fix
+// report declares that nothing was changed, and "" otherwise.
+func ParseFixOutcome(report []byte) string {
+	first, _, _ := bytes.Cut(report, []byte("\n"))
+	if string(bytes.TrimSpace(first)) == "qf-fix-outcome: "+store.ChainFixOutcomeNoChange {
+		return store.ChainFixOutcomeNoChange
+	}
+	return ""
 }

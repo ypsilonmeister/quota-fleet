@@ -175,6 +175,8 @@ type ChainReportDigest struct {
 	Name   string
 	SHA256 string
 	Size   int64
+	// FixOutcome is what a fix report declared; it survives prepared_json.
+	FixOutcome string `json:",omitempty"`
 }
 
 // CompleteWithEvidence is CompleteWithArtifact plus the report digests of a chain job,
@@ -191,8 +193,8 @@ func (s *Store) CompleteWithEvidence(ctx context.Context, jobID int64, claimToke
 // insertEvidenceTx writes the report digests and artifact of a completing job.
 func insertEvidenceTx(ctx context.Context, conn *sql.Conn, jobID int64, artifact *ChainArtifact, reports []ChainReportDigest) error {
 	for _, r := range reports {
-		if _, err := conn.ExecContext(ctx, `INSERT INTO chain_report_digests (job_id, name, sha256, size) VALUES (?, ?, ?, ?)`,
-			jobID, r.Name, r.SHA256, r.Size); err != nil {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO chain_report_digests (job_id, name, sha256, size, fix_outcome) VALUES (?, ?, ?, ?, ?)`,
+			jobID, r.Name, r.SHA256, r.Size, r.FixOutcome); err != nil {
 			return err
 		}
 	}
@@ -410,6 +412,9 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 		`, p.RunID, src.ID, pv.SourceStoppedSeq, pv.SourceStoppedStep, pv.SourceStopReason,
 			pv.CheckpointSeq, pv.CheckpointStep, cpJob, pv.EntryStep, pv.EntryReason, pv.OperatorReason,
 			pv.VerifiedHeadSHA, pv.VerifiedRepo, pv.VerifiedPR, string(artJSON), nowStr, priorJob); err != nil {
+			return err
+		}
+		if err := resolveChainDecisionsTx(ctx, conn, src.ID, p.RunID, nowStr); err != nil {
 			return err
 		}
 		if t := p.InheritTarget; t != nil {

@@ -121,7 +121,7 @@ Driver は 1 run について:
 | # | 現在工程の実体 | 動作 |
 |---|---|---|
 | R1 | ジョブ queued / claimed / waiting / draft | 待つ。工程の作成から `chains.stall_after`（既定 24h）を超えたら `chain_stalled` を revision ごとに 1 回報告（停止しない） |
-| R2 | done、implement / fix | review を作る |
+| R2 | done、implement / fix | review を作る（`stop_on_unchanged_fix` の fix は下の「fix の head の観測」を参照） |
 | R3 | done、review、verdict captured | `ok_to_merge` → publish、`changes_needed` → fix または `max_rounds_exceeded` |
 | R4 | done、review、verdict が missing / invalid / unavailable / 行なし / 別工程のもの | `verdict_unavailable` |
 | R5 | done、publish | `completed`（`chain_completed` を通知） |
@@ -139,6 +139,23 @@ v2 の設計開始では、design の完了で round 0 の design_review を作�
 `approved` で implement に進む。`changes_needed` は定義と残りラウンドに応じて
 design_fix を作るか停止する（§14）。design_fix の完了で同じ round の design_review
 を作る。設計レビューの判定が欠損・不正なら `verdict_unavailable` で停止する。
+
+### fix の head の観測（`stop_on_unchanged_fix`、Issue #172）
+
+v2 の定義に `stop_on_unchanged_fix: true` がある run は、fix の完了後、branch の head がレビュー済み commit のままなら再レビューを作らず `stopped: fix_no_change` にする。分岐関数は DB だけを読むので、Driver が観測して `chain_fix_heads` に確定し、確定まで待つ。
+
+- `state_target` あり: state check が branch と PR に照合した fix の head（`chain_state_heads`）を使う。
+- `state_target` なし: `chains.publish` の App の読み取り専用 token（`pull_requests`・`contents`・`metadata` の read）で、PR の `headRefOid` と branch ref を 1 回の GraphQL で読む。どちらかがレビュー済み commit と違えば即「変更あり」。両方一致は、`chains.fix_head_settle`（既定 60s）以降の観測が 2 回続けて一致した場合だけ「変更なし」にする。
+- 観測失敗は 30 秒後に再試行し、`chains.fix_head_timeout`（既定 10m）を過ぎたら `unavailable`。App が未設定、または PR の head branch が `worktree_spec.branch` と違う場合は待たずに `unavailable`。1 回の観測は 10 秒で打ち切る。
+
+| 確定した head | fix 報告の申告 | 動作 |
+|---|---|---|
+| 変更なし（比較対象と head がレビュー済み commit と一致） | 任意 | `fix_no_change` |
+| 変更あり、または記録が整合しない | 任意 | review を作る |
+| `unavailable` | `no_change` | `fix_no_change`（head 未検証） |
+| `unavailable` | なし | review を作る |
+
+申告は `.qf-chain/<run_id>/<round>-fix.md` の先頭行の `qf-fix-outcome: no_change`。直前のレビューを特定できない場合は従来どおり review を作る。
 
 スイープの最後に `meta.chain_driver_last_sweep_at` を書く。`GET /status` の `chains` に run の件数・最終スイープ時刻・`driver_stale`（`3 × sweep_interval` 超）・未送信通知の件数と最古を出す。Reconciler は running の run があるのに最終スイープが `3 × sweep_interval` より古ければ `chain_driver_stale` を報告する（最終スイープ値ごとに 1 回）。
 
@@ -170,10 +187,11 @@ design_fix を作るか停止する（§14）。design_fix の完了で同じ ro
 - スイープ（T2）が `Notifier` の `Report` に `event_id = chain:<run_id>:<revision>:<kind>`、`chain_run_id`、`payload` を付けて送り、**送信が成功してから** `sent_at` をコミットする。送信後・コミット前に止まれば次のスイープで再送する（at-least-once、重複は `event_id` で除く）。
 - 送信の成否を返すため `CheckedReporter`（`ReportChecked`）を追加した。`WebhookNotifier.Report` は従来どおり失敗を飲み込むが、`ReportChecked` はリトライ後の最終エラーを返す。失敗は `attempts`・`last_error`・`next_attempt_at`（指数、上限 1 時間）に記録する。
 - `RecordReconcilerDedup` は使わない。
-- 停止理由: `verdict_unavailable`、`design_changes_needed`、`step_failed`、`step_cancelled`、`max_rounds_exceeded`、`step_budget_exceeded`、`release_failed`、`admission_rejected`、`internal_inconsistency`。取消は `cancelled` で区別する。
+- 停止理由: `verdict_unavailable`、`design_changes_needed`、`step_failed`、`step_cancelled`、`max_rounds_exceeded`、`fix_no_change`、`step_budget_exceeded`、`release_failed`、`admission_rejected`、`internal_inconsistency`。取消は `cancelled` で区別する。
 
 - 正常完了は `chain_completed`、通常の失敗とラウンド上限到達は `chain_stopped`、明示取消は `chain_cancelled` で通知する。publish 取消後の外部反映は `chain_publish_cancel_outcome` で続報する。
-- 上限到達の `round_limit` には停止 seq の captured artifact に基づく最終 verdict、残論点、照合用の digest と resume 手順を載せる。通知は `decision_at_stop=pending` を保存し、遅延配信・再送でも停止時点の情報を伝える。古い通知の payload と EventID は保存した値を使う。
+- 上限到達の `round_limit` には停止 seq の captured artifact に基づく最終 verdict、残論点、照合用の digest と resume 手順を載せる。通知は `decision_at_stop=pending` を保存し、遅延配信・再送でも停止時点の情報を伝える。
+- `fix_no_change` も `outcome=decision_required` で、`round_limit.cause=fix_no_change` になる（上限到達は `max_rounds`）。`step`・`seq`・`job_id` は止まった fix 工程、`fix_round`・`fix_head_sha`・`fix_head_source` はその head、`review_run_id`・`review_seq`・`review_job_id` と verdict・残論点・報告は根拠のレビューを指す。`rounds_completed` は出さない。古い通知の payload と EventID は保存した値を使う。
 
 ## 9. API・CLI・設定
 
@@ -194,9 +212,11 @@ chains:
   sweep_interval: 5s      # 既定: runtime.shepherd_interval
   stall_after: 24h        # 既定 24h。報告のみ
   max_rounds_cap: 10      # 既定 10（1〜100）
+  fix_head_settle: 60s    # fix 後の「変更なし」を確定するまでの待ち。fix_head_timeout より短くする
+  fix_head_timeout: 10m   # head の観測失敗を打ち切る時間
 ```
 
-一覧・詳細の `outcome` は `running`、`completed`、`failed`、`cancelled`、`decision_required` のいずれか。上限到達時は `status=stopped` と `stop_reason=max_rounds_exceeded` を保持し、`outcome=decision_required` を返す。現在の判断待ちは `chain list --status stopped` から `outcome=decision_required` かつ `decision=pending` の行を確認する。resume 後は元 run の `decision=resumed` と `decision_resumed_run_id` が後継を示す。`chain show <run-id>` の `round_limit` は停止時点の履歴で、後継 run からは `resume_provenance` で元 run を辿れる。「resume しない」という判断の記録は本件の範囲外。
+一覧・詳細の `outcome` は `running`、`completed`、`failed`、`cancelled`、`decision_required` のいずれか。上限到達と変更なしの fix は `status=stopped` と `stop_reason`（`max_rounds_exceeded` / `fix_no_change`）を保持し、`outcome=decision_required` を返す。現在の判断待ちは `chain list --status stopped` から `outcome=decision_required` かつ `decision=pending` の行を確認する。resume 後は元 run の `decision=resumed` と `decision_resumed_run_id` が後継を示す。`chain show <run-id>` の `round_limit` は停止時点の履歴で、後継 run からは `resume_provenance` で元 run を辿れる。「resume しない」という判断の記録は本件の範囲外。
 
 ## 10. admission の切り出し（`internal/admission`）
 
@@ -357,6 +377,7 @@ scripts/register_chain_v2.py https://github.com/owner/repo/issues/42 \
   | 設計開始、`design_fix` あり | `4 × max_rounds + 1` | 3 から改訂 1 回ごとに 2 増える |
 
 - publish-target の JSON には現在工程の `{{step.seq}}` を使い、`{{publish_target.path}}` に書く。`{{prev.round}}` は直前工程の round で、fix はこの値で修正元のレビュー報告を参照できる。
+- 標準テンプレートは `stop_on_unchanged_fix: true` を指定する（§6）。fix が変更しない場合は push せず、報告の先頭行に `qf-fix-outcome: no_change` と判断が必要な論点を書き、workdir をレビュー済み commit の clean な状態にして終える（再開の条件）。
 - 標準テンプレートは `reuse_verdict_on_same_head: true` を指定する。再レビューには `{{prev_review.verdict}}` と `{{prev_review.reviewed_commit}}` が渡る。初回は空欄。再レビューで同じ SHA なら前回の判定を今回の seq と nonce で書き直し、修正点も今回の報告へ引き継ぐ。前回の判定を照合できない場合や同じ SHA で判定を変更した場合は `verdict_unavailable` で停止する。
 - レビューが `ok_to_merge` なら fix を省略する。`changes_needed` なら上限まで fix と再レビューを繰り返す。Ready 化は §13 の `gh_pr_ready` が行う。
 
@@ -392,8 +413,9 @@ quota-fleet chain resume <source_run_id> --request-id <冪等キー> \
 - 元 run が `stopped` かつ `definition_version: 2`。claimed のジョブがなく、所有関係に不整合がない。
 - 同じ元 run から作った running の run がなく、同じ `(workspace.host, workspace.workdir)` を使う running の run がない。逆に、再開 run が running の間は同じ workspace への `POST /chains` も 409（`workspace_in_use`）になる。通常の run 同士は制限しない。
 - 検証の開始から run の作成までの間に、同じ workspace の chain run が登録・進行・終了した場合は `workspace_changed`（409）で何も書かない。同じ `request_id` で再送すると検証をやり直す。cancel 済みの run などに claimed の chain ジョブが残る間は `workspace_in_use`。chain に属さないジョブや手作業による変更は対象外。
-- 停止理由が `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded`、または送信予定の確定前に止まった `publish_precondition_failed`。それ以外（`design_changes_needed`、`step_budget_exceeded`、`internal_inconsistency`、`publish_rejected`、`publish_outcome_unknown` など）は拒否する。`publish_target_changed` は現在は送信予定の確定後にしか起きないため、拒否になる。`publish_precondition_failed` の detail で再開できるのは `grant_unavailable`、`github_auth_unavailable`、`target_unavailable`、`target_mismatch`、`intent_unavailable`、`pr_body_stale`。`pr_body_stale` で PR が Ready の場合は Draft に戻してから再開する（§13）。
+- 停止理由が `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded`、`fix_no_change`、または送信予定の確定前に止まった `publish_precondition_failed`。それ以外（`design_changes_needed`、`step_budget_exceeded`、`internal_inconsistency`、`publish_rejected`、`publish_outcome_unknown` など）は拒否する。`publish_target_changed` は現在は送信予定の確定後にしか起きないため、拒否になる。`publish_precondition_failed` の detail で再開できるのは `grant_unavailable`、`github_auth_unavailable`、`target_unavailable`、`target_mismatch`、`intent_unavailable`、`pr_body_stale`。`pr_body_stale` で PR が Ready の場合は Draft に戻してから再開する（§13）。
 - 停止工程の前に完了済みの工程がある。seq 1 で止まった run は再利用する成果がないので `no_reusable_checkpoint`（再開 run の場合は元の run ID を `details` に返す）。
+- 再開 run の seq 1 の fix が `fix_no_change` で止まった場合、checkpoint のレビューは元の run にある。`round_limit.resume_command` はその run を指し、止まった run の再開は `no_reusable_checkpoint`（`details.checkpoint_run_id`）になる。案内した run を再開すると、同じトランザクションで `chain_decision_resolutions` に記録し、止まった run は `decision=resumed`、`decision_resolved_by_run_id` に新しい run ID を返す。
 
 | 停止した工程 | 開始工程（既定） | 指定できる手前の工程 |
 |---|---|---|
@@ -401,7 +423,7 @@ quota-fleet chain resume <source_run_id> --request-id <冪等キー> \
 | design_fix、design_review の max_rounds | design_fix | design_review |
 | implement（`start: design`） | implement | design_review |
 | review | review | — |
-| fix、review の max_rounds | fix | review |
+| fix、review の max_rounds、fix_no_change | fix | review |
 | publish（送信予定の確定前） | review | — |
 
 `admission_rejected` は完了済みの停止工程の次の工程から再開する。

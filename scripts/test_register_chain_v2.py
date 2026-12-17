@@ -45,6 +45,7 @@ class RegisterChainTest(unittest.TestCase):
             "scope": "example/repo",
             "publish_repo": "example/repo",
             "reuse_verdict_on_same_head": True,
+            "stop_on_unchanged_fix": True,
             "start": "design",
             "max_rounds": 3,
             "workspace": {
@@ -95,6 +96,18 @@ class RegisterChainTest(unittest.TestCase):
         for name in names:
             self.assertEqual(steps[name]["effort"], "high")
             self.assertTrue(steps[name]["state_checks"])
+
+    def test_unchanged_fix_instructions(self):
+        for args in ((), ("--state-checks", "--base-sha", "a" * 40)):
+            with self.subTest(args=args):
+                definition = json.loads(self.render(*args).stdout)
+                self.assertIs(definition["stop_on_unchanged_fix"], True)
+                fix = definition["steps"]["fix"]
+                self.assertIn("qf-fix-outcome: no_change", fix["instructions"])
+                self.assertIn("leave the workdir clean at {{verdict.reviewed_commit}}", fix["instructions"])
+                if args:
+                    self.assertIn("do not write the publish target", fix["instructions"])
+                    self.assertFalse(any("not_head_sha" in c for c in fix["state_checks"]))
 
     def test_non_string_effort(self):
         for value in (123, None, True, [], {}):

@@ -113,7 +113,10 @@ PR は `pr: {from: implement.pr}` で指定する。チェックを置ける工�
   `{{publish_target.nonce}}` を使い、fix は implement が記録した PR 番号を引き継ぐ。
 - implement は `head_sha: {from: implement.head_sha}`、fix は `head_sha: {from: fix.head_sha}`
   で申告 SHA を照合する。fix に `not_head_sha: {from: verdict.reviewed_commit}` を指定すると
-  レビュー時から head が変わっていない場合に失敗する。
+  レビュー時から head が変わっていない場合に失敗する。標準プロファイルは指定しない。変更しない
+  fix は現在の head を申告し、run は `stop_on_unchanged_fix` により失敗ではなく判断待ち
+  （`fix_no_change`、docs/22 §6）で止まる。作業前に head が移動していた場合は申告を書かず、
+  `step_failed` にする。
 - review の宣言は任意。標準の宣言は、保存済みの最新 head（`head.latest`）と今回の verdict
   （`verdict.reviewed_commit`）を、同じ PR の head に照合する。宣言を省略した場合も
   verdict が保存済み head と一致しなければ run は `verdict_unavailable` で停止する。

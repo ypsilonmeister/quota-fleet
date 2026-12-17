@@ -157,6 +157,8 @@ func TestUIChainViewAndMiniTreeAssetsPresent(t *testing.T) {
 		`L("jobs.viewFlat")`,
 		`L("chain.sectionTitle")`,
 		`L("chain.currentTag")`,
+		`limit.cause === "fix_no_change"`,
+		`L("chain.fixNoChange"`,
 	} {
 		if !strings.Contains(js, token) {
 			t.Errorf("app.js missing expected chain UI token %q", token)

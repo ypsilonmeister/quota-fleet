@@ -391,7 +391,7 @@ func (r explainRead) chain(d *ExplainSubject, id string, seq int, held *HeldJob)
 	}
 	stop := allowed(run.StopReason, ChainStopDesignChangesNeeded, ChainStopVerdictUnavailable, ChainStopStepFailed,
 		ChainStopStepCancelled, ChainStopMaxRoundsExceeded, ChainStopStepBudgetExceeded, ChainStopReleaseFailed,
-		ChainStopAdmissionRejected, ChainStopInternalInconsistency)
+		ChainStopAdmissionRejected, ChainStopInternalInconsistency, ChainStopFixNoChange)
 	status := allowed(string(run.Status), "running", "completed", "stopped", "cancelled")
 	c := &ExplainChain{RunID: run.ID, TargetSeq: seq, CurrentSeq: run.CurrentSeq, PastStep: seq < run.CurrentSeq,
 		Status: status, Outcome: ChainOutcome(run.Status, stop)}

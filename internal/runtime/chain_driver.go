@@ -51,6 +51,8 @@ type ChainDriver struct {
 	launcherNotify chan<- struct{}
 	interval       time.Duration
 	stallAfter     time.Duration
+	fixHeadSettle  time.Duration
+	fixHeadTimeout time.Duration
 	now            func() time.Time
 	logger         *log.Logger
 
@@ -77,7 +79,13 @@ func NewChainDriver(opts ChainDriverOptions) *ChainDriver {
 	if logger == nil {
 		logger = log.Default()
 	}
+	var chains config.ChainsConfig
+	if opts.Config != nil {
+		chains = opts.Config.Chains
+	}
 	return &ChainDriver{
+		fixHeadSettle:  chains.EffectiveFixHeadSettle(),
+		fixHeadTimeout: chains.EffectiveFixHeadTimeout(),
 		store:          opts.Store,
 		config:         opts.Config,
 		github:         newGitHubPublishClient(opts.Config),
@@ -189,6 +197,13 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		return nil
 	}
 	now := d.now()
+	if settled, err := d.settleFixHead(ctx, snap, now); err != nil {
+		return err
+	} else if settled {
+		if snap, err = d.store.LoadChainSnapshot(ctx, runID); err != nil {
+			return err
+		}
+	}
 	decide := func(s store.ChainSnapshot) store.ChainDecision { return chain.Decide(s, now, d.stallAfter) }
 	planned := decide(*snap)
 
@@ -428,7 +443,16 @@ func chainNotificationMessage(n *store.ChainNotification) string {
 
 func roundLimitMessage(limit *store.ChainRoundLimit, title string) string {
 	var message strings.Builder
-	fmt.Fprintf(&message, "chain run %s (%q) 停止時点で判断待ち。%s seq %d、ジョブ #%d、レビュー %d/%d 回。", limit.RunID, title, limit.Step, limit.Seq, limit.JobID, limit.RoundsCompleted, limit.MaxRounds)
+	if limit.Cause == store.ChainStopFixNoChange {
+		head := "head 未検証、fix の申告による"
+		if limit.FixHeadSource != "" && limit.FixHeadSource != store.ChainFixHeadUnavailable {
+			head = fmt.Sprintf("head %s はレビュー済み commit と同一、%s", limit.FixHeadSHA, limit.FixHeadSource)
+		}
+		fmt.Fprintf(&message, "chain run %s (%q) 停止時点で判断待ち。fix round %d（seq %d、ジョブ #%d）は変更なし（%s）。再レビューは省略しました。",
+			limit.RunID, title, limit.FixRound, limit.Seq, limit.JobID, head)
+	} else {
+		fmt.Fprintf(&message, "chain run %s (%q) 停止時点で判断待ち。%s seq %d、ジョブ #%d、レビュー %d/%d 回。", limit.RunID, title, limit.Step, limit.Seq, limit.JobID, limit.RoundsCompleted, limit.MaxRounds)
+	}
 	if limit.FinalVerdict == "unknown" {
 		message.WriteString("\n最終 verdict は不明。")
 	} else {

@@ -65,6 +65,7 @@ const (
 	ChainStopReleaseFailed         = "release_failed"
 	ChainStopAdmissionRejected     = "admission_rejected"
 	ChainStopInternalInconsistency = "internal_inconsistency"
+	ChainStopFixNoChange           = "fix_no_change"
 )
 
 // Chain notification kinds.
@@ -204,6 +205,10 @@ type ChainSnapshot struct {
 	// Artifact is the captured verdict of the step's job (review steps only).
 	Artifact   *ChainArtifact
 	PrevReview *ChainArtifact
+	// FixHead is the settled head observation of the current fix step (nil while pending).
+	FixHead *ChainFixHead
+	// FixDeclared is what the current fix job's report declared ("" or "no_change").
+	FixDeclared string
 	// ReleasedJob is the job a released hold points to while chain_steps.job_id is still
 	// NULL (R10). ReleasedJobMissing is true when released_job_id names no jobs row.
 	ReleasedJob        *Job
@@ -338,6 +343,12 @@ func (s ChainSnapshot) Fingerprint() string {
 	}
 	if p := s.PrevReview; p != nil {
 		fmt.Fprintf(&b, "prev_review=%q:%q:%q:%d:%q;", p.RawSHA256, p.Verdict, p.Repo, p.PR, p.ReviewedCommit)
+	}
+	if h := s.FixHead; h != nil {
+		fmt.Fprintf(&b, "fix_head=%d:%q:%q:%q:%q;", h.Seq, h.Source, h.Result, h.ComparedCommit, h.HeadSHA)
+	}
+	if s.FixDeclared != "" {
+		fmt.Fprintf(&b, "fix_declared=%q;", s.FixDeclared)
 	}
 	if s.Artifact != nil {
 		fmt.Fprintf(&b, "artifact=%s:%s:%s:%d;", s.Artifact.Status, s.Artifact.RawSHA256, s.Artifact.RunID, s.Artifact.Seq)
