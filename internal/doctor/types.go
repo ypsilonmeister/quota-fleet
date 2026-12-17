@@ -164,6 +164,8 @@ const (
 	ReasonGitHubAppOverprivileged          = "github_app_overprivileged"
 	ReasonGitHubAppMissingPermissions      = "github_app_missing_permissions"
 	ReasonGitHubRepoMembershipUnconfirmed  = "github_repo_membership_unconfirmed"
+	ReasonGitHubLegacyRepositoriesIgnored  = "github_legacy_repositories_ignored"
+	ReasonGitHubRepoMembershipMismatch     = "github_repo_membership_mismatch"
 	ReasonGitHubPublishWriteProbeSkipped   = "github_publish_write_probe_skipped"
 	ReasonGitHubProbeFailed                = "github_probe_failed"
 	ReasonAPIProbeSkipped                  = "api_probe_skipped"
@@ -286,6 +288,8 @@ type Options struct {
 	ProbeGitHub bool
 	Strict      bool
 	Timeout     time.Duration
+	// ProbeGitHubRepos lists the publish App repositories with a temporary token.
+	ProbeGitHubRepos bool
 
 	// Test/DI hooks (all optional; nil uses safe production defaults).
 	Now                           func() time.Time

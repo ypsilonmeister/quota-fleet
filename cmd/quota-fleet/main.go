@@ -75,7 +75,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet mcp")
 	fmt.Fprintln(w, "  quota-fleet mcp config [--format all|claude-code|json|http] [--url http://127.0.0.1:8737] [--binary quota-fleet]")
 	fmt.Fprintln(w, "  quota-fleet config check [--config fleet.yaml]")
-	fmt.Fprintln(w, "  quota-fleet doctor [--config fleet.yaml] [--json] [--strict] [--probe-api] [--probe-hosts] [--probe-agents] [--probe-github]")
+	fmt.Fprintln(w, "  quota-fleet doctor [--config fleet.yaml] [--json] [--strict] [--probe-api] [--probe-hosts] [--probe-agents] [--probe-github] [--probe-github-repos]")
 	fmt.Fprintln(w, "  quota-fleet status [--config fleet.yaml] [--db path/to/fleet.db]")
 	fmt.Fprintln(w, "  quota-fleet version | --version")
 }

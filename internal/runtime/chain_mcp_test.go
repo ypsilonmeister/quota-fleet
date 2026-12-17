@@ -90,7 +90,8 @@ func TestChainMCPDrivesV2Runs(t *testing.T) {
 		t.Run(transport, func(t *testing.T) {
 			e := newChainEnv(t, config.GateModeEnforce)
 			ts := httptest.NewServer(api.NewServer(e.st, api.Options{
-				Config: cfg, Tokens: cfg.API.Tokens, GateMode: e.gateMode, Pools: e.pools,
+				PublishGrants: &resumeEnv{grant: chain.PublishGrant{Status: chain.PublishGrantOK, RepoID: "repo-node"}},
+				Config:        cfg, Tokens: cfg.API.Tokens, GateMode: e.gateMode, Pools: e.pools,
 				Now: e.nowFn, SnapshotLoader: e.snap.load, Logger: discardLogger(),
 				MCPHandler: func(next http.Handler) http.Handler { return mcpserver.NewHTTPHandler(next, nil) },
 			}).Handler())

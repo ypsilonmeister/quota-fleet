@@ -121,8 +121,8 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 			writeResumeError(w, http.StatusConflict, "stop_reason_not_resumable", err.Error(), nil)
 			return
 		}
-		repoID := s.cfg.PublishRepoID(p.name, def.PublishRepo)
-		if repoID == "" || repoID != srcRun.PublishRepoID || !s.cfg.V2StateChecksEnabled() || s.cfg.StateCheckRepoID(p.name, def.PublishRepo) != repoID {
+		// Compared with the stored node ID: no GitHub call before the request_id lookup.
+		if !s.cfg.PublishTokenAllowed(p.name) || srcRun.PublishRepoID == "" || !s.cfg.V2StateChecksEnabled() || s.cfg.StateCheckRepoID(p.name, def.PublishRepo) != srcRun.PublishRepoID {
 			writeResumeError(w, http.StatusForbidden, "forbidden", "v2 state checks are not authorized for this repository", nil)
 			return
 		}
@@ -180,9 +180,21 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		s.writePlanError(w, err)
 		return
 	}
-	// The grant is checked against the current configuration (token scopes, repo, revocation).
-	repoID := s.cfg.PublishRepoID(p.name, def.PublishRepo)
-	if repoID == "" || repoID != src.Run.PublishRepoID {
+	// The grant is checked against the current token scopes and App installation.
+	if refusal := s.publishRefusal(p.name); refusal != "" {
+		writeResumeError(w, http.StatusForbidden, "forbidden", refusal, nil)
+		return
+	}
+	repoID, grantStatus, msg := s.resolvePublishGrant(ctx, def.PublishRepo)
+	if grantStatus != 0 {
+		code := "forbidden"
+		if grantStatus == http.StatusServiceUnavailable {
+			code = "publish_grant_unavailable"
+		}
+		writeResumeError(w, grantStatus, code, msg, nil)
+		return
+	}
+	if repoID != src.Run.PublishRepoID {
 		writeResumeError(w, http.StatusForbidden, "forbidden", "publish is not authorized for this repository", nil)
 		return
 	}

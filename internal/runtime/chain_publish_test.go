@@ -175,7 +175,6 @@ func publishConfig(t *testing.T) *config.Config {
 		API: config.APIConfig{Tokens: []config.APITokenConfig{{Name: "owner", Token: "registration-token", Scopes: []string{config.ScopeRegister, config.ScopePublish}}}},
 		Chains: config.ChainsConfig{Publish: config.ChainPublishConfig{
 			Enabled: true, AppID: 1, InstallationID: 1, PrivateKeyFile: key,
-			Repositories: map[string]config.ChainPublishRepository{publishRepo: {NodeID: "repo-node", Tokens: []string{"owner"}}},
 		}},
 	}
 }
@@ -303,7 +302,7 @@ func TestPublishRequiresCurrentGrant(t *testing.T) {
 	cfg := publishConfig(t)
 	e := newChainEnv(t, "off")
 	r := advancePublish(e, "revoked")
-	cfg.Chains.Publish.Repositories[publishRepo] = config.ChainPublishRepository{NodeID: "changed", Tokens: []string{"owner"}}
+	cfg.API.Tokens[0].Scopes = []string{config.ScopeRegister}
 	f := &githubPublishStub{}
 	installGitHubStub(e, f, cfg)
 	if err := e.drv.publishOnce(e.ctx); err != nil {
@@ -311,6 +310,35 @@ func TestPublishRequiresCurrentGrant(t *testing.T) {
 	}
 	if s := e.snapshot(r.ID); s.Run.StopReason != "publish_precondition_failed" || s.Publish.Detail != "grant_unavailable" || f.Queries != 0 || f.Mutations != 0 {
 		t.Fatalf("revoked grant: %+v %+v", s.Run, s.Publish)
+	}
+}
+
+func TestPublishRevokedInstallationAndChangedIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail string
+		status       int
+	}{
+		{"app removed", "github_auth_unavailable", http.StatusUnprocessableEntity},
+		{"repository recreated", "target_mismatch", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := publishConfig(t)
+			e := newChainEnv(t, "off")
+			r := advancePublish(e, "gone")
+			f := &githubPublishStub{Read: func(int) string { return publishObservation("new-node", testCommit, true) }}
+			installGitHubStub(e, f, cfg)
+			if tc.status != http.StatusOK {
+				e.drv.github.http.Transport = publishRoundTripper(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(`{}`)), Header: make(http.Header)}, nil
+				})
+			}
+			if err := e.drv.publishOnce(e.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if s := e.snapshot(r.ID); s.Publish.Detail != tc.detail || f.Mutations != 0 {
+				t.Fatalf("publish: %+v %+v", s.Run, s.Publish)
+			}
+		})
 	}
 }
 

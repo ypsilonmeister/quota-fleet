@@ -82,13 +82,6 @@ func (c *Config) validateStateChecks() error {
 			}
 		}
 	}
-	if c.V2StateChecksEnabled() && c.Chains.Publish.Enabled {
-		for repo, r := range p.Repositories {
-			if publish, ok := c.Chains.Publish.Repositories[repo]; ok && publish.NodeID != r.NodeID {
-				return fmt.Errorf("state_checks and chains.publish node_id differ for %s", repo)
-			}
-		}
-	}
 	if p.PrivateKeyFile == "" {
 		return nil
 	}

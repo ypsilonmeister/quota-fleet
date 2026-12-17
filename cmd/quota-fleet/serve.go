@@ -19,6 +19,7 @@ import (
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/api"
+	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/evaluator"
 	"github.com/ypsilonmeister/quota-fleet/internal/mcpserver"
@@ -222,6 +223,14 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		workdirAccess = p
 	}
 	jobLogReader, _ := execAdapter.(adapter.JobLogReader)
+	var publishGrants chain.PublishGrantResolver
+	if cfg.Chains.Publish.Enabled {
+		publishGrants = runtime.NewPublishInstallationGrants(cfg)
+	}
+	if len(cfg.Chains.Publish.LegacyRepositories) > 0 {
+		logger.Printf("warning: chains.publish.repositories is ignored; publish follows the GitHub App installation (docs/22 §13)")
+	}
+
 	apiSrv := api.NewServer(st, api.Options{
 		ReviewGateEnabled: cfg.ReviewGate.Enabled,
 		ReviewJudge:       decisionClient,
@@ -254,6 +263,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		AgentChecker:  rt.AgentChecker,
 		HostAccess:    hostAccess,
 		PRReader:      runtime.NewResumePRReader(cfg),
+		PublishGrants: publishGrants,
 		WorkdirAccess: workdirAccess,
 		JobLogReader:  jobLogReader,
 

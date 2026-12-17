@@ -104,7 +104,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 | `list_chains` | GET /chains?include_current_step=true | 現在工程付き。status・scope・cursor・limit で絞り込み、`has_more` が true なら `next_cursor` で続ける |
 | `cancel_chain` | POST /chains/{id}/cancel | 登録トークンまたは operate。続行し得るジョブ・publish は応答に警告を含む |
 
-`quota-fleet mcp config` のスニペットを使うときは、通常のジョブ登録には `mcp-register`（read＋register）を使う。v2 チェーン登録には [docs/22 §13](22-chain-runs.md#13-v2-の-publish) の専用トークンを用意する。stdio ではクライアントの `QUOTA_FLEET_TOKEN`、[Streamable HTTP](13-mcp-http.md) では `Authorization: Bearer ${QUOTA_FLEET_TOKEN}` に接続用途に応じたトークンを渡す。参照する接続には read を付ける。登録が 403 の場合はトークン名、register・publish、`chains.publish.enabled`、対象リポジトリの許可設定を確認する。
+`quota-fleet mcp config` のスニペットを使うときは、通常のジョブ登録には `mcp-register`（read＋register）を使う。v2 チェーン登録には [docs/22 §13](22-chain-runs.md#13-v2-の-publish) の専用トークンを用意する。stdio ではクライアントの `QUOTA_FLEET_TOKEN`、[Streamable HTTP](13-mcp-http.md) では `Authorization: Bearer ${QUOTA_FLEET_TOKEN}` に接続用途に応じたトークンを渡す。参照する接続には read を付ける。登録が 403 の場合はトークン名、register・publish、`chains.publish.enabled`、対象 repo への publish App の導入を確認する。503 は GitHub 側を確認できない状態なので、時間をおいて再試行する。
 
 ### 2-3. MCP に出さないもの
 - claim／complete／fail 等のランタイム内部操作は出さない（ワーカーとランタイムの専用であり、AI の誤操作面を広げない）。

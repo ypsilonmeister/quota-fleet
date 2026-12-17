@@ -40,7 +40,7 @@ api:
 | operate | POST /jobs/{id}/cancel、/requeue、/reset、/deliver、PATCH /jobs/{id}/agent、PATCH /gate/held/{id}/agent、POST /gate/held/{id}/release、DELETE /gate/held/{id}、DELETE /gate/cooldowns/{pool}、POST /agents/check、POST /decision/review-verdict（[docs/18](18-review-gate.md)） |
 | worker | POST /jobs/{id}/claim、/complete、/fail、/cancel-claimed、/reject-invalid（実行系の内部用。MCP には公開しない） |
 | agents | 将来のエージェント管理用に予約（当面は operate に含まれる /agents/check のみ） |
-| publish | `POST /chains` の v2 登録・再送。専用の名前付きトークンに明示付与し、`register` と対象リポジトリの許可も必要（[docs/22 §13](22-chain-runs.md#13-v2-の-publish)） |
+| publish | `POST /chains` の v2 登録・再送。専用の名前付きトークンに明示付与し、`register` と対象リポジトリへの publish App の導入も必要（[docs/22 §13](22-chain-runs.md#13-v2-の-publish)） |
 
 - `POST /decision/review-verdict` は匿名では使えない。トークン未設定の場合は `require_auth: false` でも 401（[docs/18](18-review-gate.md)）。
 - 認証なし（トークン不一致・欠落）は従来どおり 401。認証は通ったがスコープ不足は 403 とし、不足したスコープ名だけを返す（トークンの情報は返さない）。
@@ -55,7 +55,7 @@ api:
 
 1. 実装とテストをマージし、デプロイする（この時点では `api.tokens` 未設定で従来動作）。
 2. 本番 fleet.yaml に名前付きトークンを追加する: coordinator（従来の5スコープ、コーディネーター用）、watch（read、見守り cron 用）、mcp-register（read＋register、MCP の通常ジョブ用）。値はサーバー上で生成し、設定ファイル以外に残さない。
-3. v2 チェーンを MCP で登録する接続には、専用の名前付きトークン（例 `chain-publisher`）に register＋publish を付け、[docs/22 §13](22-chain-runs.md#13-v2-の-publish) のリポジトリ許可設定を配備する。チェーン参照も行う接続には read を付ける。
+3. v2 チェーンを MCP で登録する接続には、専用の名前付きトークン（例 `chain-publisher`）に register＋publish を付け、[docs/22 §13](22-chain-runs.md#13-v2-の-publish) の設定を配備し、対象リポジトリに publish App を導入する。チェーン参照も行う接続には read を付ける。
 4. 見守り cron とコーディネーターの利用を名前付きトークンへ切り替え、動作を確認する。
 5. 従来の単一トークン（legacy）は移行完了まで残し、切り替え確認後にメンテナの判断で廃止する。
 
@@ -73,6 +73,6 @@ stdio では `QUOTA_FLEET_TOKEN`、Streamable HTTP では `Authorization: Bearer
 
 - 状態の参照は read。
 - 通常のジョブ登録は `mcp-register`（read＋register）。
-- v2 チェーン登録は専用トークン（register＋publish）とリポジトリ許可を使う。登録が 403 の場合はトークン名、両スコープ、`chains.publish.enabled`、対象リポジトリの node ID とトークン名の許可設定を確認する。
+- v2 チェーン登録は専用トークン（register＋publish）とリポジトリ許可を使う。登録が 403 の場合はトークン名、両スコープ、`chains.publish.enabled`、対象 repo への publish App の導入を確認する。503 は GitHub 側を確認できない状態なので、時間をおいて再試行する。
 - 運用操作（キャンセル・解放・納品）は operate。チェーンは登録時と同じ名前のトークンでも取り消せる。
 - worker スコープは実行系に配備する。

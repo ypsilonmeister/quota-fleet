@@ -17,12 +17,11 @@ func TestPublishRegistration(t *testing.T) {
 		{Name: "mcp-register", Token: "mcp-token", Scopes: []string{config.ScopeRegister, config.ScopePublish}},
 	}
 	cfg := &config.Config{
-		API: config.APIConfig{Tokens: tokens},
-		Chains: config.ChainsConfig{Publish: config.ChainPublishConfig{Enabled: true, Repositories: map[string]config.ChainPublishRepository{
-			"owner/repo": {NodeID: "repo-node", Tokens: []string{"publisher", "register", "legacy", "mcp-register"}},
-		}}},
+		API:    config.APIConfig{Tokens: tokens},
+		Chains: config.ChainsConfig{Publish: config.ChainPublishConfig{Enabled: true}},
 	}
-	_, st, ts := newTestServer(t, Options{Config: cfg, Tokens: tokens, Token: "legacy-token"})
+	_, st, ts := newTestServer(t, Options{Config: cfg, Tokens: tokens, Token: "legacy-token",
+		PublishGrants: &fakeGrants{repos: map[string]string{"owner/repo": "repo-node"}}})
 	endpoint := ts.URL + "/chains"
 	body := func() map[string]any {
 		m := chainBody("publish", nil)
@@ -43,7 +42,7 @@ func TestPublishRegistration(t *testing.T) {
 		{"legacy", "legacy-token", nil, 403},
 		{"register", "register-token", nil, 403},
 		{"mcp", "mcp-token", nil, 403},
-		{"unlisted repo", "publish-token", func(m map[string]any) { m["publish_repo"] = "owner/other" }, 403},
+		{"not installed repo", "publish-token", func(m map[string]any) { m["publish_repo"] = "owner/other" }, 403},
 		{"version", "publish-token", func(m map[string]any) { m["definition_version"] = 3 }, 400},
 		{"unknown key", "publish-token", func(m map[string]any) { m["command"] = "x" }, 400},
 		{"job fields", "publish-token", func(m map[string]any) { m["steps"].(map[string]any)["publish"].(map[string]any)["instructions"] = "" }, 400},

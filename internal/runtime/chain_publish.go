@@ -35,8 +35,10 @@ func (d *ChainDriver) publishOnce(ctx context.Context) error {
 	deadline, cancel := context.WithDeadline(ctx, time.Unix(0, p.Deadline))
 	defer cancel()
 	finish := func(r store.ChainPublishResult) error { return d.store.FinishChainPublish(ctx, p, r) }
-	allowed := func(owner, repo, repoID string) bool {
-		return repoID != "" && d.config.PublishRepoID(owner, repo) == repoID
+	// Local only, so a GitHub outage adds no stop path: the repository-scoped write token
+	// proves the installation and matchesPublish proves the repository identity.
+	allowed := func(owner, _, repoID string) bool {
+		return repoID != "" && d.config.PublishTokenAllowed(owner)
 	}
 	before := p.State == "checking"
 	if before && !allowed(p.Owner, p.Repo, p.RepoID) {

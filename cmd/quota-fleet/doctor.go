@@ -29,6 +29,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 		probeAPI    bool
 		probeGitHub bool
 		probeAll    bool
+		probeRepos  bool
 	)
 
 	fs.StringVar(&cfgPath, "config", resolveDefaultConfigPath(), "path to fleet.yaml")
@@ -42,6 +43,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&probeAgents, "probe-agents", false, "run explicit read-only agent CLI probes")
 	fs.BoolVar(&probeAPI, "probe-api", false, "probe running serve HTTP API (read-only endpoints only)")
 	fs.BoolVar(&probeGitHub, "probe-github", false, "probe configured GitHub App API via GET only")
+	fs.BoolVar(&probeRepos, "probe-github-repos", false, "also list App installation repositories with a temporary metadata:read token")
 	fs.BoolVar(&probeAll, "probe-all", false, "enable all explicit read-only probes")
 
 	if err := fs.Parse(args); err != nil {
@@ -64,6 +66,11 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 		probeGitHub = true
 	}
 
+	// Not part of --probe-all: it mints a token.
+	if probeRepos {
+		probeGitHub = true
+	}
+
 	rep := doctor.Run(context.Background(), doctor.Options{
 		ConfigPath:  cfgPath,
 		DBPath:      dbPath,
@@ -72,8 +79,10 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 		ProbeAgents: probeAgents,
 		ProbeAPI:    probeAPI,
 		ProbeGitHub: probeGitHub,
-		Strict:      strict,
-		Timeout:     timeout,
+
+		ProbeGitHubRepos: probeRepos,
+		Strict:           strict,
+		Timeout:          timeout,
 	})
 
 	if jsonOut {
@@ -105,6 +114,7 @@ func printDoctorUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --probe-agents        explicit read-only agent CLI probe")
 	fmt.Fprintln(w, "  --probe-api           explicit read-only HTTP API probe")
 	fmt.Fprintln(w, "  --probe-github        explicit read-only GitHub App GET probe")
+	fmt.Fprintln(w, "  --probe-github-repos  --probe-github plus publish App repositories (mints a metadata:read token)")
 	fmt.Fprintln(w, "  --probe-all           enable all explicit read-only probes")
 }
 
