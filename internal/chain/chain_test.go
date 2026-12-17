@@ -501,3 +501,60 @@ func TestPublishEffortKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishRequireBodyHead(t *testing.T) {
+	def := func(publish string) []byte {
+		m := baseDef()
+		m["definition_version"], m["publish_repo"] = 2, "owner/repo"
+		steps := m["steps"].(map[string]any)
+		steps["implement"].(map[string]any)["instructions"] = "{{publish_target.path}} {{publish_target.nonce}}"
+		steps["review"].(map[string]any)["instructions"] = "{{verdict.path}} {{verdict.nonce}} {{publish.repo}} {{publish.pr}}"
+		steps["publish"] = json.RawMessage(publish)
+		raw, _ := json.Marshal(m)
+		return raw
+	}
+	// The hash computed before require_body_head existed: stored definitions must not move.
+	const oldHash = "a594af3b3ca2b8fa611c2d36e81abc28b23bafc4e35db91adb2a7414f15f0fbc"
+	for _, publish := range []string{`{"action":"gh_pr_ready"}`, `{"action":"gh_pr_ready","require_body_head":false}`} {
+		d, err := ParseDefinition(def(publish), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, hash, _ := d.CanonicalJSON(); hash != oldHash {
+			t.Errorf("%s: hash %s", publish, hash)
+		}
+	}
+	d, err := ParseDefinition(def(`{"action":"gh_pr_ready","require_body_head":true}`), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, _, _ := d.CanonicalJSON()
+	again, err := ParseDefinition([]byte(canonical), 10)
+	if err != nil || !again.Steps.Publish.RequireBodyHead {
+		t.Fatalf("round trip: %s %v", canonical, err)
+	}
+	for _, publish := range []string{
+		`{"action":"gh_pr_ready","require_body_head":"true"}`,
+		`{"action":"gh_pr_ready","require_body_head":null}`,
+		`{"action":"gh_pr_ready","other":true}`,
+		`{"require_body_head":true}`,
+	} {
+		if _, err := ParseDefinition(def(publish), 10); !errors.Is(err, ErrInvalidDefinition) {
+			t.Errorf("%s: %v", publish, err)
+		}
+	}
+	// Neither a v2 job step nor any v1 step takes it.
+	for _, raw := range [][]byte{
+		[]byte(strings.Replace(string(def(`{"action":"gh_pr_ready"}`)), `"fix":{`, `"fix":{"require_body_head":false,`, 1)),
+		[]byte(strings.Replace(mustJSON(baseDef()), `"publish":{`, `"publish":{"require_body_head":true,`, 1)),
+	} {
+		if _, err := ParseDefinition(raw, 10); !errors.Is(err, ErrInvalidDefinition) {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}

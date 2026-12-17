@@ -244,6 +244,19 @@ steps:
 - serve は GitHub API だけで repository ID・PR・OPEN・head SHA を照合する。Draft なら送信予定を DB に記録して一度だけ Ready 化を要求し、事後照合する。先に取り消された場合は送信を止める。送信予定の確定後に取消や再起動が起きた場合は読み取りで照合する。成功応答の後に Draft が観測された場合は `publish_target_changed` で停止する。API は期待 SHA を更新条件として受け取らないため、競合の検出は事前・事後の観測範囲に限られる。［[GitHub GraphQL の入力仕様](https://docs.github.com/en/graphql/reference/pulls#markpullrequestreadyforreviewinput)］
 - `chain show` の publish 工程に状態・期待 SHA・観測 SHA・理由を表示する。取消後の Ready 化または結果不明は、取消済みの状態を保ったまま `chain_publish_cancel_outcome` で通知する。
 
+### PR 本文の head 照合（Issue #173）
+
+`steps.publish` に `require_body_head: true`（JSON の bool。省略時は `false`、v2 publish 専用）を指定すると、Ready 化の前に PR 本文を照合する。標準テンプレートは有効にする。`false` と省略は同じ定義として扱い、既存定義の `definition_hash` は変わらない。
+
+- 本文の末尾空白を除いた最後の非空行が `<!-- qf-pr-body-head: <40 桁の小文字 hex> -->` で、値が期待 SHA（`ok_to_merge` の `reviewed_commit`）と一致することを求める。値には `pending`（未確定）も書ける。末尾以外の位置にあるマーカーは読まない。
+- 不一致なら Ready 化 API を呼ばず、`publish_precondition_failed` / `pr_body_stale` で停止する。すでに Ready の PR も同じ。`chain show` の publish 行に `require_body_head` と `observed_body_head`（SHA、`pending`、`missing`）が出て、通知の detail に `body_head=` が付く。
+- 保証するのは「review がその SHA に対して本文を最終化した」という申告があることまでで、本文の内容が正しいことは証明しない。照合は送信予定の確定前だけで、その後の本文変更は検出しない。
+
+`pr_body_stale` からの回復手順は PR の状態で分かれる。
+
+1. **Draft のまま**: `quota-fleet chain resume <run> --request-id <新しいID>`（review から）。新しい review が本文を最終化する。手で直す場合は、末尾マーカーを最終 head にしてから再開する。
+2. **すでに Ready**: resume は `pr_already_ready` で拒否する。`gh pr ready --undo <PR>` で Draft に戻してから、同じように review から再開する。
+
 ### serve の設定
 
 既定は無効。公開を許可する repo にのみインストールした専用 GitHub App に Pull requests の書き込み権限と Contents の読み書き権限を付与する。serve はアクションごとに対象 repo と権限を絞った installation token を取得する。［[GitHub App の installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)］
@@ -347,6 +360,18 @@ scripts/register_chain_v2.py https://github.com/owner/repo/issues/42 \
 - 標準テンプレートは `reuse_verdict_on_same_head: true` を指定する。再レビューには `{{prev_review.verdict}}` と `{{prev_review.reviewed_commit}}` が渡る。初回は空欄。再レビューで同じ SHA なら前回の判定を今回の seq と nonce で書き直し、修正点も今回の報告へ引き継ぐ。前回の判定を照合できない場合や同じ SHA で判定を変更した場合は `verdict_unavailable` で停止する。
 - レビューが `ok_to_merge` なら fix を省略する。`changes_needed` なら上限まで fix と再レビューを繰り返す。Ready 化は §13 の `gh_pr_ready` が行う。
 
+### PR 本文の更新（Issue #173）
+
+登録スクリプトは、テンプレートの `pr_body_instructions` を implement・fix・review の指示の末尾へ付加する（`--state-checks` の有無によらない）。
+
+- implement は本文を「概要／変更内容／検証（実測した head）／未達・要判断／経緯」の節で作り、最後の行を `<!-- qf-pr-body-head: pending -->` にする。SHA は書かない。署名行などはマーカーより前に置く。
+- fix は本文を書き換えない。`<round>-fix.md` の `## PR body impact` 節に古くなる記述（なければ `none`）を書き、あれば 1 行目が `<!-- qf-pr-body-impact run=… seq=… -->` の PR コメントにも投稿する。コメントは resume で作る新しい run からも読める。
+- review は `ok_to_merge` のとき、verdict を書く前に本文を最終状態へ書き換え、マーカーを `reviewed_commit` にする。結果は `<round>-review.md` の `## PR body sync` 節に残す。`changes_needed` では本文を変えない。
+- 根拠にする PR・Issue のコメント（オーナー裁定と impact の両方）は、`authorAssociation` が `OWNER`・`MEMBER`・`COLLABORATOR` のものに限る。**前提**: fix と review が GitHub 操作に使うアカウントが、対象 repo でこのいずれかと判定されること。満たさないと fix の impact コメントが根拠から外れる。
+- 本文の最終化に失敗しても判定は変えない。マーカーを期待 SHA にしないので publish が `pr_body_stale` で止まり、同じ head のまま review から再開できる（§13）。
+
+`require_body_head` を知らない旧版の serve は新テンプレートを登録できないため、serve を先に更新してからスクリプトを更新する。
+
 serve 更新後の確認では、許可済みのリポジトリの実 Issue を登録し、run ID と Draft PR 番号を記録する。完走後に `quota-fleet chain show <run-id>` で publish の完了と期待 SHA を確認し、GitHub の PR が同じ SHA で Ready になったことを照合する。対照として `changes_needed` で上限に達する run では GitHub の Draft 状態が続くことを確認する。
 
 ## 15. 停止した run からの再開（`POST /chains/{id}/resume`、Issue #104）
@@ -367,7 +392,7 @@ quota-fleet chain resume <source_run_id> --request-id <冪等キー> \
 - 元 run が `stopped` かつ `definition_version: 2`。claimed のジョブがなく、所有関係に不整合がない。
 - 同じ元 run から作った running の run がなく、同じ `(workspace.host, workspace.workdir)` を使う running の run がない。逆に、再開 run が running の間は同じ workspace への `POST /chains` も 409（`workspace_in_use`）になる。通常の run 同士は制限しない。
 - 検証の開始から run の作成までの間に、同じ workspace の chain run が登録・進行・終了した場合は `workspace_changed`（409）で何も書かない。同じ `request_id` で再送すると検証をやり直す。cancel 済みの run などに claimed の chain ジョブが残る間は `workspace_in_use`。chain に属さないジョブや手作業による変更は対象外。
-- 停止理由が `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded`、または送信予定の確定前に止まった `publish_precondition_failed`。それ以外（`design_changes_needed`、`step_budget_exceeded`、`internal_inconsistency`、`publish_rejected`、`publish_outcome_unknown` など）は拒否する。`publish_target_changed` は現在は送信予定の確定後にしか起きないため、拒否になる。
+- 停止理由が `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded`、または送信予定の確定前に止まった `publish_precondition_failed`。それ以外（`design_changes_needed`、`step_budget_exceeded`、`internal_inconsistency`、`publish_rejected`、`publish_outcome_unknown` など）は拒否する。`publish_target_changed` は現在は送信予定の確定後にしか起きないため、拒否になる。`publish_precondition_failed` の detail で再開できるのは `grant_unavailable`、`github_auth_unavailable`、`target_unavailable`、`target_mismatch`、`intent_unavailable`、`pr_body_stale`。`pr_body_stale` で PR が Ready の場合は Draft に戻してから再開する（§13）。
 - 停止工程の前に完了済みの工程がある。seq 1 で止まった run は再利用する成果がないので `no_reusable_checkpoint`（再開 run の場合は元の run ID を `details` に返す）。
 
 | 停止した工程 | 開始工程（既定） | 指定できる手前の工程 |

@@ -39,6 +39,8 @@ def main():
         parser.error("workdir must be absolute on the worker")
 
     steps = json.loads(Path(__file__).with_name("chain_v2_template.json").read_text(encoding="utf-8"))
+    # Not a step: appended below, after a state profile may have replaced instructions.
+    pr_body = steps.pop("pr_body_instructions")
     if args.base_sha and not args.state_checks:
         parser.error("--base-sha requires --state-checks")
     if args.state_checks:
@@ -64,6 +66,8 @@ def main():
             steps[name].update(overrides)
             if appendix:
                 steps[name]["instructions"] += " " + appendix
+    for name, text in pr_body.items():
+        steps[name]["instructions"] += " " + text
     try:
         settings = json.loads(args.step_settings.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:

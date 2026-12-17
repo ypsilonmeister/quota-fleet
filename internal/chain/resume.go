@@ -104,6 +104,7 @@ var resumeAllowedReasons = map[string]bool{
 var resumePrePublishDetails = map[string]bool{
 	"grant_unavailable": true, "github_auth_unavailable": true, "target_unavailable": true,
 	"target_mismatch": true, "intent_unavailable": true,
+	"pr_body_stale": true,
 }
 
 // resumeBackward returns the earlier entry steps allowed for a default entry step.

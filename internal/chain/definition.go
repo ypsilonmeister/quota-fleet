@@ -42,7 +42,10 @@ var ErrInvalidDefinition = errors.New("invalid chain definition")
 // parent_id, draft, host/workdir, chain columns) is decided by the server; unknown keys
 // are rejected.
 type StepTemplate struct {
-	Action             string   `json:"action,omitempty"`
+	Action string `json:"action,omitempty"`
+	// RequireBodyHead makes the v2 publish step require the pull request body to end
+	// with the marker of the reviewed head (Issue #173).
+	RequireBodyHead    bool     `json:"require_body_head,omitempty"`
 	Title              string   `json:"title"`
 	Agent              string   `json:"agent"`
 	Model              string   `json:"model,omitempty"`
@@ -155,6 +158,9 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 			return nil, ErrInvalidDefinition
 		}
 		for k := range fields {
+			if !publish && strings.EqualFold(k, "require_body_head") {
+				return nil, fmt.Errorf("%w: require_body_head is only allowed on v2 publish", ErrInvalidDefinition)
+			}
 			stateful = stateful || strings.EqualFold(k, "state_checks")
 			if publish && strings.EqualFold(k, "effort") {
 				return nil, fmt.Errorf("%w: steps.publish.effort is not allowed on v2 publish", ErrInvalidDefinition)
@@ -172,11 +178,16 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 		}
 	}
 	if d.Version == 2 {
-		fields, err := decodeStrictObject(wire.Steps[store.ChainStepPublish], []string{"action"})
+		fields, err := decodeStrictObject(wire.Steps[store.ChainStepPublish], []string{"action", "require_body_head"})
 		if err != nil {
 			return nil, fmt.Errorf("%w: steps.publish: %v", ErrInvalidDefinition, err)
 		}
-		if len(fields) != 1 || d.Steps.Publish == nil || d.Steps.Publish.Action != "gh_pr_ready" || !repoPattern.MatchString(d.PublishRepo) || strings.HasSuffix(d.PublishRepo, "/.") || strings.HasSuffix(d.PublishRepo, "/..") {
+		if raw, ok := fields["require_body_head"]; ok {
+			if v := string(bytes.TrimSpace(raw)); v != "true" && v != "false" {
+				return nil, fmt.Errorf("%w: steps.publish.require_body_head must be a boolean", ErrInvalidDefinition)
+			}
+		}
+		if d.Steps.Publish == nil || d.Steps.Publish.Action != "gh_pr_ready" || !repoPattern.MatchString(d.PublishRepo) || strings.HasSuffix(d.PublishRepo, "/.") || strings.HasSuffix(d.PublishRepo, "/..") {
 			return nil, fmt.Errorf("%w: v2 requires publish_repo and steps.publish.action=gh_pr_ready", ErrInvalidDefinition)
 		}
 		d.PublishRepo = strings.ToLower(d.PublishRepo)
@@ -376,8 +387,9 @@ func VerdictPath(runID string, seq int) string {
 func (t StepTemplate) MarshalJSON() ([]byte, error) {
 	if t.Action != "" {
 		return json.Marshal(struct {
-			Action string `json:"action"`
-		}{t.Action})
+			Action          string `json:"action"`
+			RequireBodyHead bool   `json:"require_body_head,omitempty"`
+		}{t.Action, t.RequireBodyHead})
 	}
 	type plain StepTemplate
 	return json.Marshal(plain(t))
