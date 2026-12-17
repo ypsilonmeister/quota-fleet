@@ -26,7 +26,7 @@
   },
   "fix": {
     "title": "Fix round {{round}}",
-    "instructions": "Read .qf-chain/{{run.id}}/{{prev.round}}-review.md. Check that the GitHub head of {{publish.repo}} PR #{{publish.pr}} still equals {{verdict.reviewed_commit}}. If it has moved, report the discrepancy and stop without pushing. Otherwise fix the findings, test, and push to the same PR branch without force-pushing. Keep .qf-chain out of commits. Write the result and tested head to .qf-chain/{{run.id}}/{{round}}-fix.md.",
+    "instructions": "Read .qf-chain/{{run.id}}/{{prev.round}}-review.md. Check that the GitHub head of {{publish.repo}} PR #{{publish.pr}} still equals {{verdict.reviewed_commit}}. If it has moved, report the discrepancy and stop without pushing. Otherwise fix the findings, test, and push to the same PR branch without force-pushing. Keep .qf-chain out of commits. Write the result and tested head to .qf-chain/{{run.id}}/{{round}}-fix.md. If you change nothing (for example because an owner decision is needed), do not push; write qf-fix-outcome: no_change as the first line of .qf-chain/{{run.id}}/{{round}}-fix.md and list the points that need a decision. In that case leave the workdir clean at {{verdict.reviewed_commit}}: no uncommitted edits outside .qf-chain and .fleet, and no local commits.",
     "acceptance_criteria": "file_nonempty: .qf-chain/{{run.id}}/{{round}}-fix.md"
   },
   "publish": {

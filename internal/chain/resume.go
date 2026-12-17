@@ -95,6 +95,7 @@ var resumeAllowedReasons = map[string]bool{
 	store.ChainStopAdmissionRejected:  true,
 	store.ChainStopStepCancelled:      true,
 	store.ChainStopMaxRoundsExceeded:  true,
+	store.ChainStopFixNoChange:        true,
 	"publish_precondition_failed":     true,
 	"publish_target_changed":          true,
 }
@@ -214,6 +215,20 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 			return nil, resumeErr(409, "stop_reason_not_resumable", "admission_rejected after step %s has no resumable next step", stop.Step)
 		}
 		cp = stop
+	case store.ChainStopFixNoChange:
+		if stop.Step != store.ChainStepFix || !jobDone(stop) {
+			return nil, resumeErr(409, "stop_reason_not_resumable", "fix_no_change without a completed fix step")
+		}
+		cp, entry = steps[stop.Seq-1], store.ChainStepFix
+		if cp == nil {
+			// The review this fix answered belongs to the run this one was resumed from.
+			e := resumeErr(409, "no_reusable_checkpoint", "step %d (%s) is the first step; there is no completed step to reuse", stop.Seq, stop.Step)
+			if prior := src.PriorReview; prior != nil && prior.RunID != "" {
+				e.Details = map[string]any{"checkpoint_run_id": prior.RunID,
+					"hint": "retry the resume from run " + prior.RunID}
+			}
+			return nil, e
+		}
 	default:
 		// The stopped step itself did not produce a usable result; resume at it, on top of
 		// the step before it.

@@ -18,7 +18,7 @@ import (
 func (e *stateEnv) v2StateDefinition(id string, reviewChecks bool) *chain.Definition {
 	e.t.Helper()
 	d := e.definition(id, 2, "codex")
-	d.Version, d.PublishRepo = 2, publishRepo
+	d.Version, d.PublishRepo, d.StopOnUnchangedFix = 2, publishRepo, true
 	d.StateTarget = &chain.StateTarget{Repo: publishRepo, Branch: "fix/x"}
 	d.Steps.Publish = &chain.StepTemplate{Action: "gh_pr_ready"}
 	d.Steps.Implement.Instructions = "{{publish_target.path}} {{publish_target.nonce}}"
@@ -144,7 +144,7 @@ func TestChainV2StateHeadFlow(t *testing.T) {
 			fixed := strings.Repeat("b", 40)
 			fix := e.v2Claim(run.ID)
 			checks, err := e.st.GetJobStateChecks(e.ctx, fix.ID)
-			if err != nil || checks.Checks[0].NotHeadSHA.SHA != testCommit {
+			if err != nil || checks.Checks[0].NotHeadSHA != nil {
 				t.Fatalf("fix checks: %+v %v", checks, err)
 			}
 			e.writeHeadReport(fix, 17, fixed)
@@ -246,12 +246,20 @@ func TestChainV2StateResumeFix(t *testing.T) {
 			e.sweep()
 			fix := e.v2Claim(run.ID)
 			e.writeHeadReport(fix, 17, testCommit)
-			if got := e.finish(fix); got.Status != store.StatusFailed || !strings.Contains(got.LastError, "not_head_sha_mismatch") {
+			e.v2Observation(testCommit)
+			if got := e.finish(fix); got.Status != store.StatusDone {
 				t.Fatalf("fix without push: %+v", got)
 			}
+			queries := e.gh.count()
 			e.sweep()
 			source := e.snapshot(run.ID)
-			mustStatus(t, source.Run, store.ChainRunStopped, store.ChainStopStepFailed)
+			mustStatus(t, source.Run, store.ChainRunStopped, store.ChainStopFixNoChange)
+			if h := source.FixHead; h == nil || h.Source != store.ChainFixHeadStateHead || h.Result != store.ChainFixUnchanged || h.HeadSHA != testCommit {
+				t.Fatalf("fix head: %+v", h)
+			}
+			if e.gh.count() != queries || len(e.steps(run.ID)) != 3 {
+				t.Fatal("state profile read GitHub again or created a review")
+			}
 			d.RequestID = "resume"
 			raw, hash, err := d.CanonicalJSON()
 			if err != nil {
@@ -307,7 +315,7 @@ func TestChainV2StateResumeFix(t *testing.T) {
 			}
 			if held {
 				h := snap.Held
-				if h == nil || h.Payload.StateChecks[0].NotHeadSHA.SHA != testCommit || h.Payload.StateCheckBy != "owner" {
+				if h == nil || h.Payload.StateChecks[0].NotHeadSHA != nil || h.Payload.StateCheckBy != "owner" {
 					t.Fatalf("held payload: %+v", h)
 				}
 				if _, err := e.st.ReleaseHeld(e.ctx, store.ReleaseHeldParams{HeldID: h.ID, ExpectedVersion: h.Version, SelectedPool: "codex"}); err != nil {

@@ -102,6 +102,7 @@ def main():
         "scope": issue[1].lower(),
         "publish_repo": repo,
         "reuse_verdict_on_same_head": True,
+        "stop_on_unchanged_fix": True,
         "start": "design",
         "max_rounds": args.max_rounds,
         "workspace": {

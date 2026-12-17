@@ -119,6 +119,9 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 	if err := migrateChainResume(ctx, db); err != nil {
 		return err
 	}
+	if err := migrateChainFixNoChange(ctx, db); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_jobs_chain_run ON jobs(chain_run_id, chain_seq)`); err != nil {
 		return err
 	}
@@ -318,6 +321,11 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 			if snap.PrevReview, err = loadResumePriorReview(ctx, q, run.ID); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if run.DefinitionVersion == 2 && step.Step == ChainStepFix && step.JobID != nil {
+		if err := loadChainFixEvidence(ctx, q, snap); err != nil {
+			return nil, err
 		}
 	}
 	if step.Kind == ChainKindPublish {
@@ -920,7 +928,7 @@ func stopChainRunTx(ctx context.Context, conn *sql.Conn, snap *ChainSnapshot, re
 	payload := newChainPayload(snap, ChainRunStopped, reason, detail)
 	if payload.Outcome == "decision_required" {
 		payload.DecisionAtStop = "pending"
-		payload.RoundLimit, err = chainRoundLimit(ctx, conn, snap)
+		payload.RoundLimit, err = chainRoundLimit(ctx, conn, snap, reason)
 		if err != nil {
 			return false, err
 		}

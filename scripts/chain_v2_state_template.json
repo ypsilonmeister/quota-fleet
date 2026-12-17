@@ -14,9 +14,9 @@
     ]
   },
   "fix": {
-    "append_instructions": "After pushing the new head, create the parent directory of {{publish_target.path}} and write {\"schema\":\"qf.publish-target/2\",\"run_id\":\"{{run.id}}\",\"seq\":{{step.seq}},\"nonce\":\"{{publish_target.nonce}}\",\"pr\":{{publish.pr}},\"head_sha\":\"REPLACE_WITH_PUSHED_HEAD_SHA\"}. Use the full lowercase SHA.",
+    "append_instructions": "If you pushed, use the new head; if you decided to change nothing, do not push and use the current head, which equals {{verdict.reviewed_commit}}. If the head had moved away from {{verdict.reviewed_commit}} before your work, do not write the publish target. Otherwise create the parent directory of {{publish_target.path}} and write {\"schema\":\"qf.publish-target/2\",\"run_id\":\"{{run.id}}\",\"seq\":{{step.seq}},\"nonce\":\"{{publish_target.nonce}}\",\"pr\":{{publish.pr}},\"head_sha\":\"REPLACE_WITH_PUSHED_HEAD_SHA\"}. Use the full lowercase SHA.",
     "state_checks": [
-      {"kind":"github_branch","repo":"$repo","branch":"$branch","head_sha":{"from":"fix.head_sha"},"not_head_sha":{"from":"verdict.reviewed_commit"}},
+      {"kind":"github_branch","repo":"$repo","branch":"$branch","head_sha":{"from":"fix.head_sha"}},
       {"kind":"github_pr","repo":"$repo","pr":{"from":"implement.pr"},"state":"OPEN","is_draft":true,"head_branch":"$branch","head_sha":{"from":"fix.head_sha"}}
     ]
   }

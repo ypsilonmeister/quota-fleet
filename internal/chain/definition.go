@@ -82,17 +82,19 @@ type Workspace struct {
 
 // Definition is the POST /chains body (docs/22 §3.1).
 type Definition struct {
-	ReuseVerdictOnSameHead bool      `json:"reuse_verdict_on_same_head,omitempty"`
-	Version                int       `json:"definition_version,omitempty"`
-	PublishRepo            string    `json:"publish_repo,omitempty"`
-	RequestID              string    `json:"request_id"`
-	Title                  string    `json:"title"`
-	Scope                  string    `json:"scope,omitempty"`
-	MaxRounds              int       `json:"max_rounds,omitempty"`
-	Start                  string    `json:"start,omitempty"`
-	StartAfterJobID        *int64    `json:"start_after_job_id,omitempty"`
-	Workspace              Workspace `json:"workspace"`
-	Steps                  Steps     `json:"steps"`
+	ReuseVerdictOnSameHead bool `json:"reuse_verdict_on_same_head,omitempty"`
+	// StopOnUnchangedFix (v2) stops a run for a decision when a fix left the head unchanged.
+	StopOnUnchangedFix bool      `json:"stop_on_unchanged_fix,omitempty"`
+	Version            int       `json:"definition_version,omitempty"`
+	PublishRepo        string    `json:"publish_repo,omitempty"`
+	RequestID          string    `json:"request_id"`
+	Title              string    `json:"title"`
+	Scope              string    `json:"scope,omitempty"`
+	MaxRounds          int       `json:"max_rounds,omitempty"`
+	Start              string    `json:"start,omitempty"`
+	StartAfterJobID    *int64    `json:"start_after_job_id,omitempty"`
+	Workspace          Workspace `json:"workspace"`
+	Steps              Steps     `json:"steps"`
 	// StateTarget is optional (docs/25); omitted it leaves the canonical form unchanged.
 	StateTarget *StateTarget `json:"state_target,omitempty"`
 }
@@ -138,6 +140,7 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 		Version json.RawMessage            `json:"definition_version"`
 		Target  json.RawMessage            `json:"state_target"`
 		Reuse   json.RawMessage            `json:"reuse_verdict_on_same_head"`
+		StopFix json.RawMessage            `json:"stop_on_unchanged_fix"`
 		Repo    json.RawMessage            `json:"publish_repo"`
 		Steps   map[string]json.RawMessage `json:"steps"`
 	}
@@ -194,6 +197,9 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 	} else {
 		if len(wire.Reuse) != 0 {
 			return nil, fmt.Errorf("%w: reuse_verdict_on_same_head requires v2", ErrInvalidDefinition)
+		}
+		if len(wire.StopFix) != 0 {
+			return nil, fmt.Errorf("%w: stop_on_unchanged_fix requires v2", ErrInvalidDefinition)
 		}
 		if len(wire.Repo) != 0 {
 			return nil, fmt.Errorf("%w: publish_repo requires v2", ErrInvalidDefinition)

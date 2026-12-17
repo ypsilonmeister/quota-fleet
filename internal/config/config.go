@@ -138,6 +138,10 @@ const (
 	// DefaultChainStallAfter is how long a step may wait before chain_stalled is reported
 	// (reported only; the run is not stopped).
 	DefaultChainStallAfter = 24 * time.Hour
+	// DefaultChainFixHeadSettle is how long after a fix finished an unchanged head is
+	// accepted; DefaultChainFixHeadTimeout ends a head observation that keeps failing.
+	DefaultChainFixHeadSettle  = 60 * time.Second
+	DefaultChainFixHeadTimeout = 10 * time.Minute
 	// DefaultChainMaxRoundsCap is the server cap on max_rounds.
 	DefaultChainMaxRoundsCap = 10
 	// MaxChainMaxRoundsCap bounds chains.max_rounds_cap itself.
@@ -151,6 +155,9 @@ type ChainsConfig struct {
 	SweepInterval string `yaml:"sweep_interval"`
 	// StallAfter reports a step that has not finished for this long (default 24h).
 	StallAfter string `yaml:"stall_after"`
+	// FixHeadSettle / FixHeadTimeout time the head observation after a fix (default 60s, 10m).
+	FixHeadSettle  string `yaml:"fix_head_settle"`
+	FixHeadTimeout string `yaml:"fix_head_timeout"`
 	// MaxRoundsCap rejects max_rounds above it (default 10).
 	MaxRoundsCap int `yaml:"max_rounds_cap"`
 }
@@ -166,6 +173,16 @@ func (c *Config) EffectiveChainSweepInterval() time.Duration {
 // EffectiveStallAfter returns chains.stall_after or DefaultChainStallAfter.
 func (c ChainsConfig) EffectiveStallAfter() time.Duration {
 	return parseDurationOrDefault(c.StallAfter, DefaultChainStallAfter)
+}
+
+// EffectiveFixHeadSettle returns chains.fix_head_settle or its default.
+func (c ChainsConfig) EffectiveFixHeadSettle() time.Duration {
+	return parseDurationOrDefault(c.FixHeadSettle, DefaultChainFixHeadSettle)
+}
+
+// EffectiveFixHeadTimeout returns chains.fix_head_timeout or its default.
+func (c ChainsConfig) EffectiveFixHeadTimeout() time.Duration {
+	return parseDurationOrDefault(c.FixHeadTimeout, DefaultChainFixHeadTimeout)
 }
 
 // EffectiveMaxRoundsCap returns chains.max_rounds_cap or DefaultChainMaxRoundsCap.
@@ -948,6 +965,15 @@ func (c *Config) Validate() error {
 	}
 	if err := validatePositiveDuration("chains.stall_after", c.Chains.StallAfter); err != nil {
 		errs = append(errs, err)
+	}
+	if err := validatePositiveDuration("chains.fix_head_settle", c.Chains.FixHeadSettle); err != nil {
+		errs = append(errs, err)
+	}
+	if err := validatePositiveDuration("chains.fix_head_timeout", c.Chains.FixHeadTimeout); err != nil {
+		errs = append(errs, err)
+	}
+	if settle, timeout := c.Chains.EffectiveFixHeadSettle(), c.Chains.EffectiveFixHeadTimeout(); settle >= timeout {
+		errs = append(errs, fmt.Errorf("chains.fix_head_settle (%s) must be shorter than chains.fix_head_timeout (%s)", settle, timeout))
 	}
 	if c.Chains.MaxRoundsCap < 0 || c.Chains.MaxRoundsCap > MaxChainMaxRoundsCap {
 		errs = append(errs, fmt.Errorf("chains.max_rounds_cap must be between 1 and %d (got %d)", MaxChainMaxRoundsCap, c.Chains.MaxRoundsCap))

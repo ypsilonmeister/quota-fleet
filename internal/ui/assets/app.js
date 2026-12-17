@@ -2745,11 +2745,18 @@ function formatTime(iso) {
         nodes.push(el("p", null, chainRunLink(run.decision_resumed_run_id, L("chain.successor"))));
       }
       if (limit) {
-        nodes.push(el("p", { text: L("chain.limit", {
+        const noChange = limit.cause === "fix_no_change";
+        nodes.push(el("p", { text: noChange ? L("chain.fixNoChange", {
+          round: limit.fix_round ?? "-", seq: limit.seq,
+          sha: limit.fix_head_sha || "-", source: limit.fix_head_source || "-"
+        }) : L("chain.limit", {
           step: limit.step || "-", seq: limit.seq, rounds: limit.rounds_completed ?? "-", max: limit.max_rounds
         }) }));
         if (limit.job_id) {
           nodes.push(el("p", null, navLink("/ui/jobs/" + limit.job_id, L("common.jobLabel", { id: limit.job_id }), "mono")));
+        }
+        if (noChange && limit.review_job_id) {
+          nodes.push(el("p", null, navLink("/ui/jobs/" + limit.review_job_id, L("chain.reviewBasis", { id: limit.review_job_id }), "mono")));
         }
         nodes.push(el("p", { text: L("chain.verdict", {
           verdict: limit.final_verdict === "unknown" ? t("chain.unknown") : limit.final_verdict

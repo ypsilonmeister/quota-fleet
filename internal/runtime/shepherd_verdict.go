@@ -167,7 +167,11 @@ func (s *Shepherd) captureReports(ctx context.Context, job *store.Job) ([]store.
 			continue
 		}
 		sum := sha256.Sum256(rd.Data)
-		out = append(out, store.ChainReportDigest{Name: name, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(rd.Data))})
+		digest := store.ChainReportDigest{Name: name, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(rd.Data))}
+		if step.Step == store.ChainStepFix && name == chain.FixReportName(step.Round) {
+			digest.FixOutcome = chain.ParseFixOutcome(rd.Data)
+		}
+		out = append(out, digest)
 	}
 	return out, nil
 }
