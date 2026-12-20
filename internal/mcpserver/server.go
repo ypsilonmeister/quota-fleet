@@ -180,6 +180,7 @@ func registerTools(srv *mcp.Server, client *Client) {
 	})
 
 	registerExplainJob(srv, client)
+	registerPlanDryRun(srv, client)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "get_meta",

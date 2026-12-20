@@ -383,6 +383,8 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("DELETE /gate/held/{id}", s.requireScope(config.ScopeOperate, s.handleCancelHeldJob))
 	mux.HandleFunc("GET /gate/decisions/pace", s.requireScope(config.ScopeRead, s.handleGatePaceSummary))
 	mux.HandleFunc("GET /gate/decisions", s.requireScope(config.ScopeRead, s.handleListGateDecisions))
+	mux.HandleFunc("GET /plan/dry-run", s.requireScope(config.ScopeRead, s.handlePlanDryRun))
+	mux.HandleFunc("POST /plan/dry-run", s.requireScope(config.ScopeRead, s.handlePlanDryRun))
 	mux.HandleFunc("GET /agents", s.requireScope(config.ScopeRead, s.handleGetAgents))
 	mux.HandleFunc("GET /agents/events", s.requireScope(config.ScopeRead, s.handleListAgentEvents))
 	mux.HandleFunc("POST /agents/check", s.requireScope(config.ScopeOperate, s.handleCheckAgents))

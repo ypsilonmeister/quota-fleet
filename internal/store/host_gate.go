@@ -132,10 +132,14 @@ func (h HostGateState) recovered(now time.Time) bool {
 }
 
 func (s *Store) hostGateReason(h HostGateState, failures int, repair bool, now time.Time, report bool) (string, int64) {
-	if reason, at := s.prepareGateReason(h, failures, repair, now); reason != "" {
+	return hostGateReasonWith(h, failures, repair, now, report, s.HostGateMode(), s.PrepareRetryEnabled())
+}
+
+func hostGateReasonWith(h HostGateState, failures int, repair bool, now time.Time, report bool, hostGateMode string, prepareRetry bool) (string, int64) {
+	if reason, at := prepareGateReasonWith(h, failures, repair, now, prepareRetry); reason != "" {
 		return reason, at
 	}
-	if h.Host == "" || (!report && s.HostGateMode() != "enforce") {
+	if h.Host == "" || (!report && hostGateMode != "enforce") {
 		return "", 0
 	}
 	switch {
@@ -152,7 +156,11 @@ func (s *Store) hostGateReason(h HostGateState, failures int, repair bool, now t
 }
 
 func (s *Store) prepareGateReason(h HostGateState, failures int, repair bool, now time.Time) (string, int64) {
-	if s.PrepareRetryEnabled() {
+	return prepareGateReasonWith(h, failures, repair, now, s.PrepareRetryEnabled())
+}
+
+func prepareGateReasonWith(h HostGateState, failures int, repair bool, now time.Time, prepareRetry bool) (string, int64) {
+	if prepareRetry {
 		switch {
 		case repair || failures >= config.HostGatePrepareLimit:
 			return "prepare_review", 0

@@ -106,10 +106,12 @@ type ExplainGateRecord struct {
 
 type explainRead struct {
 	*Store
-	ctx  context.Context
-	tx   *sql.Tx
-	opts ExplainOptions
-	now  time.Time
+	ctx          context.Context
+	tx           *sql.Tx
+	opts         ExplainOptions
+	now          time.Time
+	hostGateMode string
+	prepareRetry bool
 }
 
 func (s *Store) Explain(ctx context.Context, jobID int64, heldID string, opts ExplainOptions) (*ExplainResult, error) {
@@ -123,7 +125,15 @@ func (s *Store) Explain(ctx context.Context, jobID int64, heldID string, opts Ex
 		return nil, err
 	}
 	defer tx.Rollback()
-	read := explainRead{Store: s, ctx: ctx, tx: tx, opts: opts, now: opts.Quota.Now}
+	read := explainRead{
+		Store:        s,
+		ctx:          ctx,
+		tx:           tx,
+		opts:         opts,
+		now:          opts.Quota.Now,
+		hostGateMode: s.HostGateMode(),
+		prepareRetry: s.PrepareRetryEnabled(),
+	}
 	out := &ExplainResult{SchemaVersion: 1, ObservedAt: read.now}
 	if heldID == "" {
 		err = read.job(&out.ExplainSubject, jobID)
@@ -195,6 +205,13 @@ func (r explainRead) job(d *ExplainSubject, id int64) error {
 	if err != nil {
 		return err
 	}
+	if err := r.jobNoHistory(d, job); err != nil {
+		return err
+	}
+	return r.history(d, id, "")
+}
+
+func (r explainRead) jobNoHistory(d *ExplainSubject, job *Job) error {
 	state := safeJobState(job.Status)
 	stage := "lifecycle"
 	switch job.Status {
@@ -206,10 +223,11 @@ func (r explainRead) job(d *ExplainSubject, id int64) error {
 		stage = "terminal"
 	}
 	*d = newExplainSubject(ExplainTarget{Kind: "job", ID: job.ID, State: state, Stage: stage})
-	if err = r.chain(d, job.ChainRunID, job.ChainSeq, nil); err != nil {
+	if err := r.chain(d, job.ChainRunID, job.ChainSeq, nil); err != nil {
 		return err
 	}
 	evidence := ExplainEvidence{Source: "jobs", State: state, ObservedAt: explainTime(job.UpdatedAt)}
+	var err error
 	switch job.Status {
 	case StatusDraft:
 		addExplain(&d.Blockers, "lifecycle", "job_not_queued", "operator_review", evidence)
@@ -230,7 +248,7 @@ func (r explainRead) job(d *ExplainSubject, id int64) error {
 		return err
 	}
 	d.order()
-	return r.history(d, id, "")
+	return nil
 }
 
 func (r explainRead) parent(d *ExplainSubject, id *int64, release bool) error {
@@ -282,24 +300,11 @@ func (r explainRead) held(out *ExplainResult, id string) error {
 	if err != nil {
 		return err
 	}
-	stage := "release"
-	if h.Status == HeldStatusCancelled || h.Status == HeldStatusReleased {
-		stage = "terminal"
-	}
-	state := "unknown"
-	if h.Status.Valid() {
-		state = string(h.Status)
-	}
 	d := &out.ExplainSubject
-	*d = newExplainSubject(ExplainTarget{Kind: "held", ID: h.ID, State: state, Stage: stage, ReleasedJobID: h.ReleasedJobID})
-	if err = r.chain(d, h.ChainRunID, h.ChainSeq, h); err != nil {
+	if err := r.heldNoHistory(d, h); err != nil {
 		return err
 	}
-	if h.ErrorCount > 0 {
-		d.History.ReleaseErrors = &ExplainEvidence{Source: "held_jobs", ObservedAt: explainTime(h.UpdatedAt), Attempts: &h.ErrorCount}
-	}
-	switch h.Status {
-	case HeldStatusReleased:
+	if h.Status == HeldStatusReleased {
 		if h.ReleasedJobID != nil {
 			child := &ExplainSubject{}
 			switch err = r.job(child, *h.ReleasedJobID); {
@@ -313,6 +318,28 @@ func (r explainRead) held(out *ExplainResult, id string) error {
 			addExplain(&d.Unknowns, "lifecycle", "released_job_unknown", "unknown", ExplainEvidence{Source: "held_jobs",
 				JobID: h.ReleasedJobID, ObservedAt: h.ReleasedAt})
 		}
+	}
+	d.order()
+	return r.history(d, 0, h.ID)
+}
+
+func (r explainRead) heldNoHistory(d *ExplainSubject, h *HeldJob) error {
+	stage := "release"
+	if h.Status == HeldStatusCancelled || h.Status == HeldStatusReleased {
+		stage = "terminal"
+	}
+	state := "unknown"
+	if h.Status.Valid() {
+		state = string(h.Status)
+	}
+	*d = newExplainSubject(ExplainTarget{Kind: "held", ID: h.ID, State: state, Stage: stage, ReleasedJobID: h.ReleasedJobID})
+	if err := r.chain(d, h.ChainRunID, h.ChainSeq, h); err != nil {
+		return err
+	}
+	if h.ErrorCount > 0 {
+		d.History.ReleaseErrors = &ExplainEvidence{Source: "held_jobs", ObservedAt: explainTime(h.UpdatedAt), Attempts: &h.ErrorCount}
+	}
+	switch h.Status {
 	case HeldStatusCancelled:
 		addExplain(&d.Observations, "lifecycle", "held_cancelled", "terminal", ExplainEvidence{Source: "held_jobs", ObservedAt: h.CancelledAt})
 	case HeldStatusHeld:
@@ -321,7 +348,7 @@ func (r explainRead) held(out *ExplainResult, id string) error {
 		}
 	}
 	d.order()
-	return r.history(d, 0, h.ID)
+	return nil
 }
 
 func (r explainRead) release(d *ExplainSubject, h *HeldJob) error {
