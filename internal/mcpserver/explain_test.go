@@ -95,7 +95,7 @@ func TestExplainMCPTransportsAndScopes(t *testing.T) {
 					found = tool.Annotations != nil && tool.Annotations.ReadOnlyHint
 				}
 			}
-			if !found || len(res.Tools) != 18 {
+			if !found || len(res.Tools) != 19 {
 				t.Fatalf("tool registration missing or wrong count (%d)", len(res.Tools))
 			}
 			for _, tc := range []struct {

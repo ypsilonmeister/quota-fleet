@@ -87,6 +87,7 @@ type Job struct {
 	ParentID           *int64
 	ClaimedBy          string
 	ClaimedAt          *time.Time
+	CompletedAt        *time.Time
 	Attempts           int
 	ResultText         string
 	LastError          string

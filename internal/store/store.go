@@ -154,6 +154,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate usage columns: %w", err)
 	}
+	if err := ensureJobsColumn(ctx, writeDB, "completed_at", `ALTER TABLE jobs ADD COLUMN completed_at TEXT NULL`); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate jobs.completed_at: %w", err)
+	}
 	if _, err := writeDB.ExecContext(ctx, stateCheckSchemaSQL); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate state checks: %w", err)
@@ -770,9 +774,10 @@ func (s *Store) completeTx(ctx context.Context, conn *sql.Conn, changes *[]statu
 			UPDATE jobs
 			SET status = 'done',
 				result_text = ?,
+				completed_at = ?,
 				updated_at = ?
 			WHERE id = ? AND status = 'claimed' AND claimed_by = ?
-		`, resultText, nowStr, jobID, claimToken)
+		`, resultText, nowStr, nowStr, jobID, claimToken)
 	if err != nil {
 		return err
 	}
@@ -1089,6 +1094,7 @@ func (s *Store) Requeue(ctx context.Context, jobID int64) (*Job, error) {
 				retry_after = NULL,
 				claimed_by = '',
 				claimed_at = NULL,
+				completed_at = NULL,
 				launched_model = '',
 				usage_start = '',
 				usage_end = '',
@@ -1198,6 +1204,7 @@ func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) 
 			SET status = 'queued',
 				claimed_by = '',
 				claimed_at = NULL,
+				completed_at = NULL,
 				launched_model = '',
 				usage_start = '',
 				usage_end = '',
@@ -1696,7 +1703,7 @@ type rowScanner interface {
 const jobColumns = `
 	id, request_id, title, status, agent, host, workdir, worktree_spec, target_ref,
 	instructions, acceptance_criteria, parent_id,
-	claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
+	claimed_by, claimed_at, completed_at, attempts, result_text, last_error, delivered_at,
 	created_at, updated_at, model, launched_model, pool, alt_pools, session_id, session_source, session_endpoint, session_account, created_by,
 	selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
 	effort, chain_run_id, chain_seq,
@@ -1731,6 +1738,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		worktreeSpecStr string
 		parentID        sql.NullInt64
 		claimedAt       sql.NullString
+		completedAt     sql.NullString
 		deliveredAt     sql.NullString
 		createdAt       string
 		updatedAt       string
@@ -1745,7 +1753,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&j.ID, &j.RequestID, &j.Title, &statusStr,
 		&j.Agent, &j.Host, &j.Workdir, &worktreeSpecStr, &j.TargetRef,
 		&j.Instructions, &j.AcceptanceCriteria, &parentID,
-		&j.ClaimedBy, &claimedAt, &j.Attempts, &j.ResultText, &j.LastError, &deliveredAt,
+		&j.ClaimedBy, &claimedAt, &completedAt, &j.Attempts, &j.ResultText, &j.LastError, &deliveredAt,
 		&createdAt, &updatedAt, &j.Model, &j.LaunchedModel, &j.Pool, &altPoolsStr, &j.SessionID, &j.SessionSource, &j.SessionEndpoint, &j.SessionAccount, &j.CreatedBy,
 		&j.SelectedAgent, &j.SelectedModel, &j.SelectedPool, &j.SelectionReason, &j.SelectionMode,
 		&j.Effort, &chainRunID, &chainSeq,
@@ -1769,6 +1777,13 @@ func scanJob(s rowScanner) (*Job, error) {
 			return nil, fmt.Errorf("parse claimed_at: %w", err)
 		}
 		j.ClaimedAt = &t
+	}
+	if completedAt.Valid {
+		t, err := parseTime(completedAt.String)
+		if err != nil {
+			return nil, fmt.Errorf("parse completed_at: %w", err)
+		}
+		j.CompletedAt = &t
 	}
 	if retryAfter.Valid {
 		t, err := parseTime(retryAfter.String)

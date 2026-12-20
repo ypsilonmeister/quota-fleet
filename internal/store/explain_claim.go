@@ -73,20 +73,20 @@ func (r explainRead) hostReasons(d *ExplainSubject, dst *[]ExplainReason, j *Job
 		}
 	}
 	e.Attempts, e.Repair = &failures, &repair
-	prep, _ := r.prepareGateReason(h, failures, repair, r.now)
+	prep, _ := prepareGateReasonWith(h, failures, repair, r.now, r.prepareRetry)
 	if prep == "prepare_review" {
 		evidence := e
 		evidence.Source, evidence.ObservedAt = "host_gate_preparations", nil
 		addExplain(dst, "claim", prep, "operator_review", evidence)
 	}
-	backoff := r.PrepareRetryEnabled() && h.BackoffUntil > r.now.Unix()
+	backoff := r.prepareRetry && h.BackoffUntil > r.now.Unix()
 	if backoff {
 		evidence := e
 		evidence.ObservedAt, evidence.NotBefore = explainUnix(h.BackoffAt), explainUnix(h.BackoffUntil)
 		addExplain(dst, "claim", "prepare_backoff", "wait_dependency", evidence)
 	}
 
-	mode := r.HostGateMode()
+	mode := r.hostGateMode
 	if h.Host == "" {
 		if j.Host != "" {
 			unknown := &d.Unknowns

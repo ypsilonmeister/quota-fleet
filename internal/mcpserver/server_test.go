@@ -118,6 +118,7 @@ func TestToolsListSmoke(t *testing.T) {
 		"list_held",
 		"list_jobs",
 		"mark_delivered",
+		"plan_dry_run",
 		"release_held",
 		"requeue_job",
 	}

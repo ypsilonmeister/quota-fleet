@@ -153,61 +153,37 @@ func (a *Admission) LoadSnapshot() (*quota.Snapshot, error) {
 	return quota.LoadUsageFileWithFormat(a.usageFile, a.usageFormat)
 }
 
+// Policy returns the immutable admission policy snapshot.
+func (a *Admission) Policy() Policy {
+	return Policy{
+		GateMode:     a.gateMode,
+		SelectorMode: a.selectorMode,
+		UsageFormat:  a.usageFormat,
+		StaleAfter:   a.staleAfter,
+		Pace:         a.pace,
+		Pools:        a.pools,
+	}
+}
+
 // ResolvePool returns the explicit pool or the pool whose applies_to matches agent/model.
 func (a *Admission) ResolvePool(agent, model, pool string) string {
-	reqPool := strings.TrimSpace(pool)
-	if reqPool == "" {
-		reqPool = quota.ResolvePoolByAppliesTo(a.pools, agent, model)
-	}
-	return reqPool
+	return a.Policy().resolvePool(agent, model, pool)
 }
 
 // ValidateRequest checks role and weight when the Selector is on.
 func (a *Admission) ValidateRequest(req Request) error {
-	if a.selectorMode != config.SelectorModeOff && !selector.ValidRole(strings.TrimSpace(req.Role)) {
-		return fmt.Errorf("%w: role %q is not supported (implement|review|judge|fix|publish|misc)", store.ErrInvalidInput, req.Role)
-	}
-	if a.selectorMode != config.SelectorModeOff && !selector.ValidWeight(strings.TrimSpace(req.Weight)) {
-		return fmt.Errorf("%w: weight %q is not supported (light|standard|heavy)", store.ErrInvalidInput, req.Weight)
-	}
-	return nil
+	return a.Policy().validateRequest(req)
 }
 
 // ValidateExplicitPools verifies that explicitly specified pool and alt_pools are defined in
 // fleet.yaml before the Selector runs when usage_format=v1 and gate_mode=enforce (§4.2.A.1).
 // In dry-run, off, or legacy mode, it returns nil.
 func (a *Admission) ValidateExplicitPools(pool string, altPools []string) error {
-	if a.usageFormat != config.UsageFormatV1 || a.gateMode != config.GateModeEnforce {
-		return nil
-	}
-	missing := a.findUndefinedPools(pool, altPools)
-	if len(missing) > 0 {
-		return fmt.Errorf("%w: unknown_pool: %s", store.ErrInvalidInput, strings.Join(missing, ", "))
-	}
-	return nil
+	return a.Policy().validateExplicitPools(pool, altPools)
 }
 
 func (a *Admission) findUndefinedPools(primary string, altPools []string) []string {
-	seen := make(map[string]struct{})
-	var missing []string
-	check := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return
-		}
-		if _, ok := seen[p]; ok {
-			return
-		}
-		seen[p] = struct{}{}
-		if _, defined := a.pools[p]; !defined {
-			missing = append(missing, p)
-		}
-	}
-	check(primary)
-	for _, alt := range altPools {
-		check(alt)
-	}
-	return missing
+	return a.Policy().findUndefinedPools(primary, altPools)
 }
 
 func reviewCandidate(parent *store.Job) (*selector.Candidate, error) {
@@ -236,21 +212,7 @@ func (a *Admission) ValidateReview(params *store.CreateJobParams, parent *store.
 }
 
 func (a *Admission) checkReview(params *store.CreateJobParams, parent *store.Job, reviewOf *selector.Candidate) error {
-	if reviewOf == nil {
-		return nil
-	}
-	if a.checkModelLaunch != nil {
-		if parent.Status != store.StatusDone && parent.Status != store.StatusClaimed {
-			if err := a.checkModelLaunch(parent); err != nil {
-				return fmt.Errorf("%w: review lineage unknown: preceding job: %v", store.ErrInvalidInput, err)
-			}
-		}
-		reviewJob := &store.Job{Agent: params.Agent, Model: params.Model, Host: params.Host, SessionID: params.SessionID}
-		if err := a.checkModelLaunch(reviewJob); err != nil {
-			return fmt.Errorf("%w: review lineage unknown: review: %v", store.ErrInvalidInput, err)
-		}
-	}
-	return nil
+	return checkReviewWith(a.checkModelLaunch, params, parent, reviewOf)
 }
 
 // Select runs the Selector in front of the Gate (docs/19). Explicit agent/model/pool
@@ -258,6 +220,7 @@ func (a *Admission) checkReview(params *store.CreateJobParams, parent *store.Job
 // the selection (record mode fills them with the documented defaults instead).
 // params.Pool must already hold ResolvePool's result.
 func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, req Request, usage *Usage) error {
+	policy := a.Policy()
 	parent := req.ReviewOf
 	if parent == nil && a.selectorMode == config.SelectorModeApply && strings.TrimSpace(req.Role) == selector.RoleReview && req.Params.ParentID != nil && a.getJob != nil {
 		var err error
@@ -266,55 +229,33 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 			return err
 		}
 	}
-	reviewOf, parentLaunchErr := reviewCandidate(parent)
-	checkReview := func() error { return a.checkReview(params, parent, reviewOf) }
-	if parentLaunchErr != nil {
-		return parentLaunchErr
-	}
-	if a.selectorMode == config.SelectorModeOff {
-		return checkReview()
-	}
 	agent := strings.TrimSpace(req.Params.Agent)
 	model := strings.TrimSpace(req.Params.Model)
-	explicitPool := strings.TrimSpace(req.Params.Pool)
-	resolve := func(ag, m string) string { return quota.ResolvePoolByAppliesTo(a.pools, ag, m) }
-
-	if agent != "" && model != "" {
-		if params.Pool == "" {
-			// Known table pair: fill the pool so the Gate sees it (apply mode only fills).
-			if p := selector.PoolFor(agent, model); p != "" && a.selectorMode == config.SelectorModeApply {
-				params.Pool = p
-			}
-		}
-		params.SelectedAgent, params.SelectedModel, params.SelectedPool = agent, model, params.Pool
-		params.SelectionMode = selector.ModeExplicit
-		params.SelectionReason = "agent and model explicitly specified; selector not consulted"
-		return checkReview()
+	in := DecideInput{
+		Policy:           policy,
+		Now:              a.now(),
+		Request:          req,
+		Parent:           parent,
+		CheckModelLaunch: a.checkModelLaunch,
 	}
 
-	reqAgent, reqModel := agent, model // what the client sent; record mode executes with these + defaults
-	var parentNote string
-	var parentJob selector.Candidate // the followed parent, with the pool it actually runs on
-	parentFollowed := false
-	if strings.TrimSpace(req.Role) == selector.RoleFix && req.Params.ParentID != nil && agent == "" && model == "" && a.getJob != nil {
+	if a.selectorMode == config.SelectorModeOff || (agent != "" && model != "") {
+		_, _, err := SelectPure(in, params)
+		return err
+	}
+
+	if parent == nil && strings.TrimSpace(req.Role) == selector.RoleFix && req.Params.ParentID != nil && agent == "" && model == "" && a.getJob != nil {
 		// docs/10 §4: fix runs on the same implementer as the parent job.
-		if parent, err := a.getJob(ctx, *req.Params.ParentID); err == nil && parent.Agent != "" {
-			agent, model = parent.Agent, parent.Model
-			parentNote = fmt.Sprintf("fix follows parent job #%d (%s/%s); ", parent.ID, agent, model)
-			parentFollowed = true
-			parentJob = selector.Candidate{Agent: parent.Agent, Model: parent.Model, Pool: parent.Pool}
-			if parentJob.Pool == "" {
-				parentJob.Pool = resolve(parent.Agent, parent.Model)
-			}
-			if parentJob.Pool == "" {
-				parentJob.Pool = selector.PoolFor(parent.Agent, parent.Model)
-			}
+		if p, err := a.getJob(ctx, *req.Params.ParentID); err == nil && p.Agent != "" {
+			in.Parent = p
 		}
 	}
 
 	snap, snapErr := usage.Get()
+	in.Snapshot = snap
+	in.SnapshotErr = snapErr
 	evalOpts := quota.EvalOptions{
-		Now:        a.now(),
+		Now:        in.Now,
 		StaleAfter: a.staleAfter,
 		Pools:      a.pools,
 		Format:     a.usageFormat,
@@ -327,93 +268,25 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 		if err := a.store.LoadCooldowns(ctx, cooldownSnapshot, &evalOpts); err != nil && a.logger != nil {
 			a.logger.Printf("selector cooldown state: %v", err)
 		}
+		in.Cooldowns = evalOpts.Cooldowns
 	}
 
-	var paceLoad map[string]int
+	parentFollowed := strings.TrimSpace(req.Role) == selector.RoleFix && req.Params.ParentID != nil && agent == "" && model == "" && in.Parent != nil && in.Parent.Agent != ""
 	if a.pace.ShadowEnabled() && !parentFollowed && req.Params.SessionID == "" && snap != nil && snapErr == nil && a.store != nil {
 		var err error
-		paceLoad, err = a.store.ActivePoolLoads(ctx)
+		in.SelectorPaceLoad, err = a.store.ActivePoolLoads(ctx)
 		if err != nil && a.logger != nil {
 			a.logger.Printf("selector pace shadow load: %v", err)
 		}
 	}
-	role, weight := strings.TrimSpace(req.Role), strings.TrimSpace(req.Weight)
-	var reviewFilter *selector.Candidate
-	if a.selectorMode == config.SelectorModeApply {
-		reviewFilter = reviewOf
-	}
-	res := selector.Select(selector.Input{
-		ReviewOf:    reviewFilter,
-		Pace:        a.pace,
-		PaceLoad:    paceLoad,
-		Role:        role,
-		Weight:      weight,
-		Agent:       agent,
-		Model:       model,
-		Pool:        explicitPool,
-		Usage:       snap,
-		UsageErr:    snapErr,
-		Eval:        evalOpts,
-		ResolvePool: resolve,
-	})
-	if res.ReviewBlocked {
-		return fmt.Errorf("%w: %s", store.ErrInvalidInput, res.Reason)
-	}
-	if parentFollowed && !res.Abstain && snap != nil {
-		if ev := quota.EvaluatePool(parentJob.Pool, snap, evalOpts); ev.Status == quota.PoolExhausted {
-			if alt, ok := selector.SwitchTarget(selector.RoleFix, strings.TrimSpace(req.Weight), parentJob, snap, evalOpts); ok {
-				parentNote += fmt.Sprintf("parent pool %s is exhausted and pool %s is healthy: proposing a switch to another line %s/%s (docs/10 §4); ", parentJob.Pool, alt.Pool, alt.Agent, alt.Model)
-			}
-		}
-	}
-	if parentFollowed && res.Abstain {
-		parentNote = fmt.Sprintf("parent job target %s/%s not followed; ", agent, model)
-	}
-	params.SelectedAgent, params.SelectedModel, params.SelectedPool = res.Agent, res.Model, res.Pool
-	params.SelectionReason = parentNote + res.Reason
-	if res.PaceDiff != "" && a.logger != nil {
+
+	res, _, err := SelectPure(in, params)
+	if res != nil && res.PaceDiff != "" && a.logger != nil {
+		role, weight := strings.TrimSpace(req.Role), strings.TrimSpace(req.Weight)
 		a.logger.Printf("INFO: selector request_id=%s role=%s weight=%s selector_mode=%s %s",
 			params.RequestID, cmp.Or(role, selector.RoleImplement), cmp.Or(weight, selector.WeightStandard), a.selectorMode, res.PaceDiff)
 	}
-	if a.selectorMode == config.SelectorModeRecord && res.Shadow != nil {
-		params.SelectedAgent, params.SelectedModel, params.SelectedPool = res.Shadow.Agent, res.Shadow.Model, res.Shadow.Pool
-	}
-
-	if a.selectorMode == config.SelectorModeApply && !res.Abstain {
-		params.SelectionMode = selector.ModeApplied
-		if reqAgent == "" {
-			params.Agent = res.Agent
-		}
-		if reqModel == "" {
-			params.Model = res.Model
-		}
-		if explicitPool == "" && res.Pool != "" {
-			params.Pool = res.Pool
-		}
-		return checkReview()
-	}
-
-	def := selector.Defaults(reqAgent, reqModel, explicitPool, resolve)
-	if reqAgent == "" {
-		params.Agent = def.Agent
-	}
-	if reqModel == "" {
-		params.Model = def.Model
-	}
-	if explicitPool == "" {
-		params.Pool = def.Pool
-	}
-	if res.Abstain {
-		params.SelectionMode = selector.ModeAbstained
-		params.SelectionReason += fmt.Sprintf("; registered with %s %s %s",
-			executedField("agent", params.Agent, reqAgent),
-			executedField("model", params.Model, reqModel),
-			executedField("pool", params.Pool, explicitPool))
-		return checkReview()
-	}
-	params.SelectionMode = selector.ModeRecorded
-	params.SelectionReason += fmt.Sprintf("; record mode executes with defaults %s/%s on pool %s", params.Agent, params.Model, params.Pool)
-	return checkReview()
+	return err
 }
 
 func executedField(name, executed, requested string) string {
@@ -439,8 +312,9 @@ func (a *Admission) EvaluateAgentChange(ctx context.Context, primary string, alt
 }
 
 func (a *Admission) evaluateGate(primaryPool string, altPools []string, usage *Usage, held, reassign bool) (quota.GateEvaluation, error) {
+	now := a.now()
 	opts := (quota.EvalOptions{
-		Now:        a.now(),
+		Now:        now,
 		StaleAfter: a.staleAfter,
 		Pools:      a.pools,
 		Format:     a.usageFormat,
@@ -460,66 +334,67 @@ func (a *Admission) evaluateGate(primaryPool string, altPools []string, usage *U
 		return a.store.RecoverCooldowns(usage.ctx, snap, &opts)
 	}
 
+	in := DecideInput{
+		Policy:    a.Policy(),
+		Now:       now,
+		Cooldowns: opts.Cooldowns,
+		Held:      held,
+		Reassign:  reassign,
+	}
+
 	if !held && a.usageFormat == config.UsageFormatV1 && len(a.findUndefinedPools(primaryPool, altPools)) > 0 {
-		return quota.EvaluateGate(primaryPool, altPools, nil, opts), nil
+		eval, _ := EvaluateGatePure(in, primaryPool, altPools)
+		return eval, nil
 	}
 	if primaryPool == "" && len(altPools) == 0 {
-		return quota.EvaluateGate(primaryPool, altPools, nil, opts), nil
+		eval, _ := EvaluateGatePure(in, primaryPool, altPools)
+		return eval, nil
 	}
 	// During reassignment a blocked unmeasured primary can fall back to a measured pool.
 	if cfg := a.pools[primaryPool]; primaryPool != "" && cfg.Unmeasured &&
 		(!reassign || opts.Cooldowns[primaryPool].Pool == "") &&
 		quota.EvaluatePool(primaryPool, nil, opts).Status == quota.PoolUnmeasured {
-		return quota.EvaluateGate(primaryPool, altPools, nil, opts), nil
+		eval, _ := EvaluateGatePure(in, primaryPool, altPools)
+		return eval, nil
 	}
 	if quota.AllCandidatesUnmeasured(primaryPool, altPools, a.pools) {
-		return quota.EvaluateGate(primaryPool, altPools, nil, opts), nil
+		eval, _ := EvaluateGatePure(in, primaryPool, altPools)
+		return eval, nil
 	}
 
 	snap, err := usage.Get()
+	in.Snapshot = snap
+	in.SnapshotErr = err
 	if err != nil {
-		eval := quota.EvaluateGate(primaryPool, altPools, nil, opts)
-		if a.usageFormat == config.UsageFormatV1 {
-			if eval.Decision == quota.DecisionUnknown {
-				eval.Reason = quota.ReasonSnapshotError
-				eval.Detail = err.Error()
-			}
-		} else if !eval.Bypassed && eval.BlockedBy != "cooldown" {
-			eval.Decision = quota.DecisionUnknown
-			eval.Reason = fmt.Sprintf("%s: %v", quota.ReasonSnapshotError, err)
-		}
+		eval, _ := EvaluateGatePure(in, primaryPool, altPools)
 		return eval, err
 	}
 	if err := recoverCooldowns(snap); err != nil {
 		return stateUnavailable, err
 	}
-	eval := quota.EvaluateGate(primaryPool, altPools, snap, opts)
+	in.Cooldowns = opts.Cooldowns
+
+	if a.pace.ShadowEnabled() && snap != nil && a.store != nil {
+		load, loadErr := a.store.ActivePoolLoadsExcluding(usage.ctx, usage.paceExcludedJobID)
+		if loadErr != nil {
+			if a.logger != nil {
+				a.logger.Printf("gate admission pace shadow load: %v", loadErr)
+			}
+		} else {
+			in.GatePaceLoad = load
+		}
+	}
+	eval, ranking := EvaluateGatePure(in, primaryPool, altPools)
 	if a.usageFormat != config.UsageFormatV1 && a.logger != nil {
 		if diffs := quota.CompareLegacyWithV1(primaryPool, altPools, snap, opts, eval); len(diffs) > 0 {
 			a.logger.Printf("INFO: legacy_compat_diff pool=%s alt=%v: %s", primaryPool, altPools, strings.Join(diffs, "; "))
 		}
 	}
-	if eval.Decision == quota.DecisionWouldPass && !eval.Bypassed && a.pace.ShadowEnabled() && snap != nil && a.store != nil {
-		load, err := a.store.ActivePoolLoadsExcluding(usage.ctx, usage.paceExcludedJobID)
-		if err != nil {
-			if a.logger != nil {
-				a.logger.Printf("gate admission pace shadow load: %v", err)
-			}
-			return eval, nil
-		}
-		ranking := quota.RankHealthy(eval.Pools, opts, a.pace, load)
-		if ranking.Index >= 0 {
-			shadowPool := eval.Pools[ranking.Index].Pool
+	if ranking != nil && ranking.Index >= 0 && a.logger != nil {
+		shadowPool := eval.Pools[ranking.Index].Pool
+		if shadowPool != eval.SelectedPool {
 			comparison := ranking.Describe(eval.SelectedPool, shadowPool)
-			if eval.Reason == "" {
-				eval.Reason = comparison
-			} else {
-				eval.Reason = quota.FormatDecisionReason(eval) + "; " + comparison
-				eval.Detail = ""
-			}
-			if shadowPool != eval.SelectedPool && a.logger != nil {
-				a.logger.Printf("INFO: gate admission pool=%s alt=%v: %s", eval.RequestedPool, eval.AltPools, comparison)
-			}
+			a.logger.Printf("INFO: gate admission pool=%s alt=%v: %s", eval.RequestedPool, eval.AltPools, comparison)
 		}
 	}
 	return eval, nil
