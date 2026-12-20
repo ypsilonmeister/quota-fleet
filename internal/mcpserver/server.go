@@ -18,7 +18,7 @@ type Options struct {
 	Version    string
 }
 
-// NewServer creates an MCP server wired to the quota-fleet HTTP API with the 18 tools defined in docs/07 §2-2.
+// NewServer creates an MCP server wired to the quota-fleet HTTP API with the 19 tools defined in docs/07 §2-2 and docs/27-plan-dry-run.md.
 func NewServer(opts Options) (*mcp.Server, error) {
 	client, err := NewClient(opts.APIURL, opts.Token, opts.HTTPClient)
 	if err != nil {
@@ -28,7 +28,7 @@ func NewServer(opts Options) (*mcp.Server, error) {
 }
 
 // newServerWithClient builds the MCP server for client. It is the single place the
-// 18 tools are registered, shared by the stdio and Streamable HTTP transports.
+// 19 tools are registered, shared by the stdio and Streamable HTTP transports.
 func newServerWithClient(client *Client, version string) *mcp.Server {
 	version = strings.TrimSpace(version)
 	if version == "" {

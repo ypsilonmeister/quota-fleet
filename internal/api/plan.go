@@ -142,6 +142,9 @@ func (s *Server) executePlanDryRun(r *http.Request, historyLimit int, candidates
 		MaxClaimed:  s.maxClaimed,
 		Pace:        policy.Pace,
 	}, func(pr *store.PlanReader) error {
+		if s.planAfterFirstReadHook != nil {
+			s.planAfterFirstReadHook()
+		}
 		cdOpts := evalOpts
 		cdOpts.Now = pr.ObservedAt()
 		if err := pr.Cooldowns(&cdOpts); err != nil {
@@ -258,10 +261,6 @@ func (s *Server) executePlanDryRun(r *http.Request, historyLimit int, candidates
 			}
 			if pureOut.GateEval != nil {
 				ev := pureOut.GateEval
-				pools := ev.Pools
-				if pools == nil {
-					pools = []quota.PoolEvaluation{}
-				}
 				cr.Gate = &store.PlanCandidateGate{
 					Mode:         policy.GateMode,
 					Decision:     string(ev.Decision),
@@ -269,7 +268,7 @@ func (s *Server) executePlanDryRun(r *http.Request, historyLimit int, candidates
 					BlockedBy:    ev.BlockedBy,
 					Bypassed:     ev.Bypassed,
 					MeasuredAt:   ev.MeasuredAt,
-					Pools:        pools,
+					Pools:        store.ProjectCandidatePoolEvaluations(ev.Pools),
 				}
 			}
 			if len(pureOut.RecoveredCooldownPools) > 0 {

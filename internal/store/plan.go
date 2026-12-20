@@ -249,13 +249,106 @@ type PlanCandidateSelector struct {
 }
 
 type PlanCandidateGate struct {
-	Mode         string                `json:"mode"`
-	Decision     string                `json:"decision"`
-	SelectedPool string                `json:"selected_pool"`
-	BlockedBy    string                `json:"blocked_by"`
-	Bypassed     bool                  `json:"bypassed"`
-	MeasuredAt   *time.Time            `json:"measured_at"`
-	Pools        []quota.PoolEvaluation `json:"pools"`
+	Mode         string                        `json:"mode"`
+	Decision     string                        `json:"decision"`
+	SelectedPool string                        `json:"selected_pool"`
+	BlockedBy    string                        `json:"blocked_by"`
+	Bypassed     bool                          `json:"bypassed"`
+	MeasuredAt   *time.Time                    `json:"measured_at"`
+	Pools        []PlanCandidatePoolEvaluation `json:"pools"`
+}
+
+// PlanCandidatePoolEvaluation is the JSON-safe projection of quota.PoolEvaluation for
+// plan --dry-run candidates. Unlike raw quota.PoolSnapshot, WeeklyRemainingPercent is
+// nullable so absent measurements (WeeklyAbsent) serialize as null rather than 0.
+type PlanCandidatePoolEvaluation struct {
+	Pool       string                     `json:"pool"`
+	Status     string                     `json:"status"`
+	BlockedBy  string                     `json:"blocked_by,omitempty"`
+	Reason     string                     `json:"reason,omitempty"`
+	Detail     string                     `json:"detail,omitempty"`
+	PoolError  string                     `json:"pool_error,omitempty"`
+	AgeSeconds *int64                     `json:"age_seconds,omitempty"`
+	Unmeasured bool                       `json:"unmeasured,omitempty"`
+	Cooldown   *PlanCooldown              `json:"cooldown,omitempty"`
+	Snapshot   *PlanCandidatePoolSnapshot `json:"snapshot,omitempty"`
+}
+
+// PlanCandidatePoolSnapshot projects quota.PoolSnapshot with nullable remaining percentages.
+type PlanCandidatePoolSnapshot struct {
+	Status                 string     `json:"status,omitempty"`
+	Error                  string     `json:"error,omitempty"`
+	WeeklyRemainingPercent *int       `json:"weekly_remaining_percent"`
+	WeeklyResetAt          *time.Time `json:"weekly_reset_at"`
+	WeeklyResetAtApprox    bool       `json:"weekly_reset_at_approx,omitempty"`
+	ShortApplicable        *bool      `json:"short_applicable,omitempty"`
+	ShortRemainingPercent  *int       `json:"short_remaining_percent"`
+	ShortResetAt           *time.Time `json:"short_reset_at"`
+	ShortResetAtApprox     bool       `json:"short_reset_at_approx,omitempty"`
+	ShortWindow            string     `json:"short_window,omitempty"`
+	MeasuredAt             *time.Time `json:"measured_at,omitempty"`
+	ServiceStale           bool       `json:"service_stale,omitempty"`
+}
+
+// ProjectCandidatePoolEvaluations converts quota.PoolEvaluation values into JSON-safe
+// plan candidate pool evaluations where absent weekly values become null.
+func ProjectCandidatePoolEvaluations(evals []quota.PoolEvaluation) []PlanCandidatePoolEvaluation {
+	out := make([]PlanCandidatePoolEvaluation, 0, len(evals))
+	for _, ev := range evals {
+		pe := PlanCandidatePoolEvaluation{
+			Pool:       ev.Pool,
+			Status:     string(ev.Status),
+			BlockedBy:  ev.BlockedBy,
+			Reason:     ev.Reason,
+			Detail:     ev.Detail,
+			PoolError:  quota.SanitizeCollectorError(ev.PoolError),
+			AgeSeconds: ev.AgeSeconds,
+			Unmeasured: ev.Unmeasured,
+		}
+		if ev.Reason == quota.ReasonCollectorError && pe.Detail != "" {
+			pe.Detail = quota.SanitizeCollectorError(pe.Detail)
+		}
+		if ev.Cooldown != nil {
+			pe.Cooldown = &PlanCooldown{
+				ActiveUntil: ev.Cooldown.ActiveUntil.UTC(),
+				TriggeredAt: ev.Cooldown.TriggeredAt.UTC(),
+			}
+		}
+		if ev.Snapshot != nil {
+			ps := &PlanCandidatePoolSnapshot{
+				Status:              ev.Snapshot.Status,
+				Error:               quota.SanitizeCollectorError(ev.Snapshot.Error),
+				WeeklyResetAtApprox: ev.Snapshot.WeeklyResetAtApprox,
+				ShortApplicable:     ev.Snapshot.ShortApplicable,
+				ShortResetAtApprox:  ev.Snapshot.ShortResetAtApprox,
+				ShortWindow:         ev.Snapshot.ShortWindow,
+				ServiceStale:        ev.Snapshot.ServiceStale,
+			}
+			if !ev.Snapshot.WeeklyAbsent {
+				w := ev.Snapshot.WeeklyRemainingPercent
+				ps.WeeklyRemainingPercent = &w
+			}
+			if ev.Snapshot.WeeklyResetAt != nil {
+				t := ev.Snapshot.WeeklyResetAt.UTC()
+				ps.WeeklyResetAt = &t
+			}
+			if ev.Snapshot.ShortRemainingPercent != nil {
+				sh := *ev.Snapshot.ShortRemainingPercent
+				ps.ShortRemainingPercent = &sh
+			}
+			if ev.Snapshot.ShortResetAt != nil {
+				t := ev.Snapshot.ShortResetAt.UTC()
+				ps.ShortResetAt = &t
+			}
+			if !ev.Snapshot.MeasuredAt.IsZero() {
+				t := ev.Snapshot.MeasuredAt.UTC()
+				ps.MeasuredAt = &t
+			}
+			pe.Snapshot = ps
+		}
+		out = append(out, pe)
+	}
+	return out
 }
 
 // PlanReadOptions configures a single read-only snapshot for plan --dry-run.
@@ -296,6 +389,12 @@ func (s *Store) WithPlanRead(ctx context.Context, opts PlanReadOptions, fn func(
 		return err
 	}
 	defer tx.Rollback()
+
+	// Pin the SQLite WAL read snapshot immediately so every query in fn observes the same state.
+	var snapPin int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master LIMIT 1`).Scan(&snapPin); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 
 	r := &PlanReader{
 		store:        s,
@@ -687,7 +786,7 @@ func (r *PlanReader) BuildFacts(cooldowns map[string]quota.CooldownState, active
 			}
 			pp.ShortResetAtApprox = ev.Snapshot.ShortResetAtApprox
 		}
-		if c, ok := cooldowns[name]; ok {
+		if c, ok := cooldowns[name]; ok && c.Active(r.observedAt) {
 			recPending := false
 			if snap != nil && r.opts.SnapshotErr == nil {
 				recEv := quota.EvaluatePool(c.Pool, snap, evalOptsRec)

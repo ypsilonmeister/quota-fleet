@@ -282,3 +282,124 @@ func TestDecidePureReviewLineageAndModes(t *testing.T) {
 		}
 	}
 }
+
+func TestDecidePureCooldownRecoveryScopingAndExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 20, 1, 10, 0, 0, time.UTC)
+	snap := testSnapshot(now, 80, 60)
+	pools := testPools()
+	policy := Policy{
+		GateMode:     config.GateModeEnforce,
+		SelectorMode: config.SelectorModeApply,
+		UsageFormat:  quota.FormatV1,
+		StaleAfter:   45 * time.Minute,
+		Pools:        pools,
+	}
+
+	activeCD := map[string]quota.CooldownState{
+		"codex": {
+			Pool:        "codex",
+			TriggeredAt: now.Add(-5 * time.Minute),
+			ActiveUntil: now.Add(10 * time.Minute),
+		},
+	}
+
+	// Unrelated claude-only candidate must not receive codex cooldown recovery uncertainty.
+	claudeOut := DecidePure(DecideInput{
+		Policy:    policy,
+		Now:       now,
+		Snapshot:  snap,
+		Cooldowns: activeCD,
+		Request: Request{
+			Params: store.CreateJobParams{
+				Agent: "claude",
+				Model: "claude-sonnet-5-5",
+				Pool:  "claude",
+			},
+		},
+	})
+	if claudeOut.Decision.Kind != KindCreate {
+		t.Fatalf("expected claude create, got %s", claudeOut.Decision.Kind)
+	}
+	if len(claudeOut.RecoveredCooldownPools) != 0 {
+		t.Fatalf("expected no recovered cooldown pools for unrelated claude candidate, got %v", claudeOut.RecoveredCooldownPools)
+	}
+
+	// Affected codex-only candidate must report codex.
+	codexOut := DecidePure(DecideInput{
+		Policy:    policy,
+		Now:       now,
+		Snapshot:  snap,
+		Cooldowns: activeCD,
+		Request: Request{
+			Params: store.CreateJobParams{
+				Agent: "codex",
+				Model: "gpt-6.2-sol",
+				Pool:  "codex",
+			},
+		},
+	})
+	if codexOut.Decision.Kind != KindCreate {
+		t.Fatalf("expected codex create, got %s", codexOut.Decision.Kind)
+	}
+	if len(codexOut.RecoveredCooldownPools) != 1 || codexOut.RecoveredCooldownPools[0] != "codex" {
+		t.Fatalf("expected recovered cooldown [codex] for codex candidate, got %v", codexOut.RecoveredCooldownPools)
+	}
+
+	// Selector-driven candidate consulting codex must report codex.
+	selOut := DecidePure(DecideInput{
+		Policy:    policy,
+		Now:       now,
+		Snapshot:  snap,
+		Cooldowns: activeCD,
+		Request:   Request{Role: "implement", Weight: "standard"},
+	})
+	if selOut.Decision.Kind != KindCreate {
+		t.Fatalf("expected selector create, got %s", selOut.Decision.Kind)
+	}
+	if len(selOut.RecoveredCooldownPools) != 1 || selOut.RecoveredCooldownPools[0] != "codex" {
+		t.Fatalf("expected recovered cooldown [codex] for selector-driven candidate, got %v", selOut.RecoveredCooldownPools)
+	}
+
+	// Rejected candidate (unknown pool) before selector/gate must report no recovered cooldowns.
+	rejOut := DecidePure(DecideInput{
+		Policy:    policy,
+		Now:       now,
+		Snapshot:  snap,
+		Cooldowns: activeCD,
+		Request:   Request{Params: store.CreateJobParams{Pool: "unknown-pool"}},
+	})
+	if rejOut.Decision.Kind != KindReject {
+		t.Fatalf("expected reject, got %s", rejOut.Decision.Kind)
+	}
+	if len(rejOut.RecoveredCooldownPools) != 0 {
+		t.Fatalf("expected no recovered cooldown pools on pre-validation reject, got %v", rejOut.RecoveredCooldownPools)
+	}
+
+	// Expired uncleared cooldown (ClearedAt == nil, ActiveUntil <= now) must NOT qualify as pending recovery.
+	expiredCD := map[string]quota.CooldownState{
+		"codex": {
+			Pool:        "codex",
+			TriggeredAt: now.Add(-20 * time.Minute),
+			ActiveUntil: now.Add(-1 * time.Minute),
+		},
+	}
+	if got := RecoveredCooldownPools(policy, now, snap, nil, expiredCD); len(got) != 0 {
+		t.Fatalf("expected expired cooldown not to qualify as recovered, got %v", got)
+	}
+	expOut := DecidePure(DecideInput{
+		Policy:    policy,
+		Now:       now,
+		Snapshot:  snap,
+		Cooldowns: expiredCD,
+		Request: Request{
+			Params: store.CreateJobParams{
+				Agent: "codex",
+				Model: "gpt-6.2-sol",
+				Pool:  "codex",
+			},
+		},
+	})
+	if len(expOut.RecoveredCooldownPools) != 0 {
+		t.Fatalf("expected no recovered cooldown pools for expired row, got %v", expOut.RecoveredCooldownPools)
+	}
+}

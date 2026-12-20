@@ -212,7 +212,8 @@ type Server struct {
 	workdirAccess    adapter.WorkdirFileAccessProvider
 	jobLogs          jobLogReads
 
-	explainAutoRelease func() string
+	explainAutoRelease     func() string
+	planAfterFirstReadHook func() // test-only hook invoked after planTx pins its first read
 }
 
 // NewServer constructs an HTTP API server backed by st.

@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/quota"
 )
 
 func openPlanTestStore(t *testing.T) *Store {
@@ -370,5 +373,215 @@ func TestWithPlanReadSingleSnapshotIsolation(t *testing.T) {
 	}
 	if afterCounts.Queued != 2 {
 		t.Fatalf("expected post-commit queued=2, got %d", afterCounts.Queued)
+	}
+}
+
+func TestPlanBuildFactsMatchesStoreExplain(t *testing.T) {
+	ctx := context.Background()
+	st := openPlanTestStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1. Trigger an active cooldown on codex.
+	trig, _, err := st.CreateJob(ctx, CreateJobParams{RequestID: "exp-trig", Title: "trig", Agent: "codex", Model: "m", Pool: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc, _, err := st.Claim(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FailWithCooldown(ctx, tc.ID, tc.ClaimedBy, "rate limit", "rate limit", "quota"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Queued parent job on codex (blocked by cooldown) + waiting child of queued parent.
+	qParent, _, err := st.CreateJob(ctx, CreateJobParams{RequestID: "exp-qparent", Title: "qp", Agent: "codex", Model: "m", Pool: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wChild, _, err := st.CreateJob(ctx, CreateJobParams{RequestID: "exp-wchild", Title: "wc", Agent: "claude", Model: "m", Pool: "claude", ParentID: &qParent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Waiting child whose parent is terminal failed (parent_terminal).
+	wTermChild, _, err := st.CreateJob(ctx, CreateJobParams{RequestID: "exp-wterm", Title: "wt", Agent: "claude", Model: "m", Pool: "claude", ParentID: &qParent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.writeDB.ExecContext(ctx, `UPDATE jobs SET parent_id = ? WHERE id = ?`, trig.ID, wTermChild.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Held job on exhausted claude pool with parent_id pointing to qParent.
+	held, _, err := st.HoldJob(ctx, HoldJobParams{
+		RequestID: "exp-held",
+		Pool:      "claude",
+		Payload: CreateJobParams{
+			RequestID: "exp-held",
+			Title:     "held-job",
+			Agent:     "claude",
+			Model:     "m",
+			Pool:      "claude",
+			ParentID:  &qParent.ID,
+		},
+		Reason: "exhausted",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wReset := now.Add(72 * time.Hour)
+	sReset := now.Add(4 * time.Hour)
+	zero := 0
+	fifty := 50
+	snap := &quota.Snapshot{
+		Format:      quota.FormatV1,
+		GeneratedAt: now,
+		MeasuredAt:  now,
+		Pools: map[string]quota.PoolSnapshot{
+			"codex":  {Status: "ok", WeeklyRemainingPercent: fifty, WeeklyResetAt: &wReset, ShortRemainingPercent: &fifty, ShortResetAt: &sReset, MeasuredAt: now},
+			"claude": {Status: "ok", WeeklyRemainingPercent: zero, WeeklyResetAt: &wReset, ShortRemainingPercent: &zero, ShortResetAt: &sReset, MeasuredAt: now},
+		},
+	}
+
+	evalOpts := quota.EvalOptions{
+		Now:        now,
+		StaleAfter: 45 * time.Minute,
+		Pools:      st.config.Pools,
+		Format:     quota.FormatV1,
+	}
+	explainOpts := ExplainOptions{
+		Quota:       evalOpts,
+		Snapshot:    snap,
+		GateMode:    config.GateModeEnforce,
+		AutoRelease: "disabled",
+		MaxClaimed:  4,
+	}
+
+	var facts PlanFacts
+	if err := st.WithPlanRead(ctx, PlanReadOptions{
+		ObservedAt:  now,
+		Quota:       evalOpts,
+		Snapshot:    snap,
+		GateMode:    config.GateModeEnforce,
+		AutoRelease: "disabled",
+		MaxClaimed:  4,
+	}, func(r *PlanReader) error {
+		cdOpts := evalOpts
+		if err := r.Cooldowns(&cdOpts); err != nil {
+			return err
+		}
+		loads, err := r.ActivePoolLoads(0)
+		if err != nil {
+			return err
+		}
+		facts, _, err = r.BuildFacts(cdOpts.Cooldowns, loads)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, item := range facts.Items {
+		var exp *ExplainResult
+		var err error
+		if item.Kind == "held" {
+			exp, err = st.Explain(ctx, 0, item.ID.(string), explainOpts)
+		} else {
+			exp, err = st.Explain(ctx, item.ID.(int64), "", explainOpts)
+		}
+		if err != nil {
+			t.Fatalf("Explain(%s %v): %v", item.Kind, item.ID, err)
+		}
+		if item.State != exp.Target.State || item.Stage != exp.Target.Stage {
+			t.Errorf("%s %v state/stage mismatch: plan=(%s,%s) explain=(%s,%s)",
+				item.Kind, item.ID, item.State, item.Stage, exp.Target.State, exp.Target.Stage)
+		}
+		if !reflect.DeepEqual(item.Blockers, exp.Blockers) {
+			t.Errorf("%s %v blockers mismatch:\n plan:    %+v\n explain: %+v", item.Kind, item.ID, item.Blockers, exp.Blockers)
+		}
+		if !reflect.DeepEqual(item.Unknowns, exp.Unknowns) {
+			t.Errorf("%s %v unknowns mismatch:\n plan:    %+v\n explain: %+v", item.Kind, item.ID, item.Unknowns, exp.Unknowns)
+		}
+		if !reflect.DeepEqual(item.Observations, exp.Observations) {
+			t.Errorf("%s %v observations mismatch:\n plan:    %+v\n explain: %+v", item.Kind, item.ID, item.Observations, exp.Observations)
+		}
+	}
+
+	// Verify expected IDs appeared (held, wChild, wTermChild, qParent).
+	if len(facts.Items) != 4 {
+		t.Fatalf("expected 4 items, got %d", len(facts.Items))
+	}
+	_ = wChild
+	_ = held
+}
+
+func TestPlanBuildFactsExpiredCooldownNotPending(t *testing.T) {
+	ctx := context.Background()
+	st := openPlanTestStore(t)
+
+	// Record a cooldown then move active_until into the past while keeping cleared_at NULL.
+	if _, _, err := st.CreateJob(ctx, CreateJobParams{RequestID: "exp-cd", Title: "cd", Pool: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	j, _, err := st.Claim(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FailWithCooldown(ctx, j.ID, j.ClaimedBy, "rl", "rl", "quota"); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Add(10 * time.Minute)
+	if _, err := st.writeDB.ExecContext(ctx,
+		`UPDATE pool_cooldowns SET triggered_at = ?, active_until = ?, cleared_at = NULL WHERE pool = 'codex'`,
+		formatTime(now.Add(-20*time.Minute)), formatTime(now.Add(-5*time.Minute)),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	wReset := now.Add(72 * time.Hour)
+	sReset := now.Add(4 * time.Hour)
+	eighty := 80
+	snap := &quota.Snapshot{
+		Format:      quota.FormatV1,
+		GeneratedAt: now,
+		MeasuredAt:  now,
+		Pools: map[string]quota.PoolSnapshot{
+			"codex": {Status: "ok", WeeklyRemainingPercent: eighty, WeeklyResetAt: &wReset, ShortRemainingPercent: &eighty, ShortResetAt: &sReset, MeasuredAt: now},
+		},
+	}
+
+	evalOpts := quota.EvalOptions{Now: now, StaleAfter: 45 * time.Minute, Pools: st.config.Pools, Format: quota.FormatV1}
+	var facts PlanFacts
+	var uncertainties []string
+	if err := st.WithPlanRead(ctx, PlanReadOptions{
+		ObservedAt: now,
+		Quota:      evalOpts,
+		Snapshot:   snap,
+		GateMode:   config.GateModeEnforce,
+		MaxClaimed: 4,
+	}, func(r *PlanReader) error {
+		cdOpts := evalOpts
+		if err := r.Cooldowns(&cdOpts); err != nil {
+			return err
+		}
+		loads, err := r.ActivePoolLoads(0)
+		if err != nil {
+			return err
+		}
+		facts, uncertainties, err = r.BuildFacts(cdOpts.Cooldowns, loads)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range facts.Pools {
+		if p.Pool == "codex" && p.Cooldown != nil {
+			t.Fatalf("expected nil cooldown for expired row at observed_at, got %+v", p.Cooldown)
+		}
+	}
+	if slices.Contains(uncertainties, "cooldown_recovery_pending") {
+		t.Fatalf("expired cooldown must not emit cooldown_recovery_pending, got %v", uncertainties)
 	}
 }

@@ -132,28 +132,44 @@ type PureOutput struct {
 	RecoveredCooldownPools []string              // stored active cooldown pools treated as recovered in-memory
 }
 
-// RecoveredCooldownPools returns the sorted list of stored active cooldown pools that
-// satisfy quota.SnapshotRecovered against snap without mutating any state.
+// RecoveredCooldownPools returns the sorted list of stored cooldown pools that are
+// active at now and satisfy quota.SnapshotRecovered against snap without mutating state.
 func RecoveredCooldownPools(policy Policy, now time.Time, snap *quota.Snapshot, snapErr error, cooldowns map[string]quota.CooldownState) []string {
 	if snap == nil || snapErr != nil || len(cooldowns) == 0 {
 		return nil
 	}
 	p := policy.normalized()
+	nowUTC := now.UTC()
 	evalOpts := quota.EvalOptions{
-		Now:        now.UTC(),
+		Now:        nowUTC,
 		StaleAfter: p.StaleAfter,
 		Pools:      p.Pools,
 		Format:     p.UsageFormat,
-		Cooldowns:  cooldowns,
 	}
 	var recovered []string
 	for pool, c := range cooldowns {
+		if !c.Active(nowUTC) {
+			continue
+		}
 		if quota.SnapshotRecovered(quota.EvaluatePool(c.Pool, snap, evalOpts), snap, c) {
 			recovered = append(recovered, pool)
 		}
 	}
 	sort.Strings(recovered)
 	return recovered
+}
+
+func appendUniquePool(pools []string, pool string) []string {
+	pool = strings.TrimSpace(pool)
+	if pool == "" {
+		return pools
+	}
+	for _, existing := range pools {
+		if existing == pool {
+			return pools
+		}
+	}
+	return append(pools, pool)
 }
 
 func checkReviewWith(checkModelLaunch func(*store.Job) error, params *store.CreateJobParams, parent *store.Job, reviewOf *selector.Candidate) error {
@@ -273,8 +289,10 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 		return &res, parentUsed, fmt.Errorf("%w: %s", store.ErrInvalidInput, res.Reason)
 	}
 	if parentFollowed && !res.Abstain && snap != nil && snapErr == nil {
+		res.EvaluatedPools = appendUniquePool(res.EvaluatedPools, parentJob.Pool)
 		if ev := quota.EvaluatePool(parentJob.Pool, snap, evalOpts); ev.Status == quota.PoolExhausted {
 			if alt, ok := selector.SwitchTarget(selector.RoleFix, strings.TrimSpace(in.Request.Weight), parentJob, snap, evalOpts); ok {
+				res.EvaluatedPools = appendUniquePool(res.EvaluatedPools, alt.Pool)
 				parentNote += fmt.Sprintf("parent pool %s is exhausted and pool %s is healthy: proposing a switch to another line %s/%s (docs/10 §4); ", parentJob.Pool, alt.Pool, alt.Agent, alt.Model)
 			}
 		}
@@ -405,8 +423,25 @@ func DecidePure(in DecideInput) PureOutput {
 	in.Now = in.Now.UTC()
 
 	var out PureOutput
-	if !in.PreserveCooldown {
-		out.RecoveredCooldownPools = RecoveredCooldownPools(p, in.Now, in.Snapshot, in.SnapshotErr, in.Cooldowns)
+	usedPools := make(map[string]struct{})
+	addUsedPool := func(pool string) {
+		pool = strings.TrimSpace(pool)
+		if pool != "" {
+			usedPools[pool] = struct{}{}
+		}
+	}
+	finalizeRecovered := func() {
+		if in.PreserveCooldown || len(usedPools) == 0 {
+			return
+		}
+		all := RecoveredCooldownPools(p, in.Now, in.Snapshot, in.SnapshotErr, in.Cooldowns)
+		var scoped []string
+		for _, pool := range all {
+			if _, ok := usedPools[pool]; ok {
+				scoped = append(scoped, pool)
+			}
+		}
+		out.RecoveredCooldownPools = scoped
 	}
 
 	if err := p.validateRequest(in.Request); err != nil {
@@ -424,12 +459,19 @@ func DecidePure(in DecideInput) PureOutput {
 	selRes, parentUsed, err := SelectPure(in, &params)
 	out.SelectResult = selRes
 	out.ParentUsed = parentUsed
+	if selRes != nil && p.GateMode == config.GateModeEnforce {
+		for _, pool := range selRes.EvaluatedPools {
+			addUsedPool(pool)
+		}
+	}
 	if err != nil {
 		out.Decision = Decision{Kind: KindReject, Reject: err}
+		finalizeRecovered()
 		return out
 	}
 	if err := store.ValidateEffort(params.Agent, params.Effort); err != nil {
 		out.Decision = Decision{Kind: KindReject, Reject: err}
+		finalizeRecovered()
 		return out
 	}
 
@@ -437,6 +479,7 @@ func DecidePure(in DecideInput) PureOutput {
 	reqPool := strings.TrimSpace(params.Pool)
 	if reqPool == "" && !hasNonEmptyAltPool(in.Request.Params.AltPools) {
 		out.Decision = d
+		finalizeRecovered()
 		return out
 	}
 
@@ -445,16 +488,23 @@ func DecidePure(in DecideInput) PureOutput {
 		eval, ranking := EvaluateGatePure(in, reqPool, in.Request.Params.AltPools)
 		out.GateEval = &eval
 		out.PaceRanking = ranking
+		for _, ev := range eval.Pools {
+			addUsedPool(ev.Pool)
+		}
 		d.SnapshotErr = in.SnapshotErr
 		d.Gate = GateRecord(config.GateModeDryRun, eval)
 	case config.GateModeEnforce:
 		eval, ranking := EvaluateGatePure(in, reqPool, in.Request.Params.AltPools)
 		out.GateEval = &eval
 		out.PaceRanking = ranking
+		for _, ev := range eval.Pools {
+			addUsedPool(ev.Pool)
+		}
 		d.SnapshotErr = in.SnapshotErr
 		if p.UsageFormat == config.UsageFormatV1 && eval.Reason == quota.ReasonPoolNotConfigured {
 			rejErr := fmt.Errorf("%w: unknown_pool: %s", store.ErrInvalidInput, strings.Join(eval.UndefinedPools, ", "))
 			out.Decision = Decision{Kind: KindReject, Reject: rejErr}
+			finalizeRecovered()
 			return out
 		}
 		if quota.ShouldHoldOnEnforce(eval) {
@@ -467,6 +517,7 @@ func DecidePure(in DecideInput) PureOutput {
 			g.Held = true
 			d.Gate = g
 			out.Decision = d
+			finalizeRecovered()
 			return out
 		}
 		if eval.Decision == quota.DecisionWouldPass && eval.SelectedPool != "" {
@@ -475,5 +526,6 @@ func DecidePure(in DecideInput) PureOutput {
 		d.Gate = GateRecord(config.GateModeEnforce, eval)
 	}
 	out.Decision = d
+	finalizeRecovered()
 	return out
 }

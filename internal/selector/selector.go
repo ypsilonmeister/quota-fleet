@@ -151,6 +151,8 @@ type Result struct {
 	// Abstain is true when every candidate pool is unmeasured: the Selector selects nothing
 	// (Candidate is empty) and the job is registered with existing defaults.
 	Abstain bool
+	// EvaluatedPools lists the distinct candidate pools whose health was evaluated during Select.
+	EvaluatedPools []string
 }
 
 func (in Input) compatible(c Candidate) bool {
@@ -212,11 +214,19 @@ func Select(in Input) Result {
 		allUnmeas = true
 		anyUnmeas bool
 
-		exhaustedIdx = -1
-		coolingCount int
+		exhaustedIdx   = -1
+		coolingCount   int
+		evaluatedPools []string
+		seenEvalPool   = map[string]struct{}{}
 	)
 	for i := range cands {
 		c := cands[i]
+		if c.Pool != "" {
+			if _, ok := seenEvalPool[c.Pool]; !ok {
+				seenEvalPool[c.Pool] = struct{}{}
+				evaluatedPools = append(evaluatedPools, c.Pool)
+			}
+		}
 		ev := quota.EvaluatePool(c.Pool, in.Usage, in.Eval)
 		if ev.Status != quota.PoolUnmeasured {
 			allUnmeas = false
@@ -270,7 +280,7 @@ func Select(in Input) Result {
 	}
 
 	if healthy != nil {
-		res := Result{Candidate: in.complete(*healthy), Reason: fmt.Sprintf("%s; chose %s/%s on pool %s; %s", head, healthy.Agent, healthy.Model, healthy.Pool, strings.Join(notes, ", "))}
+		res := Result{Candidate: in.complete(*healthy), Reason: fmt.Sprintf("%s; chose %s/%s on pool %s; %s", head, healthy.Agent, healthy.Model, healthy.Pool, strings.Join(notes, ", ")), EvaluatedPools: evaluatedPools}
 		if ranking := quota.RankHealthy(paceEvals, in.Eval, in.Pace, in.PaceLoad); ranking.Index >= 0 {
 			shadow := in.complete(paceCandidates[ranking.Index])
 			target := func(c Candidate) string { return fmt.Sprintf("%s/%s@%s", c.Agent, c.Model, c.Pool) }
@@ -291,18 +301,19 @@ func Select(in Input) Result {
 			kind = "usage stale or missing"
 		}
 		return Result{
-			Candidate: in.complete(*firstLive),
-			Fallback:  true,
-			Reason:    fmt.Sprintf("%s; FALLBACK to deterministic default order (%s): chose %s/%s on pool %s; %s", head, kind, firstLive.Agent, firstLive.Model, firstLive.Pool, strings.Join(notes, ", ")),
+			Candidate:      in.complete(*firstLive),
+			Fallback:       true,
+			Reason:         fmt.Sprintf("%s; FALLBACK to deterministic default order (%s): chose %s/%s on pool %s; %s", head, kind, firstLive.Agent, firstLive.Model, firstLive.Pool, strings.Join(notes, ", ")),
+			EvaluatedPools: evaluatedPools,
 		}
 	}
 	if lightReview {
-		return Result{ReviewBlocked: true, Reason: fmt.Sprintf("%s; no available light review candidate; %s", head, strings.Join(notes, ", "))}
+		return Result{ReviewBlocked: true, Reason: fmt.Sprintf("%s; no available light review candidate; %s", head, strings.Join(notes, ", ")), EvaluatedPools: evaluatedPools}
 	}
 
 	if allUnmeas || coolingCount > 0 && exhaustedIdx < 0 {
 		if coolingCount > 0 {
-			return Result{Abstain: true, Reason: fmt.Sprintf("%s; no selectable pool; %s", head, strings.Join(notes, ", "))}
+			return Result{Abstain: true, Reason: fmt.Sprintf("%s; no selectable pool; %s", head, strings.Join(notes, ", ")), EvaluatedPools: evaluatedPools}
 		}
 		// docs/10 §1: unmeasured pools are never candidates. Abstain instead of adopting one.
 		// An explicit or default pool may still be executed, so don't call any of them "excluded".
@@ -310,8 +321,9 @@ func Select(in Input) Result {
 			notes[noteOf[i]] = excluded[noteOf[i]]
 		}
 		return Result{
-			Abstain: true,
-			Reason:  fmt.Sprintf("%s; all candidates unmeasured, automatic selection skipped (全候補が未測定のため自動選択を見送った): job registered with existing defaults; %s", head, strings.Join(notes, ", ")),
+			Abstain:        true,
+			Reason:         fmt.Sprintf("%s; all candidates unmeasured, automatic selection skipped (全候補が未測定のため自動選択を見送った): job registered with existing defaults; %s", head, strings.Join(notes, ", ")),
+			EvaluatedPools: evaluatedPools,
 		}
 	}
 	// No pool is selectable (all exhausted, or exhausted mixed with unmeasured). The candidate that
@@ -330,9 +342,10 @@ func Select(in Input) Result {
 		why = "all candidate pools exhausted or unmeasured"
 	}
 	return Result{
-		Candidate: in.complete(c),
-		Fallback:  true,
-		Reason:    fmt.Sprintf("%s; %s, chose %s/%s on pool %s; %s", head, why, c.Agent, c.Model, c.Pool, strings.Join(notes, ", ")),
+		Candidate:      in.complete(c),
+		Fallback:       true,
+		Reason:         fmt.Sprintf("%s; %s, chose %s/%s on pool %s; %s", head, why, c.Agent, c.Model, c.Pool, strings.Join(notes, ", ")),
+		EvaluatedPools: evaluatedPools,
 	}
 }
 
