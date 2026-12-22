@@ -69,6 +69,10 @@ type JobDTO struct {
 
 	// StateCheckEvidence is set only on GET /jobs/{id} for an allowed token (docs/25).
 	StateCheckEvidence []json.RawMessage `json:"state_check_evidence,omitempty"`
+	// Precondition summarises the launch preconditions on GET /jobs/{id} (docs/28); the
+	// evidence is set only for an allowed token.
+	Precondition         *preconditionDTO  `json:"precondition,omitempty"`
+	PreconditionEvidence []json.RawMessage `json:"precondition_evidence,omitempty"`
 }
 
 // UsageMeasurementDTO is the API representation of store.UsageMeasurement (omitting internal claim_nonce).
@@ -196,6 +200,8 @@ func cloneWorktreeSpec(spec *store.WorktreeSpec) *store.WorktreeSpec {
 type CreateJobRequest struct {
 	// StateChecks are optional GitHub state conditions (docs/25), parsed strictly.
 	StateChecks json.RawMessage `json:"state_checks,omitempty"`
+	// Preconditions are optional launch conditions (docs/28), parsed strictly.
+	Preconditions json.RawMessage `json:"preconditions,omitempty"`
 
 	RequestID          string              `json:"request_id"`
 	Title              string              `json:"title"`
@@ -459,6 +465,7 @@ func toHeldJobDTO(h *store.HeldJob, now time.Time) *HeldJobDTO {
 // publicPayload keeps declared state checks and their registrant out of hold listings.
 func publicPayload(p store.CreateJobParams) store.CreateJobParams {
 	p.StateChecks, p.StateCheckBy = nil, ""
+	p.Preconditions, p.PreconditionBy = nil, ""
 	return p
 }
 

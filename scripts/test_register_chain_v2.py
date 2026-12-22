@@ -119,6 +119,15 @@ class RegisterChainTest(unittest.TestCase):
             self.assertEqual(steps[name]["effort"], "high")
             self.assertTrue(steps[name]["state_checks"])
 
+    def test_preconditions(self):
+        self.render("--preconditions", expected_code=2)
+        steps = json.loads(self.render("--state-checks", "--preconditions", "--base-sha", "0" * 40).stdout)["steps"]
+        self.assertEqual(steps["implement"]["preconditions"], [{"kind": "workdir_repo", "repo": "example/repo"}])
+        self.assertEqual(steps["review"]["preconditions"][1]["head_sha"], {"from": "head.latest"})
+        self.assertEqual(steps["fix"]["preconditions"][1]["head_sha"], {"from": "verdict.reviewed_commit"})
+        self.assertEqual(steps["fix"]["preconditions"][1]["head_sha_scope"], "first_launch")
+        self.assertNotIn("preconditions", steps["design"])
+
     def test_unchanged_fix_instructions(self):
         for args in ((), ("--state-checks", "--base-sha", "a" * 40)):
             with self.subTest(args=args):

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
@@ -30,6 +31,11 @@ func (r explainRead) claim(d *ExplainSubject, j *Job, later bool) error {
 		return err
 	}
 
+	if !later && j.ID != 0 {
+		if err = r.preconditionReason(d, j); err != nil {
+			return err
+		}
+	}
 	if !later {
 		if err = r.claimQuota(d, j); err != nil {
 			return err
@@ -204,7 +210,7 @@ func (r explainRead) execution(d *ExplainSubject, j *Job) error {
 		return err
 	}
 	e := ExplainEvidence{Source: "jobs", ObservedAt: j.ClaimedAt}
-	if p := allowed(phase, "preparing", "intent", "acknowledged"); p != "" {
+	if p := allowed(phase, "preparing", phaseChecking, "intent", "acknowledged"); p != "" {
 		e.Source, e.ObservedAt, e.Phase = "host_gate_attempts", nil, &p
 		e.ClaimedAt = j.ClaimedAt
 		addExplain(&d.Observations, "execution", p, "none", e)
@@ -265,5 +271,34 @@ func (r explainRead) launchUnconfirmed(d *ExplainSubject, j *Job, unknown bool) 
 		Label: &label, Nonce: nonce, Error: revokeErr,
 		Next: fmt.Sprintf("restore the worker connection (it is retried automatically); if the worker process is gone, run `quota-fleet job resolve-stopped %d`", j.ID),
 	})
+	return nil
+}
+
+// preconditionReason reports a queued job waiting for its next precondition evaluation.
+func (r explainRead) preconditionReason(d *ExplainSubject, j *Job) error {
+	p, err := queryJobPreconditions(r.ctx, r.tx, j.ID)
+	if err != nil || p == nil || p.NextAttemptAt <= r.now.Unix() {
+		return err
+	}
+	// A job that did not fail itself was delayed by another job's App-wide failure.
+	class, action, failures := "github_backoff", "wait_dependency", 0
+	if p.State == PreconditionWaiting {
+		class, failures = string(p.Reason), p.Failures
+		if !p.Reason.Retryable() {
+			action = "operator_review"
+		}
+	}
+	addExplain(&d.Blockers, "claim", "precondition_waiting", action, ExplainEvidence{Source: "job_preconditions",
+		Classification: class, Attempts: &failures, ObservedAt: explainUnix(p.ObservedAt), NotBefore: explainTime(time.Unix(p.NextAttemptAt, 0))})
+	return nil
+}
+
+func (r explainRead) stalePrecondition(d *ExplainSubject, j *Job) error {
+	p, err := queryJobPreconditions(r.ctx, r.tx, j.ID)
+	if err != nil || p == nil || p.State != PreconditionStale || j.Status != StatusCancelled {
+		return err
+	}
+	addExplain(&d.Observations, "lifecycle", p.Code, "terminal", ExplainEvidence{Source: "job_preconditions",
+		Classification: string(p.Reason), ObservedAt: explainUnix(p.ObservedAt)})
 	return nil
 }

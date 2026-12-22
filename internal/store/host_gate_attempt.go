@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 )
 
 type hostAttempt struct {
@@ -48,21 +49,39 @@ func (s *Store) BeginLaunch(ctx context.Context, job *Job, attempt LaunchAttempt
 		if err := verifyLaunchWorkspace(ctx, conn, job); err != nil {
 			return err
 		}
-		if terminal, status, err := jobChainRunTerminal(ctx, conn, job.ID); err != nil {
-			return err
-		} else if terminal {
-			if job.WorkspaceHoldID != "" {
-				return ErrConflict
-			}
-			_, err := s.cancelClaimedChainJobTx(ctx, conn, changes, job.ID, job.ClaimedBy, status, formatTime(time.Now()))
+		pre, err := queryJobPreconditions(ctx, conn, job.ID)
+		if err != nil {
 			return err
 		}
 		prev, err := readHostAttempt(ctx, conn, job)
 		if err != nil {
 			return err
 		}
-		if prev.phase != "" && prev.phase != "preparing" {
+		if terminal, status, err := jobChainRunTerminal(ctx, conn, job.ID); err != nil {
+			return err
+		} else if terminal {
+			if pre != nil && prev.phase == phaseChecking {
+				_, err := s.cancelUnlaunchedTx(ctx, conn, changes, job, status, formatTime(time.Now()))
+				return err
+			}
+			if job.WorkspaceHoldID != "" {
+				return ErrConflict
+			}
+			_, err := s.cancelClaimedChainJobTx(ctx, conn, changes, job.ID, job.ClaimedBy, status, formatTime(time.Now()))
+			return err
+		}
+		switch {
+		case pre == nil:
+			if prev.phase != "" && prev.phase != "preparing" {
+				return ErrConflict
+			}
+		case prev.phase == "preparing":
+			return ErrPreconditionRequired
+		case prev.phase != phaseChecking:
 			return ErrConflict
+		case pre.State != PreconditionPassed || pre.ClaimToken != job.ClaimedBy ||
+			s.preconditionNow().Unix()-pre.ObservedAt > int64(statecheck.PreconditionPassTTL/time.Second):
+			return ErrPreconditionRequired
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE jobs SET launched_model = '' WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
 			job.ID, job.ClaimedBy); err != nil {

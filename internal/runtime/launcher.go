@@ -11,6 +11,7 @@ import (
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -41,6 +42,8 @@ type Launcher struct {
 	maxClaimed   int
 	now          func() time.Time
 	logger       *log.Logger
+	stateGitHub  *stateGitHub
+	recheckDelay time.Duration
 }
 
 // NewLauncher constructs a Launcher.
@@ -68,11 +71,36 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 		maxClaimed:   maxClaimed,
 		now:          nowFn,
 		logger:       logger,
+		stateGitHub:  newStateGitHub(opts.Config),
+		recheckDelay: statecheck.PreconditionRecheckDelay,
 	}
 }
 
-// Run blocks waiting on wakeup notifications until ctx is cancelled.
+// Run blocks waiting on wakeup notifications until ctx is cancelled. A job waiting for
+// its next precondition evaluation has no signal of its own, so one timer covers the
+// earliest of them.
 func (l *Launcher) Run(ctx context.Context) error {
+	var timer *time.Timer
+	var due <-chan time.Time
+	schedule := func(after time.Time) {
+		if timer != nil {
+			timer.Stop()
+		}
+		due = nil
+		next, err := l.store.NextPreconditionAttempt(ctx, after)
+		if err != nil {
+			if ctx.Err() == nil {
+				l.logger.Printf("launcher read next precondition attempt: %v", err)
+			}
+			return
+		}
+		if !next.IsZero() {
+			timer = time.NewTimer(max(next.Sub(l.now()), 0))
+			due = timer.C
+		}
+	}
+	// At startup every waiting job counts, including one already due.
+	schedule(time.Unix(0, 0))
 	for {
 		select {
 		case <-ctx.Done():
@@ -81,8 +109,11 @@ func (l *Launcher) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			l.DrainOnce(ctx)
+		case <-due:
 		}
+		started := l.now()
+		l.DrainOnce(ctx)
+		schedule(started)
 	}
 }
 
@@ -207,7 +238,19 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			}
 			plan.OperatorStopped = stopped
 		}
+		if !l.checkPreconditions(ctx, job) {
+			if ctx.Err() != nil {
+				return launched
+			}
+			continue
+		}
 		if err := l.store.BeginLaunch(ctx, job, plan.AttemptInput()); err != nil {
+			if errors.Is(err, store.ErrPreconditionRequired) {
+				// The pass is older than its lifetime: wait and evaluate again.
+				l.finishPreconditions(ctx, job, store.PreconditionOutcome{
+					Result: statecheck.ResultUnavailable, Reason: statecheck.ReasonPassExpired})
+				continue
+			}
 			if ctx.Err() == nil && !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrTokenMismatch) {
 				l.logger.Printf("launcher persist launch intent for job #%d: %v", job.ID, err)
 			}

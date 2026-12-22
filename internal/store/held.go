@@ -80,7 +80,7 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 		// Idempotency check against existing held_jobs row.
 		existing, err := queryHeldJobByRequestID(ctx, conn, reqID)
 		if err == nil {
-			if err := MatchStateChecks(existing.Payload.StateChecks, existing.Payload.StateCheckBy, payload); err != nil {
+			if err := MatchHeldDeclarations(existing.Payload, payload); err != nil {
 				return err
 			}
 			switch existing.Status {
@@ -121,7 +121,7 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 			if isUniqueConstraintError(err) {
 				existing, rerr := queryHeldJobByRequestID(ctx, conn, reqID)
 				if rerr == nil && existing.Status == HeldStatusHeld {
-					if err := MatchStateChecks(existing.Payload.StateChecks, existing.Payload.StateCheckBy, payload); err != nil {
+					if err := MatchHeldDeclarations(existing.Payload, payload); err != nil {
 						return err
 					}
 					result = existing

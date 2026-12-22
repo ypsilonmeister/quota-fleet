@@ -355,6 +355,15 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 			return nil, err
 		default:
 			snap.Job = job
+			if job.Status == StatusCancelled {
+				pre, err := queryJobPreconditions(ctx, q, job.ID)
+				if err != nil {
+					return nil, err
+				}
+				if pre != nil && pre.State == PreconditionStale {
+					snap.StaleCode, snap.StaleReason = pre.Code, string(pre.Reason)
+				}
+			}
 			art, err := queryChainArtifact(ctx, q, job.ID)
 			switch {
 			case errors.Is(err, ErrNotFound):
@@ -837,6 +846,9 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 				return err
 			}
 		}
+		if err := verifyStepPreconditions(&ChainSnapshot{Run: run}, p.FirstStep, p.First.Params); err != nil {
+			return err
+		}
 		if _, err := conn.ExecContext(ctx, `
 			INSERT INTO chain_runs (
 				id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
@@ -1104,6 +1116,9 @@ func (s *Store) AdvanceChain(ctx context.Context, p AdvanceChainParams) (*Advanc
 				}
 			}
 			if err := verifyStepStateChecks(snap, decision.NextStep, p.Next.Params); err != nil {
+				return err
+			}
+			if err := verifyStepPreconditions(snap, decision.NextStep, p.Next.Params); err != nil {
 				return err
 			}
 			parent := snap.Job.ID

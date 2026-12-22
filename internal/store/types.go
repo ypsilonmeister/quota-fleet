@@ -252,6 +252,10 @@ type CreateJobParams struct {
 	// WorktreeAllocationID carries the allocation of a held or chain job. It is never
 	// taken from an API request.
 	WorktreeAllocationID string `json:"worktree_allocation_id,omitempty"`
+	// Preconditions are judged right before the CLI is launched (docs/28).
+	// PreconditionBy is the token name that registered them.
+	Preconditions  statecheck.Preconditions `json:"preconditions,omitempty"`
+	PreconditionBy string                   `json:"precondition_by,omitempty"`
 }
 
 // CompleteResult holds the outcome of Complete.

@@ -115,10 +115,9 @@ pace-based pool ranking runs in shadow mode only; it has not diverged from
 the current heuristic in measurement, and promotion is deferred until
 cases with several simultaneously healthy pools accumulate
 ([#57](https://github.com/ypsilonmeister/quota-fleet/issues/57)).
-**Not yet implemented:** enforcing that a chain's review step uses a
-different model family than its implement step
-([#61](https://github.com/ypsilonmeister/quota-fleet/issues/61)),
-Selector stage S3, and superseding held jobs.
+**Not yet implemented:** Selector stage S3, and superseding held jobs.
+Using a different model family for review is recommended but deliberately not
+enforced ([#166](https://github.com/ypsilonmeister/quota-fleet/issues/166)).
 
 <details>
 <summary>Full status</summary>
@@ -563,6 +562,13 @@ printed.
 | `1` | Hard error (`SeverityError`, deploy blocked) | `FAIL >= 1` or invalid CLI flags | `FAIL >= 1` or invalid CLI flags |
 | `2` | **Degraded** (`SeverityDegraded`, e.g. stale snapshot) | *(unused)* | **`WARN >= 1` and `FAIL == 0`** |
 
+## Inspecting a finished job
+
+`quota-fleet inspect <job-id|chain-run-id|held-id>` lists what is recorded about one target,
+and `--bundle` writes it to a local directory or archive (Linux only; nothing is changed or
+uploaded). Masking of secrets is not complete: read every file before sharing a bundle.
+See [docs/28-inspect-bundle.md](docs/28-inspect-bundle.md).
+
 ## SQLite backup and recovery
 
 On Linux, take an online snapshot while `serve` is running:
@@ -649,8 +655,9 @@ the missing control plane around them.
 
 3. **A verification pipeline** ([conventions](docs/04-pipeline-conventions.md))
    These are the pipeline's operating rules. Every ticket is meant to run
-   implementation → independent review by a *different model family* → fixes
-   by the *original implementer, resuming its session* → merge-ready, without
+   implementation → independent review (a *different model family* is
+   recommended) → fixes by the *original implementer, resuming its session* →
+   merge-ready, without
    returning to the human in between. Review findings must be reproduced
    before they are fixed. Judgment calls are parked on the pull request for
    merge time, not used as stop points. The human keeps exactly one job: the
@@ -665,8 +672,9 @@ the missing control plane around them.
    the whole run. The driver also stops and reports when a step fails or the
    verdict is unusable. A fix resumes the implementer's session and a later
    review round resumes the reviewer's own, when agent, model and host match.
-   It does not check that the reviewer is from a different model family; choose
-   each step's agent accordingly.
+   It does not check that the reviewer is from a different model family. To
+   follow that recommendation, choose each step's model accordingly; one agent
+   can offer models from several families.
 
 ## What this is not
 
@@ -707,6 +715,7 @@ the missing control plane around them.
 - `docs/20-held-supersede.md` — held-job supersede design, **not implemented** on `main` (the file arrives with the unmerged [PR #24](https://github.com/ypsilonmeister/quota-fleet/pull/24))
 - `docs/21-job-effort.md` — per-job reasoning effort (`effort`: codex / claude)
 - `docs/22-chain-runs.md` — self-driving chain runs
+- `docs/28-inspect-bundle.md` — `quota-fleet inspect` post-run inspection bundle
 - `docs/23-usage-snapshot.md` — Schema v1 usage snapshot contract, validation CLI, and atomic deployment
 - `docs/28-managed-worktrees.md` — fleet-allocated git worktrees (`worktree_spec.managed`) and their cleanup (off by default)
 

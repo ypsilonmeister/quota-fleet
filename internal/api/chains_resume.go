@@ -128,6 +128,14 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if def, err := chain.DecodeStored(srcRun.DefinitionJSON); err != nil {
+		writeResumeError(w, http.StatusConflict, "stop_reason_not_resumable", err.Error(), nil)
+		return
+	} else if !s.authorizeResumePreconditions(p, def, srcRun.PublishRepoID) {
+		writeResumeError(w, http.StatusForbidden, "forbidden", "preconditions are not authorized for this repository", nil)
+		return
+	}
+
 	hashInput, _ := json.Marshal(struct {
 		Source    string `json:"source_run_id"`
 		EntryStep string `json:"entry_step"`
@@ -249,6 +257,10 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 
 	reused, ok := s.collectResumeArtifacts(ctx, w, fa, src, plan, req)
 	if !ok {
+		return
+	}
+
+	if !s.verifyResumeWorkdirRepo(ctx, w, fa, def, plan.EntryStep) {
 		return
 	}
 

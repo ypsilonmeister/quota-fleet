@@ -275,7 +275,11 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 			return err
 		}
 		if reject != nil {
-			stop := store.ChainDecision{Action: store.ChainActionStop, StopReason: store.ChainStopAdmissionRejected,
+			reason := store.ChainStopAdmissionRejected
+			if errors.Is(reject, chain.ErrPreconditionReference) {
+				reason = store.ChainStopInternalInconsistency
+			}
+			stop := store.ChainDecision{Action: store.ChainActionStop, StopReason: reason,
 				StopDetail: fmt.Sprintf("%s step: %v", planned.NextStep, reject)}
 			params.StopOverride = &stop
 		} else {
@@ -450,6 +454,9 @@ func chainNotificationMessage(n *store.ChainNotification) string {
 				return fmt.Sprintf("chain run %s (%q) 停止時点で判断待ち（詳細は不明）。現在の状態は quota-fleet chain show %s で確認してください。", n.RunID, p.Title, n.RunID)
 			}
 			return roundLimitMessage(p.RoundLimit, p.Title)
+		}
+		if p.StopReason == store.ChainStopStaleTarget || p.StopReason == store.ChainStopWorkdirRepoMismatch {
+			return fmt.Sprintf("chain run %s (%q) 前提条件の失効により停止 at seq %d (%s): %s — %s", n.RunID, p.Title, p.Seq, p.Step, p.StopReason, p.StopDetail)
 		}
 		return fmt.Sprintf("chain run %s (%q) 失敗 at seq %d (%s): %s — %s", n.RunID, p.Title, p.Seq, p.Step, p.StopReason, p.StopDetail)
 	case store.ChainNotifyCancelled:

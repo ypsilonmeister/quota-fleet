@@ -29,6 +29,8 @@ def main():
                              "review and design_review also take a boolean fresh_session")
     parser.add_argument("--url", help="quota-fleet API URL")
     parser.add_argument("--state-checks", action="store_true", help="verify the GitHub PR and branch at job completion")
+    parser.add_argument("--preconditions", action="store_true",
+                        help="stop before launching implement, review or fix on a stale PR or a wrong workdir (needs --state-checks)")
     parser.add_argument("--base-sha", help="verified base commit for --state-checks when the worker repository is remote")
     parser.add_argument("--render-only", action="store_true")
     args = parser.parse_args()
@@ -48,6 +50,8 @@ def main():
     pr_body = steps.pop("pr_body_instructions")
     if args.base_sha and not args.state_checks:
         parser.error("--base-sha requires --state-checks")
+    if args.preconditions and not args.state_checks:
+        parser.error("--preconditions requires --state-checks")
     if args.state_checks:
         base_sha = args.base_sha
         if base_sha is None:
@@ -71,6 +75,17 @@ def main():
             steps[name].update(overrides)
             if appendix:
                 steps[name]["instructions"] += " " + appendix
+    if args.preconditions:
+        workdir = {"kind": "workdir_repo", "repo": repo}
+
+        def pr(head, **extra):
+            return {"kind": "github_pr", "repo": repo, "pr": {"from": "implement.pr"}, "state": "OPEN",
+                    "head_branch": args.branch, "head_sha": {"from": head}, **extra}
+
+        steps["implement"]["preconditions"] = [workdir]
+        steps["review"]["preconditions"] = [workdir, pr("head.latest")]
+        # fix pushes itself, so a relaunch cannot compare the reviewed commit again.
+        steps["fix"]["preconditions"] = [workdir, pr("verdict.reviewed_commit", head_sha_scope="first_launch")]
     for name, text in pr_body.items():
         steps[name]["instructions"] += " " + text
     try:

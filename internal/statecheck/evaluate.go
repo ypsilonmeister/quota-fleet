@@ -46,6 +46,15 @@ const (
 	ReasonRetryAfter      Reason = "retry_after_too_long"
 	ReasonExhausted       Reason = "attempts_exhausted"
 
+	// Launch preconditions (docs/28). The first is a mismatch, then transient, then
+	// permanent ones.
+	ReasonWorkdirRepo         Reason = "workdir_repo_mismatch"
+	ReasonWorkdirUnreadable   Reason = "workdir_unreadable"
+	ReasonPassExpired         Reason = "pass_expired"
+	ReasonCheckInterrupted    Reason = "check_interrupted"
+	ReasonWorkdirUnrecognized Reason = "workdir_repo_unrecognized"
+	ReasonWorkdirUnconfirmed  Reason = "workdir_repo_unconfirmed"
+
 	ReasonIncomplete Reason = "attempt_incomplete"
 	ReasonNotRun     Reason = "not_run"
 )
@@ -53,7 +62,8 @@ const (
 // Retryable reports whether only the evaluation should be repeated.
 func (r Reason) Retryable() bool {
 	switch r {
-	case ReasonTargetUnreadable, ReasonNetwork, ReasonTimeout, ReasonRateLimited, ReasonServer, ReasonMergeableUnknown:
+	case ReasonTargetUnreadable, ReasonNetwork, ReasonTimeout, ReasonRateLimited, ReasonServer, ReasonMergeableUnknown,
+		ReasonWorkdirUnreadable, ReasonPassExpired, ReasonCheckInterrupted:
 		return true
 	}
 	return false
@@ -123,6 +133,9 @@ type Observation struct {
 	RefMissing bool
 	// Partial marks a response that carried errors: it can never produce a pass.
 	Partial bool
+	// AppWide marks a failure of the whole GitHub App (not of one repository), set
+	// where the failure happens. It is not part of any evidence.
+	AppWide bool
 }
 
 // Observed is the part of an observation recorded as evidence for one check.
