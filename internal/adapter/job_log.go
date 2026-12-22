@@ -52,7 +52,21 @@ func (a *SSHAdapter) ReadJobLog(ctx context.Context, job *store.Job, stream LogS
 	if !ok {
 		return JobLogChunk{}, nil
 	}
-	return reader.readJobLog(ctx, host, wd, job, stream, maxBytes)
+	if stream != LogStreamStdout || !isClaudeAgent(job.Agent) {
+		return reader.readJobLog(ctx, host, wd, job, stream, maxBytes)
+	}
+	// Read more than asked for: the rendered text is much shorter than the events.
+	chunk, err := reader.readJobLog(ctx, host, wd, job, stream, max(maxBytes, claudeLiveReadBytes))
+	if err != nil || !chunk.Available {
+		return chunk, err
+	}
+	content, ok := renderClaudeStream(chunk.Content, chunk.Truncated)
+	if !ok {
+		content = stripClaudeFragment(chunk.Content)
+	}
+	chunk.Content = trimLogTailUTF8(content, maxBytes)
+	chunk.Truncated = chunk.Truncated || len(chunk.Content) < len(content)
+	return chunk, nil
 }
 
 func (l *linuxLauncher) readJobLog(ctx context.Context, host config.HostConfig, wd string, job *store.Job, stream LogStream, maxBytes int) (JobLogChunk, error) {

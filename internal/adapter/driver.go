@@ -81,12 +81,15 @@ type defaultDriverSpec struct {
 
 var builtinDriverDefaults = map[string]defaultDriverSpec{
 	"claude": {
-		preflight:          "claude --version",
-		launch:             "claude -p --model {model}",
-		resume:             "claude -p --resume {session_id}",
+		preflight: "claude --version",
+		// stream-json makes agent.log grow while claude runs (Issue #208); see claude_stream.go.
+		launch:             "claude -p --output-format stream-json --verbose --include-partial-messages --model {model}",
+		resume:             "claude -p --output-format stream-json --verbose --include-partial-messages --resume {session_id}",
 		promptStyle:        PromptStyleStdin,
 		resumeRejectPrefix: "No conversation found with session ID: ",
-		sessionCapture:     sessionCaptureClaude,
+		// In stream-json the rejection is followed by a result line.
+		resumeRejectScanLines: 2,
+		sessionCapture:        sessionCaptureClaude,
 	},
 	"codex": {
 		preflight:           "codex --version",

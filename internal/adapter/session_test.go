@@ -40,7 +40,7 @@ func TestBuildResumeCommand(t *testing.T) {
 		{name: "codex explicit without dash", agent: "codex", cfg: config.AgentConfig{Resume: "codex exec resume {session_id}"},
 			want: "codex exec resume --model 'm' '" + testSessionID + "' < '/w/prompt.txt'" + redirect},
 		{name: "claude", agent: "claude", effort: "high", sandbox: true, cfg: config.AgentConfig{SandboxFlag: "--dangerously-skip-permissions"},
-			want: "claude -p --effort high --dangerously-skip-permissions --resume '" + testSessionID + "' < '/w/prompt.txt'" + redirect},
+			want: "claude -p --output-format stream-json --verbose --include-partial-messages --effort high --dangerously-skip-permissions --resume '" + testSessionID + "' < '/w/prompt.txt'" + redirect},
 		{name: "claude -r", agent: "claude", effort: "high", cfg: config.AgentConfig{Resume: "claude -p -r {session_id}"},
 			want: "claude -p --effort high -r '" + testSessionID + "' < '/w/prompt.txt'" + redirect},
 		{name: "claude one token", agent: "claude", sandbox: true, cfg: config.AgentConfig{Resume: "claude -p --resume={session_id}", SandboxFlag: "--x"},

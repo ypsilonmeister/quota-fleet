@@ -48,8 +48,8 @@ hosts:
 agents:
   claude:
     preflight: "claude --version"
-    launch: "claude -p --model {model}"
-    resume: "claude -p --resume {session_id}"
+    launch: "claude -p --output-format stream-json --verbose --include-partial-messages --model {model}"
+    resume: "claude -p --output-format stream-json --verbose --include-partial-messages --resume {session_id}"
     session_log_glob: "~/.claude/projects/*/*.jsonl"
   codex:
     preflight: "codex --version"

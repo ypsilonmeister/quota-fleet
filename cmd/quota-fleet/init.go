@@ -186,8 +186,8 @@ func detectInitAgents() []string {
 	}{
 		{"claude", `  claude:
     preflight: "claude --version"
-    launch: "claude -p --model {model}"
-    resume: "claude -p --resume {session_id}"`},
+    launch: "claude -p --output-format stream-json --verbose --include-partial-messages --model {model}"
+    resume: "claude -p --output-format stream-json --verbose --include-partial-messages --resume {session_id}"`},
 		{"codex", `  codex:
     preflight: "codex --version"
     launch: "codex exec --skip-git-repo-check --model {model}"
