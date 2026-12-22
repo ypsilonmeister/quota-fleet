@@ -1322,6 +1322,10 @@ func (s *Server) handleClaimJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	job, claimed, err := s.store.ClaimByID(r.Context(), jobID, s.maxClaimed)
+	if errors.Is(err, store.ErrManagedWorktree) {
+		writeJSON(w, http.StatusOK, ClaimResponse{Reason: "managed_worktree"})
+		return
+	}
 	if errors.Is(err, store.ErrHostGateBlocked) {
 		reason := strings.TrimPrefix(err.Error(), store.ErrHostGateBlocked.Error()+": ")
 		writeJSON(w, http.StatusOK, ClaimResponse{Reason: reason})

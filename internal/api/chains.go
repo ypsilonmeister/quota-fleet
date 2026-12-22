@@ -316,9 +316,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	// Issue #34: every step runs in workspace.workdir, so it is checked once here, before
 	// any run, hold or job is created. It comes after the request_id lookup so a resend of
 	// an existing run keeps its 200 / 409 result (docs/22, review r1).
-	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
-		return
+	if !def.Managed() {
+		if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
+			return
+		}
 	}
 
 	if status, err := s.checkChainEffort(ctx, def); err != nil {
@@ -346,7 +348,25 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stub := &store.ChainRun{ID: runID, Scope: def.Scope, Owner: owner}
-	first, reject, err := chain.PlanStep(ctx, s.adm, def, chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0})
+	in := chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0}
+	// The ID, path and branch are decided before the first step is expanded; nothing is
+	// written until CreateChainRun (docs/28).
+	var alloc *store.WorktreeAllocation
+	workspaceKey := store.ChainWorkspaceKey(def.Workspace.Host, def.Workspace.Workdir)
+	if def.Managed() {
+		stateBranch := ""
+		if def.StateTarget != nil {
+			stateBranch = def.StateTarget.Branch
+		}
+		if alloc, err = s.store.PlanWorktree(def.Workspace.Host, def.Workspace.WorktreeSpec, stateBranch); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		ws := chain.ResolveWorkspace(def, alloc)
+		in.Workspace = &ws
+		workspaceKey = store.ChainWorkspaceKey(ws.Host, ws.Workdir)
+	}
+	first, reject, err := chain.PlanStep(ctx, s.adm, def, in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -364,7 +384,8 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		DefinitionHash:    defHash,
 		DefinitionVersion: def.EffectiveVersion(),
 		PublishRepoID:     repoID,
-		WorkspaceKey:      store.ChainWorkspaceKey(def.Workspace.Host, def.Workspace.Workdir),
+		WorkspaceKey:      workspaceKey,
+		Worktree:          alloc,
 		MaxRounds:         def.MaxRounds,
 		MaxSteps:          def.StepBudget(),
 		RunID:             runID,

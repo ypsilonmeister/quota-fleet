@@ -109,7 +109,27 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			return launched
 		}
 
-		job.SafePreparation = l.store.PrepareRetryEnabled()
+		// A managed worktree is always prepared under the worker lock and retried (docs/28).
+		managed := job.WorktreeAllocationID != ""
+		retry := l.store.PrepareRetryEnabled() || managed
+		job.SafePreparation = retry
+		if managed {
+			alloc, err := l.store.GetWorktree(ctx, job.WorktreeAllocationID)
+			if err != nil {
+				if ctx.Err() != nil {
+					return launched
+				}
+				l.logger.Printf("launcher job #%d worktree lookup error: %v", job.ID, err)
+				if _, retryErr := l.store.RetryPreparation(ctx, job, false); retryErr != nil {
+					l.logger.Printf("launcher hold job #%d: %v", job.ID, retryErr)
+				}
+				continue
+			}
+			if l.config != nil {
+				alloc.MinFreeMB = l.config.Worktrees.MinFreeMB
+			}
+			job.Allocation = alloc
+		}
 		if fresh, err := l.store.FreshOnlyStep(ctx, job); err != nil {
 			if ctx.Err() == nil {
 				l.logger.Printf("launcher job #%d step lookup error: %v", job.ID, err)
@@ -127,11 +147,11 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 				return launched
 			}
 			repair := errors.Is(err, adapter.ErrPreparationRepair)
-			if l.store.PrepareRetryEnabled() && (repair || errors.Is(err, adapter.ErrPreparationUnconfirmed)) {
+			if retry && (repair || errors.Is(err, adapter.ErrPreparationUnconfirmed)) {
 				// Windows worktrees and owner fix-up require inspection after an
 				// interrupted command. Linux worktrees use a worker-side lock.
 				repair = repair || l.store.PreparationNeedsInspection(job)
-				if _, retryErr := l.store.RetryPreparation(ctx, job, repair); retryErr != nil {
+				if _, retryErr := l.store.RetryPreparation(ctx, job, repair, adapter.PreparationReason(err)); retryErr != nil {
 					l.logger.Printf("launcher hold job #%d: %v", job.ID, retryErr)
 				}
 				if l.probeHost != nil {
@@ -147,6 +167,20 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 				l.logger.Printf("launcher failed job #%d: %s", job.ID, reason)
 			}
 			continue
+		}
+
+		if managed {
+			// Recorded before the launch intent: a worktree the agent ran in is present.
+			if err := l.store.MarkWorktreePresent(ctx, job, job.Allocation.BaseSHA); err != nil {
+				if ctx.Err() != nil {
+					return launched
+				}
+				l.logger.Printf("launcher job #%d record worktree: %v", job.ID, err)
+				if _, retryErr := l.store.RetryPreparation(ctx, job, false); retryErr != nil {
+					l.logger.Printf("launcher hold job #%d: %v", job.ID, retryErr)
+				}
+				continue
+			}
 		}
 
 		plan, err := l.adapter.PlanLaunch(ctx, job)
@@ -185,14 +219,14 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			if ctx.Err() != nil {
 				return launched
 			}
-			if (l.store.PrepareRetryEnabled() || errors.Is(err, adapter.ErrStagingBlocked)) && errors.Is(err, adapter.ErrPreparationUnconfirmed) {
+			if (retry || errors.Is(err, adapter.ErrStagingBlocked)) && errors.Is(err, adapter.ErrPreparationUnconfirmed) {
 				if _, retryErr := l.store.RetryLaunchStaging(ctx, job); retryErr != nil {
 					l.logger.Printf("launcher hold job #%d after staging error: %v", job.ID, retryErr)
 				}
 				if l.probeHost != nil {
 					l.probeHost(job.Host)
 				}
-				if !l.store.PrepareRetryEnabled() {
+				if !retry {
 					skip[job.ID] = struct{}{}
 				}
 				continue

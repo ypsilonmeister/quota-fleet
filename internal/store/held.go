@@ -55,10 +55,7 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 	payload := p.Payload
 	payload.RequestID = reqID
 	payload.Effort = strings.TrimSpace(payload.Effort)
-	payloadBytes, err := json.Marshal(payload)
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: encode payload: %v", ErrInvalidInput, err)
-	}
+	payload.WorktreeAllocationID = ""
 	altPoolsJSON, err := encodeAltPools(p.AltPools)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, err)
@@ -102,6 +99,23 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 			return err
 		}
 
+		// The allocation is made now, not at release, so that a branch conflict is
+		// reported to the caller (docs/28). The payload keeps it.
+		stored := payload
+		if err := s.bindExplicitWorkdirTx(ctx, conn, &stored); err != nil {
+			return err
+		}
+		if stored.WorktreeAllocationID == "" && managedSpec(stored.WorktreeSpec) {
+			alloc, err := s.allocateJobTx(ctx, conn, &stored)
+			if err != nil {
+				return err
+			}
+			stored.WorktreeAllocationID = alloc
+		}
+		payloadBytes, err := json.Marshal(stored)
+		if err != nil {
+			return fmt.Errorf("%w: encode payload: %v", ErrInvalidInput, err)
+		}
 		heldID, err := insertHeldTx(ctx, conn, reqID, p, altPoolsJSON, string(payloadBytes), "", 0)
 		if err != nil {
 			if isUniqueConstraintError(err) {
@@ -116,6 +130,11 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 				}
 			}
 			return err
+		}
+		if stored.WorktreeAllocationID != "" {
+			if _, err := conn.ExecContext(ctx, `UPDATE held_jobs SET worktree_allocation_id = ? WHERE id = ?`, stored.WorktreeAllocationID, heldID); err != nil {
+				return err
+			}
 		}
 
 		h, err := queryHeldJobByID(ctx, conn, heldID)
