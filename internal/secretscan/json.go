@@ -18,15 +18,17 @@ const (
 // JSONInputs returns every string of raw (values and object keys, repeated keys
 // included) as a field input named by its JSON path. Path segments that dst, the type the
 // document is decoded into, does not define are written as [unknown]. Reading stops at the
-// first syntax error: such a document registers nothing.
+// first syntax error: such a document registers nothing. Nesting does not end the scan: below
+// maxJSONDepth every string is still returned, named by the path at that depth.
 func JSONInputs(raw []byte, dst any) []Input {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var out []Input
 	var walk func(t reflect.Type, path string, depth int) bool
+	var flatten func(path string) bool
 	walk = func(t reflect.Type, path string, depth int) bool {
 		tok, err := dec.Token()
-		if err != nil || depth > maxJSONDepth {
+		if err != nil {
 			return false
 		}
 		t = concrete(t)
@@ -34,6 +36,9 @@ func JSONInputs(raw []byte, dst any) []Input {
 		case string:
 			out = append(out, TextInput(SourceField, path, v))
 		case json.Delim:
+			if depth >= maxJSONDepth {
+				return flatten(path)
+			}
 			for i := 0; dec.More(); i++ {
 				if v == '[' {
 					var elem reflect.Type
@@ -59,6 +64,27 @@ func JSONInputs(raw []byte, dst any) []Input {
 			}
 			if _, err := dec.Token(); err != nil {
 				return false
+			}
+		}
+		return true
+	}
+	// flatten reads the rest of the container just opened without recursing, so that paths
+	// and the stack stay bounded.
+	flatten = func(path string) bool {
+		for open := 1; open > 0; {
+			tok, err := dec.Token()
+			if err != nil {
+				return false
+			}
+			switch v := tok.(type) {
+			case string:
+				out = append(out, TextInput(SourceField, path, v))
+			case json.Delim:
+				if v == '{' || v == '[' {
+					open++
+				} else {
+					open--
+				}
 			}
 		}
 		return true

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -658,5 +659,21 @@ func TestSecretScanAfterExpiredLease(t *testing.T) {
 	var rows int
 	if err2 := f.raw().QueryRow(`SELECT count(*) FROM chain_secret_findings`).Scan(&rows); err != nil || err2 != nil || rows != 1 || len(notes) != 1 {
 		t.Fatal(rows, len(notes), err, err2)
+	}
+}
+
+func TestWithholdDefinition(t *testing.T) {
+	d := &ChainDriver{config: &config.Config{}}
+	var err error
+	if d.scanner, err = secretscan.New(secretscan.Options{Key: []byte(strings.Repeat("k", 32))}); err != nil {
+		t.Fatal(err)
+	}
+	def := &chain.Definition{PublishRepo: "o/r"}
+	if d.withholdDefinition(context.Background(), def) {
+		t.Fatal("clean definition withheld")
+	}
+	def.PublishRepo = "gh" + "p_" + strings.Repeat("Ab3", 13)
+	if !d.withholdDefinition(context.Background(), def) {
+		t.Fatal("matching definition logged")
 	}
 }

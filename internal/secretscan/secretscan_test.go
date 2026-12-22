@@ -231,3 +231,42 @@ func FuzzScan(f *testing.F) {
 		_, _ = ParsePatch(text)
 	})
 }
+
+func TestJSONInputsReadsPastTheDepthLimit(t *testing.T) {
+	deep := strings.Repeat(`{"a":[`, 3000) + `"bottom"` + strings.Repeat(`]}`, 3000)
+	var dst struct {
+		Instructions string `json:"instructions"`
+	}
+	in := JSONInputs([]byte(`{"x":`+deep+`,"instructions":"later"}`), &dst)
+	found := map[string]string{}
+	for _, i := range in {
+		found[i.Lines[0].Text] = i.Name
+		if strings.Count(i.Name, ".") > maxJSONDepth {
+			t.Fatalf("path is not bounded: %d bytes", len(i.Name))
+		}
+	}
+	if found["later"] != "instructions" || found["bottom"] == "" {
+		t.Fatalf("strings were skipped: %d inputs", len(in))
+	}
+}
+
+func TestAssignmentNeedsADotToBeCode(t *testing.T) {
+	sc, err := New(Options{Key: []byte(strings.Repeat("k", 32))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	literal := strings.Repeat("Qwer", 5) + "Z"
+	for _, phase := range []Phase{PhaseRegister, PhasePublish} {
+		for text, want := range map[string]int{
+			"PASSWORD=" + literal:                  1,
+			`PASSWORD="` + literal + `"`:           1,
+			"password = settings.DatabasePassword": 0,
+			"Token: &options.RegistrationToken,":   0,
+		} {
+			res, err := sc.Scan(context.Background(), phase, nil, TextInput(SourceField, "instructions", text))
+			if err != nil || res.BlockedTotal != want {
+				t.Errorf("%v %q: %d %v", phase, text, res.BlockedTotal, err)
+			}
+		}
+	}
+}

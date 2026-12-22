@@ -141,7 +141,8 @@ func (s *Server) scanRegistration(w http.ResponseWriter, r *http.Request, body [
 		writeError(w, http.StatusInternalServerError, "secret scan could not run")
 		return nil, false
 	}
-	g.result, g.withhold = res, res.BlockedTotal > 0
+	// An allowed match is still not to be printed.
+	g.result, g.withhold = res, res.BlockedTotal > 0 || res.AllowedTotal > 0
 	if res.BlockedTotal == 0 {
 		return g, true
 	}

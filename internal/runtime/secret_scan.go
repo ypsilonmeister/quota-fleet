@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/secretscan"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -529,6 +530,24 @@ func (d *ChainDriver) secretScanner(ctx context.Context) (*secretscan.Scanner, e
 	}
 	d.scanner, err = d.store.NewSecretScanner(ctx, o)
 	return d.scanner, err
+}
+
+// withholdDefinition reports whether admission of a later step must keep the definition's
+// values out of the log: something in it matches, allowed or not, or it was not looked for.
+func (d *ChainDriver) withholdDefinition(ctx context.Context, def *chain.Definition) bool {
+	if d.config.EffectiveSecretScanMode() == config.SecretScanOff {
+		return true
+	}
+	scanner, err := d.secretScanner(ctx)
+	if err != nil {
+		return true
+	}
+	body, err := json.Marshal(def)
+	if err != nil {
+		return true
+	}
+	res, err := scanner.Scan(ctx, secretscan.PhaseRegister, nil, secretscan.JSONInputs(body, def)...)
+	return err != nil || res.BlockedTotal+res.AllowedTotal > 0
 }
 
 // scanGaps binds each gap to the compared range, so an allowance covers only what a

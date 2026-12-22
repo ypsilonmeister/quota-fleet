@@ -273,7 +273,11 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		if snap.Artifact != nil && (planned.NextStep == store.ChainStepFix || planned.NextStep == store.ChainStepPublish) {
 			in.ReviewedCommit = snap.Artifact.ReviewedCommit
 		}
-		w, reject, err := chain.PlanStep(ctx, d.adm, def, in)
+		adm := d.adm
+		if d.withholdDefinition(ctx, def) {
+			adm = adm.Withholding()
+		}
+		w, reject, err := chain.PlanStep(ctx, adm, def, in)
 		if err != nil {
 			return err
 		}

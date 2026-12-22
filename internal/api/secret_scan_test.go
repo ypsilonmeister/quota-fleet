@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -309,4 +310,51 @@ func TestSecretScanRejectsPreconditions(t *testing.T) {
 		t.Fatalf("rows %v", rows)
 	}
 	e.absent(t, key)
+}
+
+// A deep unknown field must not end the scan before the fields that follow it.
+func TestSecretScanReadsFieldsAfterDeepNesting(t *testing.T) {
+	e := newScanEnv(t, "", "off")
+	key := dummyKey("deep")
+	deep := strings.Repeat("[", 200) + strings.Repeat("]", 200)
+	for i, field := range []string{"instructions", "acceptance_criteria"} {
+		body := jsonBytes(fmt.Sprintf(`{"request_id":"deep%d","title":"t","agent":"codex","x":%s,%q:%q}`, i, deep, field, key))
+		status, got := e.post(t, "/jobs", "tok-alice", body)
+		if status != http.StatusBadRequest || !strings.Contains(got, secretDetectedCode) || strings.Contains(got, key) {
+			t.Fatalf("%s: %d %s", field, status, got)
+		}
+	}
+	if rows := e.rows(t); rows != [4]int{} {
+		t.Fatalf("rows %v", rows)
+	}
+	e.absent(t, key)
+}
+
+// Registering under an allowance still keeps the value out of the log.
+func TestSecretScanAllowedValueIsNotLogged(t *testing.T) {
+	for _, gate := range []string{config.GateModeDryRun, config.GateModeEnforce} {
+		t.Run(gate, func(t *testing.T) {
+			e := newScanEnv(t, "", gate)
+			key := dummyKey("model")
+			req := map[string]any{"request_id": "m", "title": "t", "agent": "codex", "model": key}
+			status, body := e.post(t, "/jobs", "tok-alice", req)
+			if status != http.StatusBadRequest {
+				t.Fatalf("%d %s", status, body)
+			}
+			f := decodeString[SecretRejection](t, body).Findings[0]
+			if status, body := e.post(t, "/secret-allowances", "tok-ops", AllowSecretRequest{f.Fingerprint, f.Rule, "fixture"}); status != 201 {
+				t.Fatalf("allow: %d %s", status, body)
+			}
+			e.logs.Reset()
+			if status, body := e.post(t, "/jobs", "tok-alice", req); status != 201 {
+				t.Fatalf("resend: %d %s", status, body)
+			}
+			if !strings.Contains(e.logs.String(), "gate skipped") {
+				t.Fatal("the admission line was not logged")
+			}
+			if strings.Contains(e.logs.String(), key) {
+				t.Fatal("allowed value written to the log")
+			}
+		})
+	}
 }

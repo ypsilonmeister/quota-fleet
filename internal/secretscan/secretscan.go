@@ -165,7 +165,7 @@ var (
 		`["']?[ \t]*(?::=|=|:)[ \t]*(?:"([^"]{16,})"|'([^']{16,})'|([^\s"',;]{16,}))`)
 	assignHints = []string{"token", "secret", "passw", "key"}
 	// An unquoted value like these is code, not a literal.
-	selectorPattern = regexp.MustCompile(`^[&*!]?[A-Za-z_]+(?:\.[A-Za-z_]+)*$`)
+	selectorPattern = regexp.MustCompile(`^[&*!]?[A-Za-z_]+(?:\.[A-Za-z_]+)+$`)
 
 	keyBegin = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)
 	keyEnd   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)
