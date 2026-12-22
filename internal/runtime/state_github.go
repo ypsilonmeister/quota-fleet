@@ -138,8 +138,11 @@ func (c *stateGitHub) post(ctx context.Context, path, token string, payload any)
 
 // token requests an installation token limited to reading one repository.
 func (c *stateGitHub) token(ctx context.Context, repo string) (string, statecheck.Observation) {
+	// appWide holds until the failure is known to concern one repository only.
+	appWide := true
 	fail := func(reason statecheck.Reason, r stateResponse) (string, statecheck.Observation) {
-		return "", statecheck.Observation{Failure: reason, HTTPStatus: r.status, RetryAfter: r.retryAfter}
+		return "", statecheck.Observation{Failure: reason, HTTPStatus: r.status, RetryAfter: r.retryAfter,
+			AppWide: appWide}
 	}
 	s := c.settings
 	_, name, ok := strings.Cut(repo, "/")
@@ -158,8 +161,10 @@ func (c *stateGitHub) token(ctx context.Context, repo string) (string, statechec
 		if r.failure.Retryable() {
 			return fail(r.failure, r)
 		}
+		appWide = r.status == http.StatusUnauthorized
 		return fail(statecheck.ReasonAuth, r)
 	}
+	appWide = false
 	var response struct{ Token string }
 	if json.Unmarshal(r.body, &response) != nil || response.Token == "" {
 		return fail(statecheck.ReasonResponseInvalid, r)
@@ -175,12 +180,13 @@ func (c *stateGitHub) observe(ctx context.Context, token, repo string, number in
 		Ref: "refs/heads/" + branch, WithRef: branch != ""}
 	r := c.post(ctx, "/graphql", token, graphqlRequest[stateQueryVariables]{stateQueryV1, v})
 	if r.failure != "" {
-		return statecheck.Observation{Failure: r.failure, HTTPStatus: r.status, RetryAfter: r.retryAfter}
+		return statecheck.Observation{Failure: r.failure, HTTPStatus: r.status, RetryAfter: r.retryAfter,
+			AppWide: r.failure.Retryable()}
 	}
 	o := parseStateResponse(r.body, v.WithPR, v.WithRef)
 	o.HTTPStatus = r.status
 	if o.Failure == statecheck.ReasonRateLimited {
-		o.RetryAfter = r.retryAfter
+		o.RetryAfter, o.AppWide = r.retryAfter, true
 	}
 	return o
 }

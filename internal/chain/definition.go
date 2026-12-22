@@ -63,6 +63,8 @@ type StepTemplate struct {
 	OnRateLimit string `json:"on_rate_limit,omitempty"`
 	// StateChecks are GitHub state conditions of the step's job (docs/25).
 	StateChecks statecheck.List `json:"state_checks,omitempty"`
+	// Preconditions are judged right before the step's job is launched (docs/28).
+	Preconditions statecheck.Preconditions `json:"preconditions,omitempty"`
 }
 
 // Steps is the fixed set of C1 step templates.
@@ -153,7 +155,7 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 	if len(wire.Version) != 0 && d.Version != 1 && d.Version != 2 {
 		return nil, fmt.Errorf("%w: unsupported definition_version", ErrInvalidDefinition)
 	}
-	stateful := len(wire.Target) != 0
+	stateful, preconditioned := len(wire.Target) != 0, false
 	for name, step := range wire.Steps {
 		publish := d.Version == 2 && strings.EqualFold(name, store.ChainStepPublish)
 		if publish && name != store.ChainStepPublish {
@@ -178,6 +180,7 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 				return nil, fmt.Errorf("%w: require_body_head is only allowed on v2 publish", ErrInvalidDefinition)
 			}
 			stateful = stateful || strings.EqualFold(k, "state_checks")
+			preconditioned = preconditioned || strings.EqualFold(k, "preconditions")
 			if publish && strings.EqualFold(k, "effort") {
 				return nil, fmt.Errorf("%w: steps.publish.effort is not allowed on v2 publish", ErrInvalidDefinition)
 			}
@@ -188,7 +191,7 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 	}
 	// The struct decoder merges repeated objects, while a map keeps only
 	// the last value. Check the original keys before trusting the action.
-	if stateful || d.Version == 2 {
+	if stateful || preconditioned || d.Version == 2 {
 		if err := statecheck.RejectDuplicateKeys(raw); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
 		}
@@ -348,6 +351,9 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		}
 	}
 	if err := d.validateStateChecks(); err != nil {
+		return err
+	}
+	if err := d.validatePreconditions(); err != nil {
 		return err
 	}
 	if d.Version == 2 {
@@ -605,6 +611,18 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 			}
 		}
 	}
+	preconditions, preconditionBy := t.Preconditions, ""
+	if len(preconditions) > 0 {
+		preconditionBy = in.Run.Owner
+		values := statecheck.Values{PR: in.StatePR, LatestHead: in.LatestHead, ReviewedCommit: in.ReviewedCommit}
+		if d.Version == 2 {
+			values.PR = in.PublishPR
+		}
+		preconditions = preconditions.Resolve(values)
+		if preconditions.HasRefs() {
+			return store.CreateJobParams{}, fmt.Errorf("%w: steps.%s", ErrPreconditionReference, in.Step)
+		}
+	}
 	title, err := Expand(t.Title, vars)
 	if err != nil {
 		return store.CreateJobParams{}, err
@@ -639,6 +657,8 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		OnRateLimit:        t.OnRateLimit,
 		StateChecks:        checks,
 		StateCheckBy:       checkBy,
+		Preconditions:      preconditions,
+		PreconditionBy:     preconditionBy,
 	}, nil
 }
 
