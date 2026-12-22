@@ -15,7 +15,10 @@ def main():
     parser.add_argument("issue", help="GitHub.com issue URL")
     parser.add_argument("--publish-repo", help="defaults to the issue's owner/repo")
     parser.add_argument("--host", required=True)
-    parser.add_argument("--workdir", required=True, help="absolute path unique to this trial")
+    location = parser.add_mutually_exclusive_group(required=True)
+    location.add_argument("--workdir", help="absolute path unique to this trial")
+    location.add_argument("--managed-worktree", action="store_true",
+                          help="let the fleet allocate the worktree (Linux workers, docs/28)")
     parser.add_argument("--repo-path", required=True, help="path of the existing repository on the worker")
     parser.add_argument("--base-ref", required=True)
     parser.add_argument("--branch", required=True, help="worktree branch unique to this trial")
@@ -36,7 +39,8 @@ def main():
         parser.error("expected a GitHub.com issue URL and a valid publish repository")
     if args.trial < 1 or args.max_rounds < 1:
         parser.error("trial and max-rounds must be positive")
-    if not (PurePosixPath(args.workdir).is_absolute() or PureWindowsPath(args.workdir).is_absolute()):
+    if args.workdir is not None and not (
+            PurePosixPath(args.workdir).is_absolute() or PureWindowsPath(args.workdir).is_absolute()):
         parser.error("workdir must be absolute on the worker")
 
     steps = json.loads(Path(__file__).with_name("chain_v2_template.json").read_text(encoding="utf-8"))
@@ -122,6 +126,9 @@ def main():
         },
         "steps": steps,
     }
+    if args.managed_worktree:
+        del definition["workspace"]["workdir"]
+        definition["workspace"]["worktree_spec"]["managed"] = True
     if args.state_checks:
         definition["state_target"] = {"repo": repo, "branch": args.branch}
     rendered = json.dumps(definition, ensure_ascii=False, indent=2) + "\n"

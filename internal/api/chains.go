@@ -45,14 +45,21 @@ type ChainRunDTO struct {
 	UpdatedAt         time.Time     `json:"updated_at"`
 	ResumedFromRunID  string        `json:"resumed_from_run_id,omitempty"`
 	ResumedFromSeq    int           `json:"resumed_from_seq,omitempty"`
+	// Worktree is the managed worktree of the run (docs/28); only the ID in lists.
+	Worktree *WorktreeRefDTO `json:"worktree,omitempty"`
 }
 
 func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
 	if r == nil {
 		return nil
 	}
+	var worktree *WorktreeRefDTO
+	if r.WorktreeAllocationID != "" {
+		worktree = &WorktreeRefDTO{ID: r.WorktreeAllocationID}
+	}
 	return &ChainRunDTO{
-		ID: r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
+		Worktree: worktree,
+		ID:       r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
 		DefinitionHash: r.DefinitionHash, DefinitionVersion: r.DefinitionVersion,
 		Status: string(r.Status), Outcome: store.ChainOutcome(r.Status, r.StopReason), CurrentSeq: r.CurrentSeq, Revision: r.Revision, Round: r.Round,
 		MaxRounds: r.MaxRounds, MaxSteps: r.MaxSteps, StopReason: r.StopReason, StopDetail: r.StopDetail,
@@ -472,6 +479,12 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 		return
 	}
 	out := ChainDetailResponse{Run: toChainRunDTO(run), Steps: []ChainStepDTO{}, Notifications: []ChainNotificationDTO{}, Created: created}
+	if a, err := s.store.ChainWorktree(ctx, run); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if a != nil {
+		out.Run.Worktree = &WorktreeRefDTO{ID: a.ID, Path: a.Path, Branch: a.Branch, State: a.State}
+	}
 	out.Run.ChainDecisionStatus = outcome.ChainDecisionStatus
 	out.RoundLimit = outcome.RoundLimit
 	out.ResumedByRunIDs = outcome.ResumedByRunIDs

@@ -16,13 +16,13 @@ class RegisterChainTest(unittest.TestCase):
         self.pr_body = self.steps.pop("pr_body_instructions")
         self.settings = {name: {"agent": "codex"} for name in self.steps if name != "publish"}
 
-    def render(self, *args, expected_code=0):
+    def render(self, *args, expected_code=0, location=("--workdir", "/work")):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "steps.json"
             path.write_text(json.dumps(self.settings), encoding="utf-8")
             result = subprocess.run([
                 sys.executable, str(SCRIPT), ISSUE, "--host", "worker",
-                "--workdir", "/work", "--repo-path", "/repo", "--base-ref", "main",
+                *location, "--repo-path", "/repo", "--base-ref", "main",
                 "--branch", "trial", "--trial", "1", "--step-settings", str(path),
                 "--render-only", *args,
             ], capture_output=True, encoding="utf-8")
@@ -55,6 +55,13 @@ class RegisterChainTest(unittest.TestCase):
             "steps": self.steps,
         }
         self.assertEqual(self.render().stdout, json.dumps(expected, ensure_ascii=False, indent=2) + "\n")
+
+    def test_managed_worktree(self):
+        workspace = json.loads(self.render(location=("--managed-worktree",)).stdout)["workspace"]
+        self.assertNotIn("workdir", workspace)
+        self.assertTrue(workspace["worktree_spec"]["managed"])
+        self.render("--managed-worktree", expected_code=2)
+        self.render(expected_code=2, location=())
 
     def test_pr_body_instructions(self):
         wanted = {

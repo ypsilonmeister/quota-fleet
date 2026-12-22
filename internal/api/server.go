@@ -89,6 +89,8 @@ type Options struct {
 	EventsHeartbeat time.Duration
 	// GateReleaser handles POST /gate/held/{id}/release via immediate quota re-evaluation.
 	GateReleaser GateReleaser
+	// Worktrees runs managed worktree cleanup requests (docs/28). Optional.
+	Worktrees WorktreeOperator
 	// ExplainAutoRelease reports whether the periodic release loop is active.
 	ExplainAutoRelease func() string
 	// AgentChecker handles POST /agents/check via immediate host×agent version probing.
@@ -198,6 +200,7 @@ type Server struct {
 	agents           []string
 	cfg              *config.Config
 	gateReleaser     GateReleaser
+	worktrees        WorktreeOperator
 	agentChecker     AgentChecker
 	effortProbe      *effortProber
 	nowFn            func() time.Time
@@ -310,6 +313,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 		agents:           normalizeSortedNames(agentNames),
 		cfg:              opts.Config,
 		gateReleaser:     opts.GateReleaser,
+		worktrees:        opts.Worktrees,
 		agentChecker:     opts.AgentChecker,
 		effortProbe:      newEffortProber(opts.HostAccess, opts.EffortProbeTimeout, nowFn),
 		nowFn:            nowFn,
@@ -361,6 +365,10 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /jobs/{id}/release-workspace", s.requireScope(config.ScopeOperate, s.handleReleaseWorkspace))
 	mux.HandleFunc("POST /jobs/{id}/reject-invalid", s.requireScope(config.ScopeWorker, s.handleRejectInvalidJob))
 	mux.HandleFunc("POST /jobs/{id}/deliver", s.requireScope(config.ScopeOperate, s.handleDeliverJob))
+	mux.HandleFunc("GET /worktrees", s.requireScope(config.ScopeRead, s.handleListWorktrees))
+	mux.HandleFunc("GET /worktrees/{id}", s.requireScope(config.ScopeRead, s.handleGetWorktree))
+	mux.HandleFunc("POST /worktrees/{id}/cleanup", s.requireScope(config.ScopeOperate, s.handleCleanupWorktree))
+	mux.HandleFunc("POST /worktrees/{id}/forget", s.requireScope(config.ScopeOperate, s.handleForgetWorktree))
 	mux.HandleFunc("POST /chains", s.requireScope(config.ScopeRegister, s.handleCreateChain))
 	mux.HandleFunc("GET /chains", s.requireScope(config.ScopeRead, s.handleListChains))
 	mux.HandleFunc("GET /chains/{id}", s.requireScope(config.ScopeRead, s.handleGetChain))
