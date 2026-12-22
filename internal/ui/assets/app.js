@@ -1278,6 +1278,19 @@
 
   function jobStatusNodes(job) {
     const nodes = [statusBadge(job.status)];
+    const pre = job.precondition;
+    if (pre && pre.state !== "pending") {
+      const states = {
+        waiting: L("precondition.waiting"),
+        passed: L("precondition.passed"),
+        stale: L("precondition.stale")
+      };
+      const state = states[pre.state] || pre.state;
+      nodes.push(el("div", {
+        className: "small muted",
+        text: () => t("precondition.status", { state: i18n.resolve(state), reason: pre.reason || pre.code || "-" })
+      }));
+    }
     const gate = job.host_gate;
     if (gate && gate.reason) {
       const reasons = {

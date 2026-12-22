@@ -59,6 +59,9 @@ func Decide(s store.ChainSnapshot, now time.Time, stallAfter time.Duration) stor
 		case store.StatusFailed:
 			return stop(store.ChainStopStepFailed, fmt.Sprintf("%s job #%d failed: %s", st.Step, job.ID, truncate(job.LastError, 300))) // R6
 		case store.StatusCancelled:
+			if s.StaleCode != "" {
+				return stop(s.StaleCode, fmt.Sprintf("%s job #%d was not launched: %s (%s)", st.Step, job.ID, s.StaleCode, s.StaleReason))
+			}
 			return stop(store.ChainStopStepCancelled, fmt.Sprintf("%s job #%d was cancelled", st.Step, job.ID)) // R7
 		case store.StatusDone:
 		default:

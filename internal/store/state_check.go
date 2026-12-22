@@ -188,7 +188,10 @@ func matchJobStateChecks(ctx context.Context, q queryRower, jobID int64, p Creat
 	if cur == nil {
 		cur = &JobStateChecks{}
 	}
-	return MatchStateChecks(cur.Checks, cur.Registrant, p)
+	if err := MatchStateChecks(cur.Checks, cur.Registrant, p); err != nil {
+		return err
+	}
+	return matchJobPreconditions(ctx, q, jobID, p)
 }
 
 func insertJobStateChecks(ctx context.Context, conn *sql.Conn, jobID int64, p CreateJobParams) error {
@@ -299,6 +302,14 @@ func verifyStepStateChecks(snap *ChainSnapshot, step string, p CreateJobParams) 
 		return fmt.Errorf("%w: planned state_checks differ from the saved artifacts", ErrConflict)
 	}
 	return nil
+}
+
+// MatchHeldDeclarations applies both resend rules to a saved hold.
+func MatchHeldDeclarations(held, p CreateJobParams) error {
+	if err := MatchStateChecks(held.StateChecks, held.StateCheckBy, p); err != nil {
+		return err
+	}
+	return MatchPreconditions(held.Preconditions, held.PreconditionBy, p)
 }
 
 // GetStateRun returns the external evaluation progress of a job, or nil.

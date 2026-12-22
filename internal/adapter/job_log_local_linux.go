@@ -20,14 +20,23 @@ func localJobLog(ctx context.Context, wd string, parts []string, maxBytes int) (
 	wd = expandLocalTilde(wd)
 	info, stop, err := lstatChain(wd, parts)
 	if errors.Is(err, syscall.ENOTDIR) {
-		return JobLogChunk{}, nil
+		return JobLogChunk{State: LogStateMissing}, nil
 	}
-	if err != nil || stop != nil || !info.Mode().IsRegular() {
+	if err != nil {
 		return JobLogChunk{}, err
+	}
+	if stop != nil {
+		if stop.Symlink {
+			return JobLogChunk{State: LogStateSymlink}, nil
+		}
+		return JobLogChunk{State: LogStateMissing}, nil
+	}
+	if !info.Mode().IsRegular() {
+		return JobLogChunk{State: LogStateNotRegular}, nil
 	}
 	parent, err := syscall.Open(wd, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
-		return JobLogChunk{}, nil
+		return JobLogChunk{State: LogStateMissing}, nil
 	}
 	if err != nil {
 		return JobLogChunk{}, err
@@ -38,7 +47,7 @@ func localJobLog(ctx context.Context, wd string, parts []string, maxBytes int) (
 	for _, part := range parts[:len(parts)-1] {
 		next, err := syscall.Openat(parent, part, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
-			return JobLogChunk{}, nil
+			return JobLogChunk{State: LogStateChanged}, nil
 		}
 		if err != nil {
 			return JobLogChunk{}, err
@@ -48,7 +57,7 @@ func localJobLog(ctx context.Context, wd string, parts []string, maxBytes int) (
 	}
 	fd, err := syscall.Openat(parent, parts[len(parts)-1], syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.ENODEV) {
-		return JobLogChunk{}, nil
+		return JobLogChunk{State: LogStateChanged}, nil
 	}
 	if err != nil {
 		return JobLogChunk{}, err
@@ -56,8 +65,11 @@ func localJobLog(ctx context.Context, wd string, parts []string, maxBytes int) (
 	f := os.NewFile(uintptr(fd), parts[len(parts)-1])
 	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+	if err != nil {
 		return JobLogChunk{}, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return JobLogChunk{State: LogStateChanged}, nil
 	}
 	if opened.Size() > int64(maxBytes) {
 		if _, err := f.Seek(opened.Size()-int64(maxBytes), io.SeekStart); err != nil {
@@ -70,7 +82,7 @@ func localJobLog(ctx context.Context, wd string, parts []string, maxBytes int) (
 	}
 	again, stop, err := lstatChain(wd, parts)
 	if err != nil || stop != nil || !os.SameFile(opened, again) {
-		return JobLogChunk{}, nil
+		return JobLogChunk{State: LogStateChanged}, nil
 	}
 	return makeJobLogChunk(string(data), opened.Size(), opened.ModTime(), maxBytes), nil
 }

@@ -88,17 +88,19 @@ type ResumePlan struct {
 }
 
 var resumeAllowedReasons = map[string]bool{
-	store.ChainStopStepFailed:         true,
-	store.ChainStopVerdictUnavailable: true,
-	"publish_target_unavailable":      true,
-	store.ChainStopReleaseFailed:      true,
-	store.ChainStopAdmissionRejected:  true,
-	store.ChainStopStepCancelled:      true,
-	store.ChainStopMaxRoundsExceeded:  true,
-	store.ChainStopFixNoChange:        true,
-	store.ChainStopNonConvergence:     true,
-	"publish_precondition_failed":     true,
-	"publish_target_changed":          true,
+	store.ChainStopStepFailed:          true,
+	store.ChainStopVerdictUnavailable:  true,
+	"publish_target_unavailable":       true,
+	store.ChainStopReleaseFailed:       true,
+	store.ChainStopAdmissionRejected:   true,
+	store.ChainStopStepCancelled:       true,
+	store.ChainStopStaleTarget:         true,
+	store.ChainStopWorkdirRepoMismatch: true,
+	store.ChainStopMaxRoundsExceeded:   true,
+	store.ChainStopFixNoChange:         true,
+	store.ChainStopNonConvergence:      true,
+	"publish_precondition_failed":      true,
+	"publish_target_changed":           true,
 }
 
 // Pre-intent publish details (runtime/chain_publish.go): the run stopped before any

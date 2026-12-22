@@ -238,6 +238,11 @@ type CreateJobParams struct {
 	// AcceptanceCriteria. StateCheckBy is the token name that registered them.
 	StateChecks  statecheck.List `json:"state_checks,omitempty"`
 	StateCheckBy string          `json:"state_check_by,omitempty"`
+
+	// Preconditions are judged right before the CLI is launched (docs/28).
+	// PreconditionBy is the token name that registered them.
+	Preconditions  statecheck.Preconditions `json:"preconditions,omitempty"`
+	PreconditionBy string                   `json:"precondition_by,omitempty"`
 }
 
 // CompleteResult holds the outcome of Complete.

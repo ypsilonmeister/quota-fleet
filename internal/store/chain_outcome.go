@@ -16,6 +16,10 @@ func ChainOutcome(status ChainRunStatus, reason string) string {
 		if reason == ChainStopMaxRoundsExceeded || reason == ChainStopFixNoChange || reason == ChainStopNonConvergence {
 			return "decision_required"
 		}
+		// A stale target is a cancellation, not a failure of the work (docs/28).
+		if reason == ChainStopStaleTarget || reason == ChainStopWorkdirRepoMismatch {
+			return string(ChainRunCancelled)
+		}
 		return "failed"
 	}
 	return string(status)
