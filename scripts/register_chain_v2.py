@@ -22,7 +22,8 @@ def main():
     parser.add_argument("--trial", required=True, type=int)
     parser.add_argument("--max-rounds", type=int, default=3)
     parser.add_argument("--step-settings", required=True, type=Path,
-                        help="JSON object keyed by job step, with agent and optional model, effort, or acceptance_criteria")
+                        help="JSON object keyed by job step, with agent and optional model, effort, or acceptance_criteria; "
+                             "review and design_review also take a boolean fresh_session")
     parser.add_argument("--url", help="quota-fleet API URL")
     parser.add_argument("--state-checks", action="store_true", help="verify the GitHub PR and branch at job completion")
     parser.add_argument("--base-sha", help="verified base commit for --state-checks when the worker repository is remote")
@@ -80,6 +81,12 @@ def main():
         step = steps[name]
         step["title"] = f"{issue_ref} {step['title']}"
         config = settings[name]
+        fresh_session = None
+        if name in ("review", "design_review") and isinstance(config, dict) and "fresh_session" in config:
+            config = dict(config)
+            fresh_session = config.pop("fresh_session")
+            if not isinstance(fresh_session, bool):
+                parser.error(f"{name} fresh_session must be true or false")
         if (not isinstance(config, dict)
                 or config.keys() - {"agent", "model", "effort", "acceptance_criteria"}
                 or any(not isinstance(value, str) for value in config.values())
@@ -88,6 +95,8 @@ def main():
         step["instructions"] = f"Issue: {args.issue}\n" + step["instructions"].replace("$repo", repo)
         step["acceptance_criteria"] = step["acceptance_criteria"].replace("$issue", args.issue)
         step["agent"] = config["agent"]
+        if fresh_session:
+            step["fresh_session"] = True
         if config.get("model"):
             step["model"] = config["model"]
         if config.get("effort"):

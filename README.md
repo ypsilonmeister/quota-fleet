@@ -663,8 +663,9 @@ the missing control plane around them.
    `changes_needed`, the run stops with `max_rounds_exceeded` without
    publishing. A separate step budget, `max_steps = 2 × max_rounds + 1`, bounds
    the whole run. The driver also stops and reports when a step fails or the
-   verdict is unusable. It does not yet resume the implementer's session, and
-   it does not check that the reviewer is from a different model family; choose
+   verdict is unusable. A fix resumes the implementer's session and a later
+   review round resumes the reviewer's own, when agent, model and host match.
+   It does not check that the reviewer is from a different model family; choose
    each step's agent accordingly.
 
 ## What this is not

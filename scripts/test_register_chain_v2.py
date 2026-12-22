@@ -88,6 +88,21 @@ class RegisterChainTest(unittest.TestCase):
         steps = json.loads(self.render().stdout)["steps"]
         self.assertEqual({k: v["effort"] for k, v in steps.items() if "effort" in v}, expected)
 
+    def test_fresh_session(self):
+        self.settings["review"]["fresh_session"] = True
+        self.settings["design_review"]["fresh_session"] = False
+        steps = json.loads(self.render().stdout)["steps"]
+        self.assertEqual({k for k, v in steps.items() if "fresh_session" in v}, {"review"})
+        self.assertIs(steps["review"]["fresh_session"], True)
+        for value in ("true", None, 1):
+            with self.subTest(value=value):
+                self.settings["review"]["fresh_session"] = value
+                self.assertIn("fresh_session", self.render(expected_code=2).stderr)
+
+    def test_fresh_session_other_step(self):
+        self.settings["fix"]["fresh_session"] = False
+        self.assertIn("fix", self.render(expected_code=2).stderr)
+
     def test_state_checks(self):
         names = ("implement", "review", "fix")
         for name in names:

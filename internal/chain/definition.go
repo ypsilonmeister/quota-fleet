@@ -45,7 +45,10 @@ type StepTemplate struct {
 	Action string `json:"action,omitempty"`
 	// RequireBodyHead makes the v2 publish step require the pull request body to end
 	// with the marker of the reviewed head (Issue #173).
-	RequireBodyHead    bool     `json:"require_body_head,omitempty"`
+	RequireBodyHead bool `json:"require_body_head,omitempty"`
+	// FreshSession makes a reviewer step start a fresh session every round instead of
+	// continuing its own from the second round on (Issue #207).
+	FreshSession       bool     `json:"fresh_session,omitempty"`
 	Title              string   `json:"title"`
 	Agent              string   `json:"agent"`
 	Model              string   `json:"model,omitempty"`
@@ -160,7 +163,17 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 		if err := json.Unmarshal(step, &fields); err != nil {
 			return nil, ErrInvalidDefinition
 		}
-		for k := range fields {
+		reviewer := strings.EqualFold(name, store.ChainStepReview) || strings.EqualFold(name, store.ChainStepDesignReview)
+		for k, v := range fields {
+			if strings.EqualFold(k, "fresh_session") {
+				if !reviewer {
+					return nil, fmt.Errorf("%w: fresh_session is only allowed on review and design_review", ErrInvalidDefinition)
+				}
+				// The struct decoder accepts null for a bool, so check the raw value.
+				if s := string(bytes.TrimSpace(v)); s != "true" && s != "false" {
+					return nil, fmt.Errorf("%w: steps.%s.fresh_session must be a boolean", ErrInvalidDefinition, name)
+				}
+			}
 			if !publish && strings.EqualFold(k, "require_body_head") {
 				return nil, fmt.Errorf("%w: require_body_head is only allowed on v2 publish", ErrInvalidDefinition)
 			}

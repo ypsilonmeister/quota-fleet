@@ -41,6 +41,10 @@ implementation → review → (fix → re-review) → merge-ready
   ledger**: pull request, job, agent, host, work directory, branch, and
   the agent's session id (recovered from the host's session logs at
   delivery time).
+- The first review is always a fresh session. In a chain run, later rounds of
+  the same review step resume that reviewer's own session, so they check the
+  earlier findings instead of starting over. Set `fresh_session: true` on a
+  review step where a repeated blind spot would be costly.
 - Review findings are **reproduced before they are fixed**. A finding that
   cannot be reproduced is reported as such, not silently "fixed".
 

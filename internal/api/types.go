@@ -37,6 +37,8 @@ type JobDTO struct {
 	Pool               string              `json:"pool,omitempty"`
 	AltPools           []string            `json:"alt_pools,omitempty"`
 	SessionID          string              `json:"session_id,omitempty"`
+	SessionSource      string              `json:"session_source,omitempty"`
+	SessionFallback    string              `json:"session_fallback,omitempty"`
 	CreatedBy          string              `json:"created_by,omitempty"`
 
 	SelectedAgent   string `json:"selected_agent,omitempty"`
@@ -109,6 +111,8 @@ func toJobDTO(j *store.Job) *JobDTO {
 		Model:              j.Model,
 		Pool:               j.Pool,
 		SessionID:          j.SessionID,
+		SessionSource:      j.SessionSource,
+		SessionFallback:    j.SessionFallback,
 		CreatedBy:          j.CreatedBy,
 	}
 	if len(j.AltPools) > 0 {

@@ -36,9 +36,9 @@ steps:
   publish:   {...}
 ```
 
-- 工程の雛形に書けるのは `title`・`agent`（必須）・`model`・`effort`・`pool`・`alt_pools`・`instructions`・`acceptance_criteria`・`target_ref` だけ。それ以外のキー（`request_id`・`parent_id`・`draft`・`workdir` など）は **400**（未知キーを拒否するデコード）。
+- 工程の雛形に書けるのは `title`・`agent`（必須）・`model`・`effort`・`pool`・`alt_pools`・`instructions`・`acceptance_criteria`・`target_ref`（review / design_review はさらに `fresh_session`）だけ。それ以外のキー（`request_id`・`parent_id`・`draft`・`workdir` など）は **400**（未知キーを拒否するデコード）。
 - `effort` はジョブ工程ごとに指定する。前後の空白を除き、空文字は省略と同じ扱いで `definition_hash` も変わらない。許可値は [ジョブの effort](21-job-effort.md) を参照。v2 の `steps.publish` はアクションなので、空文字でも `effort` キーは指定できない。
-- 登録時に後続工程も含めて `agent` と `effort` の組み合わせを検証する。ホスト設定があれば起動コマンド（修正工程ではセッション再開用も対象）を確認し、SSH 接続が構成されていれば CLI の対応状況も調べる。不正な指定や非対応の CLI は **400**、ホストに接続できず確認できない場合は **503** を返す。
+- 登録時に後続工程も含めて `agent` と `effort` の組み合わせを検証する。ホスト設定があれば起動コマンド（修正工程と、`fresh_session` でないレビュー工程ではセッション再開用も対象）を確認し、SSH 接続が構成されていれば CLI の対応状況も調べる。不正な指定や非対応の CLI は **400**、ホストに接続できず確認できない場合は **503** を返す。
 - `workspace.workdir` は必須（`worktree_spec` だけの定義は 400）。`workspace.host` の OS の規約で絶対パスでなければ 400（`~`・相対パス・Windows のドライブ相対など。規則は docs/06 の「workdir の入力規則」、Issue #34）。workdir が空のジョブは Adapter が `WorkdirRoot/job-<id>` を工程ごとに割り当てるため、`worktree_spec` だけでは工程ごとに別の worktree になり、implement の変更を review が見られない。`worktree_spec` を併記した場合、最初の工程が workdir に worktree を作り、後続の工程は既存の worktree（`<workdir>/.git`）をそのまま使う。
 - 変数は `{{round}}`・`{{prev.job_id}}`・`{{run.id}}`・`{{run.scope}}`、review だけ `{{verdict.path}}`・`{{verdict.nonce}}`、fix と publish だけ `{{verdict.reviewed_commit}}`。未知・その工程で使えない変数は登録時に 400（生成時も同じ `chain.Expand` を通る）。
 - **review の instructions には `{{verdict.path}}` と `{{verdict.nonce}}` が必須**（v2 に無い追加の検証。書けないと必ず `verdict_unavailable` で止まるため）。
@@ -54,9 +54,27 @@ steps:
 
 ### fix のセッション引き継ぎ（Issue #176）
 
-fix は直前の implement / fix、design_fix は直前の design / design_fix の最後の `done` ジョブのセッションを引き継いで resume する。引き継ぐのは、そのセッションがモデルを指定した起動で始まっていて、エージェント・ホスト・モデルが同じ場合だけで、それ以外は新規起動になる。review と design_review には引き継がない。
+fix は直前の implement / fix、design_fix は直前の design / design_fix の最後の `done` ジョブのセッションを引き継いで resume する。引き継ぐのは、そのセッションがモデルを指定した起動で始まっていて、エージェント・ホスト・モデルが同じ場合だけで、それ以外は新規起動になる。review と design_review が作る側のセッションを引き継ぐことはない（レビュアー自身の継続は次の節）。
 
 codex の `exec resume` は `--model` がないとセッションのモデルではなく CLI 設定の既定モデルで実行する（codex 0.175.0 で確認）。そのため `session_source` が `captured` か `inherited` の codex の resume には `--model <job.Model>` を付ける。claude はセッションのモデルを保つので付けない。どちらも `captured` / `inherited` の resume では、テンプレートに書かれたモデル指定は取り除く（記録するモデルと実行するモデルを揃えるため）。
+
+### レビュアーのセッション継続（Issue #207）
+
+2ラウンド目以降の review は直前の `done` の review、design_review は直前の `done` の design_review のセッションを resume する（`session_source=inherited`）。初回は再試行を含めて新規起動。作る側と確かめる側、design_review と review の系列は交わらない。`chain resume` で作る新しい run の最初のレビューも新規起動になる。`steps.review` / `steps.design_review` の `"fresh_session": true` でその工程を毎回新規起動に戻せる（他の工程での指定と bool 以外は 400。省略と `false` は同じで、`definition_hash` も変わらない）。
+
+引き継げなかった理由と、引き継いだあと新規起動になった理由は `jobs.session_fallback`（`GET /jobs/{id}` の `session_fallback`、空は省略）に残る。チェーンは止めない。
+
+| 時点 | 値 |
+|---|---|
+| 工程の作成 | `agent_mismatch` / `model_mismatch` / `host_mismatch` / `no_session` / `launched_model_mismatch` / `resume_unsupported`（resume テンプレートか `resume_reject_prefix` がない） |
+| 起動 | `endpoint_mismatch` / `account_unverifiable` / `reviewer_fresh_only`（起動時の工程照会失敗） / `resume_unsupported`（作成後に設定が変わった） / `account_mismatch` / `resume_rejected` / `launch_unverified` |
+| 担当の変更 | `reassigned` |
+
+「resume の失敗」は CLI がセッションを開けず作業前に拒否した場合を指し、同じ attempt の中で新規起動に切り替える。resume 開始後の異常終了（文脈長の超過など）は通常の工程失敗になる。
+
+レビュー工程のジョブは、最後の attempt のセッション ID（回収できなければ空）と理由を保存できるまで完了しない。保存や、終了・中断時の工程・attempt の照会に失敗した間は claimed のまま次の巡回で再試行する（照会の失敗は、工程が分かるまで作る側のジョブも同じ）。
+
+旧版の serve は `fresh_session` を 400 にするので、serve を先に更新してから指定する。
 
 ### 中断からの resume とセッションの束縛（Issue #177 段階5・6）
 
@@ -230,7 +248,7 @@ chains:
 - `chain_runs.check_failures` を追加（`next_check_at` の指数バックオフ用）。
 - `held_jobs.cancel_reason` は Issue #30 の列を使う前提だったが、main に未導入のため本変更で追加した（同名・同型。#30 側とは列追加が冪等なので衝突しない）。
 - 停滞の起点は工程の `created_at`。
-- review / design_review の工程は、`session_id` を持っていても常に新規セッションで起動する（Issue #177）。起動時に強制し、`launch_attempts.session_policy=reviewer_fresh_only` を記録する。回収した ID は `jobs.session_id` ではなく `launch_attempts.session_id` に入る。`POST /jobs` は、作成したジョブがその工程で `session_id` を持つとき、応答の `warnings` に `session_id ignored for reviewer step` を入れて 201 を返す（`POST /jobs` はチェーン工程を作れないため、この警告は工程の ID を持つジョブがこの経路で返る場合の防御）。
+- review / design_review の工程は、Chain Driver が引き継いだセッション（`session_source=inherited`、§2）以外の `session_id` を持っていても新規セッションで起動する（Issue #177 / #207）。起動時に強制し、`launch_attempts.session_policy=reviewer_fresh_only` を記録する。回収した ID は `jobs.session_id` と `launch_attempts.session_id` に入る。`POST /jobs` は、作成したジョブがその工程で `session_id` を持つとき、応答の `warnings` に `session_id ignored for reviewer step` を入れて 201 を返す（`POST /jobs` はチェーン工程を作れないため、この警告は工程の ID を持つジョブがこの経路で返る場合の防御）。
 - 各 attempt のログは `.fleet/runs/<job_id>/attempts/<nonce>/agent.log`（Linux）。`agent.retry-<n>.log` は Windows のみ。起動のフェンシングと `job resolve-stopped` は [docs/24-host-gate.md](24-host-gate.md)。
 - **未実装**: 通知の Web Push 送出（ファイル / Webhook の Notifier のみ）、UI のチェーン表示。
 
@@ -336,6 +354,7 @@ serve の専用 UID だけが鍵を読めるようにし、ワーカーから鍵
 
 各ジョブ工程には任意の文字列 `effort` を指定できる（例：`"implement": {"agent": "codex", "effort": "high"}`）。
 省略時と空文字列の場合、出力に `effort` は含まれない。`--render-only` で転記結果を確認できる。
+`review` / `design_review` には真偽値 `fresh_session` も指定できる（§2 の「レビュアーのセッション継続」。`true` のときだけ定義に出る）。
 サーバーは登録時に全ジョブ工程を検証し（§2）、初回・再レビュー・修正を含む各ラウンドのジョブに、その工程の `effort` を引き継ぐ。
 
 ```json
@@ -438,7 +457,7 @@ quota-fleet chain resume <source_run_id> --request-id <冪等キー> \
 
 ### 新しい run
 
-- 保存済み定義を複製し、`request_id` と `max_rounds` だけを置き換える（`start` はそのまま）。seq は 1 から。review / fix から始める場合の round は 1、その他は 0。`max_steps` は `M = max_rounds` として、review `2M`、fix と implement `2M+1`、design_fix `4M+1`、design_review は `design_fix` があれば `4M`、なければ `2M+2`。
+- 保存済み定義を複製し、`request_id` と `max_rounds` だけを置き換える（`start` はそのまま）。元の run のレビュアーのセッションは引き継がず、新しい run の最初のレビューは新規起動になる。seq は 1 から。review / fix から始める場合の round は 1、その他は 0。`max_steps` は `M = max_rounds` として、review `2M`、fix と implement `2M+1`、design_fix `4M+1`、design_review は `design_fix` があれば `4M`、なければ `2M+2`。
 - review / fix から始める場合は、再検証した公開先を `chain_publish_targets` に seq 0 の継承行として記録する。
 - review / fix から始める場合、元の系統で最後の `changes_needed` レビュー（ジョブ ID は provenance の `prior_review_job_id`）を round 1 の review に引き継ぐ。`reuse_verdict_on_same_head` が有効なら、同じ head でこの判定を覆す verdict は `verdict_unavailable` で停止する。`entry_step: review` を指定した再レビューにも適用する。
 - 新しい review は新しい run ID・seq・nonce の verdict を要求し、publish はその run の `ok_to_merge` からしか作らない。枠 Gate・ホスト Gate・取消・`requeue` の 409 は通常の run と同じ。

@@ -53,6 +53,10 @@ func DiscardsSession(sessionSource string, from, to AgentTarget) bool {
 
 const sessionDiscardedNote = " [session discarded]"
 
+// sessionFallbackReassigned is jobs.session_fallback of a reviewer whose session a change of
+// the execution target discarded (Issue #207).
+const sessionFallbackReassigned = "reassigned"
+
 type HeldAgentChange struct {
 	SessionDiscarded bool
 	ReleaseHeldOutcome
@@ -133,6 +137,9 @@ func (s *Store) ReassignHeldJob(ctx context.Context, expected *HeldJob, change A
 			if DiscardsSession(held.Payload.SessionSource, from, target) {
 				payload = `json_remove(` + payload + `, '$.session_id', '$.session_source',
 					'$.session_endpoint', '$.session_account')`
+				if snap != nil && snap.Step != nil && IsReviewerStepName(snap.Step.Step) {
+					payload = `json_set(` + payload + `, '$.session_fallback', '` + sessionFallbackReassigned + `')`
+				}
 				out.SessionDiscarded = true
 				reason += sessionDiscardedNote
 			}
@@ -261,6 +268,9 @@ func (s *Store) ReassignQueuedJob(ctx context.Context, expected *Job, change Age
 		clearSession := ""
 		if DiscardsSession(current.SessionSource, from, target) {
 			clearSession = "session_id = '', session_source = '', session_endpoint = '', session_account = '', "
+			if snap != nil && snap.Step != nil && IsReviewerStepName(snap.Step.Step) {
+				clearSession += "session_fallback = '" + sessionFallbackReassigned + "', "
+			}
 			out.SessionDiscarded = true
 			reason += sessionDiscardedNote
 		}
