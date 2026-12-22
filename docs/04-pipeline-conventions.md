@@ -22,7 +22,10 @@ implementation → review → (fix → re-review) → merge-ready
 
 ## Role separation
 
-- **Implementation and review are always different model families.** The
+- **Use different model families for implementation and review where
+  possible.** This is recommended, not enforced
+  ([#166](https://github.com/ypsilonmeister/quota-fleet/issues/166)): the same
+  model may do both, for example when only one provider is available. The
   reviewer judges the same materials independently; where a decision needs
   a second opinion, both judgments are presented side by side and the
   human decides.
