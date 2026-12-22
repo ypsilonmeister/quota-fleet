@@ -562,6 +562,13 @@ printed.
 | `1` | Hard error (`SeverityError`, deploy blocked) | `FAIL >= 1` or invalid CLI flags | `FAIL >= 1` or invalid CLI flags |
 | `2` | **Degraded** (`SeverityDegraded`, e.g. stale snapshot) | *(unused)* | **`WARN >= 1` and `FAIL == 0`** |
 
+## Inspecting a finished job
+
+`quota-fleet inspect <job-id|chain-run-id|held-id>` lists what is recorded about one target,
+and `--bundle` writes it to a local directory or archive (Linux only; nothing is changed or
+uploaded). Masking of secrets is not complete: read every file before sharing a bundle.
+See [docs/28-inspect-bundle.md](docs/28-inspect-bundle.md).
+
 ## SQLite backup and recovery
 
 On Linux, take an online snapshot while `serve` is running:
@@ -708,6 +715,7 @@ the missing control plane around them.
 - `docs/20-held-supersede.md` — held-job supersede design, **not implemented** on `main` (the file arrives with the unmerged [PR #24](https://github.com/ypsilonmeister/quota-fleet/pull/24))
 - `docs/21-job-effort.md` — per-job reasoning effort (`effort`: codex / claude)
 - `docs/22-chain-runs.md` — self-driving chain runs
+- `docs/28-inspect-bundle.md` — `quota-fleet inspect` post-run inspection bundle
 - `docs/23-usage-snapshot.md` — Schema v1 usage snapshot contract, validation CLI, and atomic deployment
 
 ## License

@@ -2,34 +2,24 @@ package doctor
 
 import (
 	"net/url"
-	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/redact"
 )
 
-const redactedMarker = "[REDACTED]"
-
-var (
-	reBearer      = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{4,}`)
-	reGitHubPat   = regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}\b|\bgithub_pat_[A-Za-z0-9_]{10,}\b`)
-	reOpenAIKey   = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}\b`)
-	rePasswordKV  = regexp.MustCompile(`(?i)\b(?:password|passwd|secret|token|api_key)\s*[:=]\s*[^\s,;"]+`)
-	reURLUserInfo = regexp.MustCompile(`://[^/\s@]+:[^/\s@]+@`)
-	rePEMBlock    = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----`)
-)
+const redactedMarker = redact.Marker
 
 // Redactor provides defense-in-depth scrubbing of allowed structured values and
 // scheme://host extraction for webhook URLs. Per §5.1, doctor never outputs raw
-// error strings or free-text fields in the first place.
+// error strings or free-text fields in the first place. Matching is internal/redact's.
 type Redactor struct {
-	secrets []string
+	r *redact.Redactor
 }
 
 // NewRedactor constructs a Redactor populated with known secrets from env and config.
 func NewRedactor(cfg *config.Config, getenv func(string) string) *Redactor {
-	r := &Redactor{}
+	r := &Redactor{r: redact.New()}
 	if getenv != nil {
 		r.AddSecret(getenv("QUOTA_FLEET_TOKEN"))
 		r.AddSecret(getenv("GEMINI_API_KEY"))
@@ -85,41 +75,15 @@ func (r *Redactor) AddSecret(val string) {
 	if r == nil {
 		return
 	}
-	val = strings.TrimSpace(val)
-	if len(val) < 4 {
-		return
-	}
-	for _, existing := range r.secrets {
-		if existing == val {
-			return
-		}
-	}
-	r.secrets = append(r.secrets, val)
-	sort.Slice(r.secrets, func(i, j int) bool {
-		return len(r.secrets[i]) > len(r.secrets[j])
-	})
+	r.r.AddSecret(val)
 }
 
 // Redact scrubs any registered secrets or generic credential patterns from s.
 func (r *Redactor) Redact(s string) string {
-	if s == "" {
-		return s
+	if r == nil {
+		return redact.New().Mask(s, nil)
 	}
-	out := s
-	if r != nil {
-		for _, sec := range r.secrets {
-			if strings.Contains(out, sec) {
-				out = strings.ReplaceAll(out, sec, redactedMarker)
-			}
-		}
-	}
-	out = rePEMBlock.ReplaceAllString(out, redactedMarker)
-	out = reURLUserInfo.ReplaceAllString(out, "://"+redactedMarker+"@")
-	out = reBearer.ReplaceAllString(out, "Bearer "+redactedMarker)
-	out = reGitHubPat.ReplaceAllString(out, redactedMarker)
-	out = reOpenAIKey.ReplaceAllString(out, redactedMarker)
-	out = rePasswordKV.ReplaceAllString(out, redactedMarker)
-	return out
+	return r.r.Mask(s, nil)
 }
 
 // RedactWebhookURL extracts only "scheme://host" from a valid http/https webhook URL,
