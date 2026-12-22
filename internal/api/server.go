@@ -24,6 +24,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/jsonsafe"
 	"github.com/ypsilonmeister/quota-fleet/internal/push"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
+	"github.com/ypsilonmeister/quota-fleet/internal/secretscan"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 	"github.com/ypsilonmeister/quota-fleet/internal/ui"
 )
@@ -122,6 +123,8 @@ type Options struct {
 	WorkdirAccess     adapter.WorkdirFileAccessProvider
 	JobLogReader      adapter.JobLogReader
 	JobLogReadTimeout time.Duration
+	// SecretScanner scans registrations (docs/28). Nil builds one from Config.
+	SecretScanner *secretscan.Scanner
 }
 
 // ChainOptions configures the chain run endpoints and their GET /status section.
@@ -212,6 +215,7 @@ type Server struct {
 	publishGrants    chain.PublishGrantResolver
 	workdirAccess    adapter.WorkdirFileAccessProvider
 	jobLogs          jobLogReads
+	secrets          secretScanner
 
 	explainAutoRelease     func() string
 	planAfterFirstReadHook func() // test-only hook invoked after planTx pins its first read
@@ -324,6 +328,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 		jobLogs:          jobLogReads{reader: opts.JobLogReader, timeout: opts.JobLogReadTimeout},
 
 		explainAutoRelease: opts.ExplainAutoRelease,
+		secrets:            secretScanner{scanner: opts.SecretScanner},
 	}
 	s.adm = admission.New(admission.Options{
 		CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(opts.Config, job) },
@@ -394,6 +399,9 @@ func NewServer(st *store.Store, opts Options) *Server {
 	// fallback even when require_auth is false.
 	mux.Handle("POST /decision/review-verdict",
 		s.requireTokenAuth(s.requireScope(config.ScopeOperate, s.handleReviewVerdict)))
+	mux.HandleFunc("POST /secret-allowances", s.requireScope(config.ScopeOperate, s.handleAllowSecret))
+	mux.HandleFunc("GET /secret-allowances", s.requireScope(config.ScopeOperate, s.handleListSecretAllowances))
+	mux.HandleFunc("DELETE /secret-allowances/{fingerprint}", s.requireScope(config.ScopeOperate, s.handleRevokeSecretAllowance))
 	apiHandler := s.authMiddleware(mux)
 	uiHandler := ui.NewHandler()
 
@@ -521,6 +529,12 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
+	scan, ok := s.scanRegistration(w, r, body, &req)
+	if !ok {
+		return
+	}
+	w = scan
+	adm := scan.admission(s.adm)
 	if err := decodeJSON(w, r, &req, false); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -558,7 +572,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		Role:   req.Role,
 		Weight: req.Weight,
 	}
-	if err := s.adm.ValidateRequest(admReq); err != nil {
+	if err := adm.ValidateRequest(admReq); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -591,12 +605,30 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// A secret is rejected here, before anything is written. As for the workdir below, a
+	// resend that is answered from an existing row keeps its result (docs/28).
+	var deferred func(http.ResponseWriter)
+	if scan.blocked {
+		match, err := s.existingRequestMatch(r.Context(), req.RequestID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		switch match {
+		case requestMatchAnswered:
+		case requestMatchUntrimmedJob:
+			deferred = func(http.ResponseWriter) { scan.reject() }
+		default:
+			scan.reject()
+			return
+		}
+	}
+	scan.pass()
 	// Issue #34: checked before the Selector and the Gate, so an invalid workdir never
 	// creates a hold, a gate decision or a job. The rule applies to new registrations only:
 	// a resend that main answers from an existing row keeps the idempotent result of docs/02
 	// (review r1/r2), even when that row was registered before the rule existed.
-	var deferredWorkdirErr error
-	if werr := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, req.Host), req.Workdir); werr != nil {
+	if werr := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, req.Host), req.Workdir); werr != nil && deferred == nil {
 		match, err := s.existingRequestMatch(r.Context(), req.RequestID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -607,23 +639,23 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 			// The existing row is returned below; nothing new can be written.
 		case requestMatchUntrimmedJob:
 			// enforce only: decided after the Gate (handleCreateJobEnforce).
-			deferredWorkdirErr = werr
+			deferred = func(w http.ResponseWriter) { writeError(w, http.StatusBadRequest, werr.Error()) }
 		default:
 			writeError(w, http.StatusBadRequest, werr.Error())
 			return
 		}
 	}
-	if err := s.adm.ValidateExplicitPools(req.Pool, req.AltPools); err != nil {
+	if err := adm.ValidateExplicitPools(req.Pool, req.AltPools); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	params := admReq.Params
-	params.Pool = s.adm.ResolvePool(req.Agent, req.Model, req.Pool)
+	params.Pool = adm.ResolvePool(req.Agent, req.Model, req.Pool)
 
 	// One usage snapshot per request, shared by the Selector and the Gate.
-	usage := s.adm.NewUsage()
-	if err := s.adm.Select(r.Context(), &params, admReq, usage); err != nil {
+	usage := adm.NewUsage()
+	if err := adm.Select(r.Context(), &params, admReq, usage); err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, store.ErrInvalidInput) {
 			status = http.StatusBadRequest
@@ -644,7 +676,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.gateMode == config.GateModeEnforce {
-		s.handleCreateJobEnforce(w, r, req, params, usage, deferredWorkdirErr)
+		s.handleCreateJobEnforce(w, r, adm, req, params, usage, deferred)
 		return
 	}
 
@@ -655,7 +687,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if created && s.gateMode == config.GateModeDryRun {
-		s.recordDryRunGateDecision(r.Context(), job, params, req.AltPools, usage)
+		s.recordDryRunGateDecision(r.Context(), adm, job, params, req.AltPools, usage)
 	}
 
 	s.writeCreatedJob(w, r.Context(), job, created)
@@ -720,9 +752,10 @@ func matchIf(m requestMatch, err error) (requestMatch, error) {
 	}
 }
 
-// deferredWorkdirErr is non-nil only for requestMatchUntrimmedJob: a hold is then 400, and
-// the pass path returns the existing job store.CreateJob would return, writing nothing.
-func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, req CreateJobRequest, params store.CreateJobParams, usage *admission.Usage, deferredWorkdirErr error) {
+// deferred is a registration error held back for requestMatchUntrimmedJob: a hold is then
+// refused with it, and the pass path returns the existing job store.CreateJob would
+// return, writing nothing.
+func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, adm *admission.Admission, req CreateJobRequest, params store.CreateJobParams, usage *admission.Usage, deferred func(http.ResponseWriter)) {
 	ctx := r.Context()
 
 	reqID := strings.TrimSpace(req.RequestID)
@@ -784,18 +817,22 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 	}
 
 	// Gate input is the pool the job will actually run on (after the Selector).
-	dec := s.adm.Gate(params, req.AltPools, usage)
+	dec := adm.Gate(params, req.AltPools, usage)
 	if dec.Kind == admission.KindReject {
 		writeError(w, http.StatusBadRequest, dec.Reject.Error())
 		return
 	}
 	if dec.SnapshotErr != nil {
-		s.logger.Printf("WARNING: quota gate enforce evaluation for request_id=%s failed to load snapshot: %v", reqID, dec.SnapshotErr)
+		logID := reqID
+		if scan, ok := w.(*registrationScan); ok && scan.withhold {
+			logID = "[withheld]"
+		}
+		s.logger.Printf("WARNING: quota gate enforce evaluation for request_id=%s failed to load snapshot: %v", logID, dec.SnapshotErr)
 	}
 
-	if dec.Kind == admission.KindHold && deferredWorkdirErr != nil {
+	if dec.Kind == admission.KindHold && deferred != nil {
 		// Issue #34: the hold would be a new entry under the trimmed request_id.
-		writeError(w, http.StatusBadRequest, deferredWorkdirErr.Error())
+		deferred(w)
 		return
 	}
 
@@ -848,12 +885,12 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 
 	// Not held (healthy pool selected, unmeasured bypass, or provisional unknown only).
 	// When a healthy/bypassed pool is selected, Gate already assigned it to the job.
-	if deferredWorkdirErr != nil {
+	if deferred != nil {
 		// Issue #34: only the existing job under the untrimmed request_id may be returned.
 		job, err := s.store.GetJobByExactRequestID(ctx, req.RequestID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				writeError(w, http.StatusBadRequest, deferredWorkdirErr.Error())
+				deferred(w)
 			} else {
 				writeError(w, http.StatusInternalServerError, err.Error())
 			}
@@ -952,9 +989,9 @@ func (s *Server) writeCreateJobError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (s *Server) recordDryRunGateDecision(ctx context.Context, job *store.Job, params store.CreateJobParams, altPools []string, usage *admission.Usage) {
+func (s *Server) recordDryRunGateDecision(ctx context.Context, adm *admission.Admission, job *store.Job, params store.CreateJobParams, altPools []string, usage *admission.Usage) {
 	usage.ExcludeJobFromGatePaceLoad(job.ID)
-	dec := s.adm.Gate(params, altPools, usage)
+	dec := adm.Gate(params, altPools, usage)
 	if dec.Gate == nil {
 		return
 	}

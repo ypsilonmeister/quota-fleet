@@ -256,6 +256,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: definition exceeds %d bytes or could not be read", chain.ErrInvalidDefinition, chain.MaxDefinitionBytes))
 		return
 	}
+	scan, ok := s.scanRegistration(w, r, body, &chain.Definition{})
+	if !ok {
+		return
+	}
+	w = scan
 	def, err := chain.ParseDefinition(body, s.chainMaxRoundsCap(), s.cfg.V2StateChecksEnabled())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -313,6 +318,13 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Before GitHub, a hold or a run: a secret is rejected (docs/28).
+	if scan.blocked {
+		scan.reject()
+		return
+	}
+	scan.pass()
+
 	// Issue #34: every step runs in workspace.workdir, so it is checked once here, before
 	// any run, hold or job is created. It comes after the request_id lookup so a resend of
 	// an existing run keeps its 200 / 409 result (docs/22, review r1).
@@ -346,7 +358,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stub := &store.ChainRun{ID: runID, Scope: def.Scope, Owner: owner}
-	first, reject, err := chain.PlanStep(ctx, s.adm, def, chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0})
+	first, reject, err := chain.PlanStep(ctx, scan.admission(s.adm), def, chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

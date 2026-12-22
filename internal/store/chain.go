@@ -122,6 +122,9 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 	if err := migrateChainFixNoChange(ctx, db); err != nil {
 		return err
 	}
+	if err := migrateSecretScan(ctx, db); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_jobs_chain_run ON jobs(chain_run_id, chain_seq)`); err != nil {
 		return err
 	}

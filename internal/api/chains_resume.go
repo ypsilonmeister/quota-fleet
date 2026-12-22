@@ -84,6 +84,11 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		writeResumeError(w, http.StatusBadRequest, "invalid_request", "could not read the request body", nil)
 		return
 	}
+	scan, ok := s.scanRegistration(w, r, body, &req)
+	if !ok {
+		return
+	}
+	w = scan
 	dec := json.NewDecoder(strings.NewReader(string(body)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
@@ -151,6 +156,12 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	if scan.blocked {
+		scan.reject()
+		return
+	}
+	scan.pass()
 
 	// Read before the checkpoint and the checkout: the commit rejects the resume when chain
 	// work happened in this workspace after this point.
@@ -274,7 +285,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	case store.ChainStepDesignFix:
 		in.PrevRound = plan.Checkpoint.Round
 	}
-	first, reject, err := chain.PlanStep(ctx, s.adm, def, in)
+	first, reject, err := chain.PlanStep(ctx, scan.admission(s.adm), def, in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -1,0 +1,94 @@
+package secretscan
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+
+	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
+)
+
+const (
+	unknownSegment = "[unknown]"
+	maxJSONDepth   = 64
+)
+
+// JSONInputs returns every string of raw (values and object keys, repeated keys
+// included) as a field input named by its JSON path. Path segments that dst, the type the
+// document is decoded into, does not define are written as [unknown]. Reading stops at the
+// first syntax error: such a document registers nothing.
+func JSONInputs(raw []byte, dst any) []Input {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out []Input
+	var walk func(t reflect.Type, path string, depth int) bool
+	walk = func(t reflect.Type, path string, depth int) bool {
+		tok, err := dec.Token()
+		if err != nil || depth > maxJSONDepth {
+			return false
+		}
+		t = concrete(t)
+		switch v := tok.(type) {
+		case string:
+			out = append(out, TextInput(SourceField, path, v))
+		case json.Delim:
+			for i := 0; dec.More(); i++ {
+				if v == '[' {
+					var elem reflect.Type
+					if t != nil && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) {
+						elem = t.Elem()
+					}
+					if !walk(elem, fmt.Sprintf("%s[%d]", path, i), depth+1) {
+						return false
+					}
+					continue
+				}
+				kt, err := dec.Token()
+				if err != nil {
+					return false
+				}
+				key, _ := kt.(string)
+				name, child := field(t, key)
+				next := strings.TrimPrefix(path+"."+name, ".")
+				out = append(out, TextInput(SourceField, next, key))
+				if !walk(child, next, depth+1) {
+					return false
+				}
+			}
+			if _, err := dec.Token(); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+	// Trailing documents are scanned too.
+	for walk(reflect.TypeOf(dst), "", 0) {
+	}
+	return out
+}
+
+func concrete(t reflect.Type) reflect.Type {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	// state_checks is kept raw by POST /jobs.
+	if t == reflect.TypeFor[json.RawMessage]() {
+		return reflect.TypeFor[statecheck.List]()
+	}
+	return t
+}
+
+func field(t reflect.Type, key string) (string, reflect.Type) {
+	if t == nil || t.Kind() != reflect.Struct {
+		return unknownSegment, nil
+	}
+	for _, f := range reflect.VisibleFields(t) {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if f.IsExported() && name != "" && name != "-" && strings.EqualFold(name, key) {
+			return name, f.Type
+		}
+	}
+	return unknownSegment, nil
+}

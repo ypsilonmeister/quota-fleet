@@ -203,6 +203,16 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	// keeps returning that job (review r1). The lookup uses the key store.CreateJob uses,
 	// the request_id as sent (review r2); a lookup error is reported, not skipped.
 	localCfg, _ := config.Load(cfgPath)
+	// docs/28: the same scan as POST /jobs, with the same resend rule.
+	if err := checkDirectSecrets(ctx, st, localCfg, params, stderr); err != nil {
+		if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
+			if !errors.Is(gerr, store.ErrNotFound) {
+				err = gerr
+			}
+			fmt.Fprintf(stderr, "job create failed: %v\n", err)
+			return 1
+		}
+	}
 	if err := store.ValidateWorkdir(store.WorkdirOSForHost(localCfg, host), workdir); err != nil {
 		if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
 			if !errors.Is(gerr, store.ErrNotFound) {

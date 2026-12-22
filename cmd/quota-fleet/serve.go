@@ -117,6 +117,18 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		return 1
 	}
 
+	// docs/28: env_files are read once, and serve does not start without them.
+	scanOptions, err := cfg.SecretScanOptions()
+	if err != nil {
+		fmt.Fprintf(stderr, "serve failed: %v\n", err)
+		return 1
+	}
+	secretScanner, err := st.NewSecretScanner(ctx, scanOptions)
+	if err != nil {
+		fmt.Fprintf(stderr, "serve failed: secret scan: %v\n", err)
+		return 1
+	}
+
 	// One Decision 1 client serves both acceptance evaluation and the review gate (docs/18).
 	decisionClient := evaluator.NewTypedDecision(evaluator.TypedDecisionOptions{
 		TypedOnly:         cfg.Evaluator.EffectiveMode() == config.EvaluatorModeTypedOnly,
@@ -232,6 +244,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 
 	apiSrv := api.NewServer(st, api.Options{
+		SecretScanner:     secretScanner,
 		ReviewGateEnabled: cfg.ReviewGate.Enabled,
 		ReviewJudge:       decisionClient,
 
