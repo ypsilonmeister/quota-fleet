@@ -83,9 +83,26 @@ type Workspace struct {
 	WorktreeSpec *store.WorktreeSpec `json:"worktree_spec,omitempty"`
 }
 
+// Convergence guard modes and limits (Issue #120).
+const (
+	ConvergenceRecord       = "record"
+	ConvergenceStop         = "stop"
+	DefaultUnresolvedStreak = 2
+	minUnresolvedStreak     = 2
+	maxUnresolvedStreak     = 10
+)
+
+// ConvergenceGuard stops (or only records) a review/fix loop that does not converge.
+type ConvergenceGuard struct {
+	Mode             string `json:"mode"`
+	UnresolvedStreak int    `json:"unresolved_streak"`
+}
+
 // Definition is the POST /chains body (docs/22 §3.1).
 type Definition struct {
-	ReuseVerdictOnSameHead bool `json:"reuse_verdict_on_same_head,omitempty"`
+	// ConvergenceGuard is optional; omitted it leaves the canonical form unchanged.
+	ConvergenceGuard       *ConvergenceGuard `json:"convergence_guard,omitempty"`
+	ReuseVerdictOnSameHead bool              `json:"reuse_verdict_on_same_head,omitempty"`
 	// StopOnUnchangedFix (v2) stops a run for a decision when a fix left the head unchanged.
 	StopOnUnchangedFix bool      `json:"stop_on_unchanged_fix,omitempty"`
 	Version            int       `json:"definition_version,omitempty"`
@@ -145,6 +162,7 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 		Reuse   json.RawMessage            `json:"reuse_verdict_on_same_head"`
 		StopFix json.RawMessage            `json:"stop_on_unchanged_fix"`
 		Repo    json.RawMessage            `json:"publish_repo"`
+		Guard   json.RawMessage            `json:"convergence_guard"`
 		Steps   map[string]json.RawMessage `json:"steps"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
@@ -227,10 +245,39 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 			return nil, fmt.Errorf("%w: state_target must be an object", ErrInvalidDefinition)
 		}
 	}
+	if len(wire.Guard) != 0 {
+		if err := validateConvergenceGuard(&d, raw, wire.Guard); err != nil {
+			return nil, fmt.Errorf("%w: convergence_guard: %v", ErrInvalidDefinition, err)
+		}
+	}
 	if err := d.normalize(maxRoundsCap); err != nil {
 		return nil, err
 	}
 	return &d, nil
+}
+
+func validateConvergenceGuard(d *Definition, raw, guard []byte) error {
+	if d.Version != 2 || !d.StopOnUnchangedFix {
+		return errors.New("requires v2 and stop_on_unchanged_fix: true")
+	}
+	if err := statecheck.RejectDuplicateKeys(raw); err != nil {
+		return err
+	}
+	fields, err := decodeStrictObject(guard, []string{"mode", "unresolved_streak"})
+	if err != nil || d.ConvergenceGuard == nil {
+		return fmt.Errorf("must be an object with mode and optional unresolved_streak: %v", err)
+	}
+	g := d.ConvergenceGuard
+	if g.Mode != ConvergenceRecord && g.Mode != ConvergenceStop {
+		return errors.New(`mode must be "record" or "stop"`)
+	}
+	v, ok := fields["unresolved_streak"]
+	if !ok {
+		g.UnresolvedStreak = DefaultUnresolvedStreak
+	} else if string(bytes.TrimSpace(v)) == "null" || g.UnresolvedStreak < minUnresolvedStreak || g.UnresolvedStreak > maxUnresolvedStreak {
+		return fmt.Errorf("unresolved_streak must be between %d and %d", minUnresolvedStreak, maxUnresolvedStreak)
+	}
+	return nil
 }
 
 // JobSteps lists the job templates required by the selected start and version.
@@ -342,7 +389,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		for _, field := range []struct{ name, text string }{
 			{"title", t.Title}, {"instructions", t.Instructions}, {"acceptance_criteria", t.AcceptanceCriteria},
 		} {
-			if _, err := Expand(field.text, placeholderVars(name, d.Version, d.StateTarget != nil)); err != nil {
+			if _, err := Expand(field.text, placeholderVars(name, d.Version, d.StateTarget != nil, d.ConvergenceGuard != nil)); err != nil {
 				return fmt.Errorf("%w: steps.%s.%s: %v", ErrInvalidDefinition, name, field.name, err)
 			}
 		}
@@ -450,7 +497,7 @@ func allowedVars(step string) []string {
 	return vars
 }
 
-func placeholderVars(step string, version int, stateTarget bool) map[string]string {
+func placeholderVars(step string, version int, stateTarget, guard bool) map[string]string {
 	out := map[string]string{}
 	if stateTarget && version != 2 {
 		switch step {
@@ -472,6 +519,11 @@ func placeholderVars(step string, version int, stateTarget bool) map[string]stri
 			out["prev_review.verdict"] = "x"
 			out["prev_review.unresolved_findings"] = "x"
 			out["prev_review.reviewed_commit"] = "x"
+			if guard {
+				for _, v := range findingVarNames {
+					out[v] = "x"
+				}
+			}
 			fallthrough
 		case store.ChainStepFix:
 			if step == store.ChainStepFix && stateTarget {
@@ -519,6 +571,8 @@ type StepInput struct {
 	PublishPR      int
 	PrevRound      int
 	PrevReview     *store.ChainArtifact
+	// PrevFindings carries the previous review's finding IDs (guarded runs only).
+	PrevFindings *PrevFindings
 	// StatePR is the saved state target PR number (v1 runs with state_target).
 	StatePR    int
 	LatestHead string
@@ -557,6 +611,9 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 					vars["prev_review.unresolved_findings"] = string(in.PrevReview.UnresolvedFindings)
 				}
 				vars["prev_review.reviewed_commit"] = in.PrevReview.ReviewedCommit
+			}
+			if d.ConvergenceGuard != nil {
+				in.PrevFindings.addVars(vars)
 			}
 			fallthrough
 		case store.ChainStepFix:

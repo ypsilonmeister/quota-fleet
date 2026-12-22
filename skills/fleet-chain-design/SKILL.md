@@ -32,6 +32,8 @@ scripts/register_chain_v2.py <issue URL> \
 - `steps.json` の形は docs/22 §14 の例を参照する。
 - review / design_review は 2 ラウンド目から同じレビュアーのセッションを続ける（docs/22 §2）。見落としが致命的になるチェーンでは、その工程に `"fresh_session": true` を指定して毎回新規起動にする。
 
+非収束の早期停止（docs/22 §6、Issue #120）は `--convergence-guard record|stop`（既定 `off`）で付ける。まず `record` で結果を比べる。同じ指摘の連続で工程を減らせるのは `max_rounds` 4 以上の run。
+
 ## 4. max_rounds の決め方
 
 - 既定 3。上限は `chains.max_rounds_cap`（既定 10）。
@@ -43,12 +45,12 @@ scripts/register_chain_v2.py <issue URL> \
 
 | 停止理由 | resume |
 |---|---|
-| `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded` | 可 |
+| `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded`、`non_convergence` | 可 |
 | `publish_precondition_failed` | 送信予定の確定前だけ可 |
 | `design_changes_needed`、`step_budget_exceeded`、`internal_inconsistency`、`publish_rejected`、`publish_outcome_unknown`、`publish_target_changed` | 不可。新しい trial で登録し直す |
 | seq 1 で停止（`no_reusable_checkpoint`） | 不可。再利用できる成果がない |
 
-既定の開始工程: design_review→design_review、design_fix と設計の max_rounds→design_fix、implement→implement、review→review、fix と review の max_rounds→fix、publish（送信予定の確定前）→review。
+既定の開始工程: design_review→design_review、design_fix と設計の max_rounds→design_fix、implement→implement、review→review、fix と review の max_rounds→fix、non_convergence は review で停止なら fix・fix で停止なら review、publish（送信予定の確定前）→review。
 
 ```sh
 quota-fleet chain show <run>        # 停止理由と工程を確認

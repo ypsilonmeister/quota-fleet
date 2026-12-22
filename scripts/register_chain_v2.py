@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--url", help="quota-fleet API URL")
     parser.add_argument("--state-checks", action="store_true", help="verify the GitHub PR and branch at job completion")
     parser.add_argument("--base-sha", help="verified base commit for --state-checks when the worker repository is remote")
+    parser.add_argument("--convergence-guard", choices=("off", "record", "stop"), default="off",
+                        help="stop (or only record) a review/fix loop that does not converge")
     parser.add_argument("--render-only", action="store_true")
     args = parser.parse_args()
 
@@ -40,8 +42,9 @@ def main():
         parser.error("workdir must be absolute on the worker")
 
     steps = json.loads(Path(__file__).with_name("chain_v2_template.json").read_text(encoding="utf-8"))
-    # Not a step: appended below, after a state profile may have replaced instructions.
+    # Not steps: appended below, after a state profile may have replaced instructions.
     pr_body = steps.pop("pr_body_instructions")
+    convergence = steps.pop("convergence_instructions")
     if args.base_sha and not args.state_checks:
         parser.error("--base-sha requires --state-checks")
     if args.state_checks:
@@ -69,6 +72,9 @@ def main():
                 steps[name]["instructions"] += " " + appendix
     for name, text in pr_body.items():
         steps[name]["instructions"] += " " + text
+    if args.convergence_guard != "off":
+        for name, text in convergence.items():
+            steps[name]["instructions"] += " " + text
     try:
         settings = json.loads(args.step_settings.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -122,6 +128,8 @@ def main():
         },
         "steps": steps,
     }
+    if args.convergence_guard != "off":
+        definition["convergence_guard"] = {"mode": args.convergence_guard}
     if args.state_checks:
         definition["state_target"] = {"repo": repo, "branch": args.branch}
     rendered = json.dumps(definition, ensure_ascii=False, indent=2) + "\n"

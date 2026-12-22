@@ -13,7 +13,7 @@ import (
 // ChainOutcome describes the run's result independently of whether it was resumed.
 func ChainOutcome(status ChainRunStatus, reason string) string {
 	if status == ChainRunStopped {
-		if reason == ChainStopMaxRoundsExceeded || reason == ChainStopFixNoChange {
+		if reason == ChainStopMaxRoundsExceeded || reason == ChainStopFixNoChange || reason == ChainStopNonConvergence {
 			return "decision_required"
 		}
 		return "failed"
@@ -56,11 +56,16 @@ type ChainRoundLimit struct {
 	ShowCommand        string          `json:"show_command"`
 	ResumeCommand      string          `json:"resume_command,omitempty"`
 	ResumeGuidance     string          `json:"resume_guidance"`
+	// Convergence is set on a non_convergence stop.
+	Convergence *ChainConvergenceLimit `json:"convergence,omitempty"`
 }
 
 func chainRoundLimit(ctx context.Context, q queryRower, snap *ChainSnapshot, reason string) (*ChainRoundLimit, error) {
 	if reason == ChainStopFixNoChange {
 		return chainFixNoChange(ctx, q, snap)
+	}
+	if reason == ChainStopNonConvergence {
+		return chainNonConvergence(ctx, q, snap)
 	}
 	r, step := snap.Run, snap.Step
 	out := &ChainRoundLimit{

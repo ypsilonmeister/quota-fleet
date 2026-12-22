@@ -152,19 +152,21 @@ type ChainStep struct {
 // the same transaction that completed the review job (docs/22 §7).
 type ChainArtifact struct {
 	UnresolvedFindings json.RawMessage
-	Repo               string
-	PR                 int
-	PublishTarget      bool
-	HeadSHA            string `json:",omitempty"`
-	JobID              int64
-	RunID              string
-	Seq                int
-	Status             string
-	Verdict            string
-	ReviewedCommit     string
-	RawSHA256          string
-	Reason             string
-	CapturedAt         time.Time
+	// FindingIDs are the review's finding IDs (guarded runs); empty means unknown.
+	FindingIDs     json.RawMessage `json:",omitempty"`
+	Repo           string
+	PR             int
+	PublishTarget  bool
+	HeadSHA        string `json:",omitempty"`
+	JobID          int64
+	RunID          string
+	Seq            int
+	Status         string
+	Verdict        string
+	ReviewedCommit string
+	RawSHA256      string
+	Reason         string
+	CapturedAt     time.Time
 }
 
 // ChainNotification is a row of chain_notifications (docs/22 §8).
@@ -205,6 +207,10 @@ type ChainSnapshot struct {
 	// Artifact is the captured verdict of the step's job (review steps only).
 	Artifact   *ChainArtifact
 	PrevReview *ChainArtifact
+	// ReviewHistory and FixTree are loaded for runs with a convergence_guard only. FixTree
+	// is the settled tree observation of the current fix step.
+	ReviewHistory []ChainReviewRecord
+	FixTree       *ChainFixTree
 	// FixHead is the settled head observation of the current fix step (nil while pending).
 	FixHead *ChainFixHead
 	// FixDeclared is what the current fix job's report declared ("" or "no_change").
@@ -347,6 +353,12 @@ func (s ChainSnapshot) Fingerprint() string {
 	if h := s.FixHead; h != nil {
 		fmt.Fprintf(&b, "fix_head=%d:%q:%q:%q:%q;", h.Seq, h.Source, h.Result, h.ComparedCommit, h.HeadSHA)
 	}
+	for _, r := range s.ReviewHistory {
+		fmt.Fprintf(&b, "review=%d:%d:%q:%q:%q:%q;", r.Seq, r.Round, r.Commit, r.VerdictSHA256, r.FindingIDs, r.ReportSHA256)
+	}
+	if t := s.FixTree; t != nil {
+		fmt.Fprintf(&b, "fix_tree=%d:%q:%q:%q:%q:%q;", t.Seq, t.Result, t.Kind, t.HeadSHA, t.TreeSHA, t.MatchedCommit)
+	}
 	if s.FixDeclared != "" {
 		fmt.Fprintf(&b, "fix_declared=%q;", s.FixDeclared)
 	}
@@ -391,6 +403,8 @@ type ChainDecision struct {
 	LinkJobID  int64
 	// Stalled is set with ChainActionWait when the current step exceeded stall_after.
 	Stalled bool
+	// Checks are the convergence rule evaluations made with this decision.
+	Checks []ChainConvergenceCheck
 }
 
 // Key identifies the decision for the in-transaction re-check (time-dependent fields such

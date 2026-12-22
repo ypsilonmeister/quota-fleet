@@ -139,12 +139,24 @@ func (e branchMismatchError) Error() string {
 // observeFixHead reads the PR head and its branch ref once, with a read-only token of the
 // publish App. The GraphQL transport is the one of the state checks; its App is not used.
 func (c *githubPublishClient) observeFixHead(ctx context.Context, repo, repoID string, pr int, branch string) (fixHeadObservation, error) {
+	_, head, err := c.readFixHead(ctx, repo, repoID, pr, branch, fixHeadQuery)
+	return fixHeadObservation{ref: head.ref, pr: head.pr}, err
+}
+
+type fixHeadResponse struct {
+	ref, pr string
+	// tree is the tree of ref; only queries that ask for it fill it.
+	tree string
+}
+
+// readFixHead sends query and checks the repository, pull request and branch it returns.
+func (c *githubPublishClient) readFixHead(ctx context.Context, repo, repoID string, pr int, branch, query string) ([]byte, fixHeadResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, fixHeadReadLimit)
 	defer cancel()
-	var none fixHeadObservation
+	var none fixHeadResponse
 	token := c.installationTokenWith(ctx, repo, map[string]string{"pull_requests": "read", "contents": "read", "metadata": "read"})
 	if token == "" {
-		return none, errors.New("installation token is unavailable")
+		return nil, none, errors.New("installation token is unavailable")
 	}
 	owner, name, _ := strings.Cut(repo, "/")
 	type variables struct {
@@ -153,9 +165,9 @@ func (c *githubPublishClient) observeFixHead(ctx context.Context, repo, repoID s
 		Number int    `json:"number"`
 	}
 	transport := &stateGitHub{http: c.http, now: time.Now}
-	r := transport.post(ctx, "/graphql", token, graphqlRequest[variables]{fixHeadQuery, variables{owner, name, pr}})
+	r := transport.post(ctx, "/graphql", token, graphqlRequest[variables]{query, variables{owner, name, pr}})
 	if r.failure != "" {
-		return none, fmt.Errorf("github request failed: %s", r.failure)
+		return nil, none, fmt.Errorf("github request failed: %s", r.failure)
 	}
 	var response graphqlResponse[struct {
 		Repository *struct {
@@ -165,29 +177,34 @@ func (c *githubPublishClient) observeFixHead(ctx context.Context, repo, repoID s
 				HeadRefName    string
 				HeadRefOid     string
 				HeadRepository *struct{ ID string }
-				HeadRef        *struct{ Target *struct{ Oid string } }
+				HeadRef        *struct {
+					Target *struct {
+						Oid  string
+						Tree struct{ Oid string }
+					}
+				}
 			}
 		}
 	}]
 	if json.Unmarshal(r.body, &response) != nil || len(response.Errors) != 0 {
-		return none, errors.New("github response is invalid or has errors")
+		return nil, none, errors.New("github response is invalid or has errors")
 	}
 	repository := response.Data.Repository
 	if repository == nil || repository.PullRequest == nil {
-		return none, errors.New("pull request is unavailable")
+		return nil, none, errors.New("pull request is unavailable")
 	}
 	p := repository.PullRequest
 	switch {
 	case repository.ID != repoID || p.HeadRepository == nil || p.HeadRepository.ID != repoID:
-		return none, errors.New("repository ID differs from the registered one")
+		return nil, none, errors.New("repository ID differs from the registered one")
 	case p.State != "OPEN":
-		return none, errors.New("pull request is not open")
+		return nil, none, errors.New("pull request is not open")
 	case branch != "" && p.HeadRefName != branch:
-		return none, branchMismatchError{branch, p.HeadRefName}
+		return nil, none, branchMismatchError{branch, p.HeadRefName}
 	case p.HeadRef == nil || p.HeadRef.Target == nil:
-		return none, errors.New("head branch ref is unavailable")
+		return nil, none, errors.New("head branch ref is unavailable")
 	case !githubHeadPattern.MatchString(p.HeadRef.Target.Oid) || !githubHeadPattern.MatchString(p.HeadRefOid):
-		return none, errors.New("head SHA is invalid")
+		return nil, none, errors.New("head SHA is invalid")
 	}
-	return fixHeadObservation{ref: p.HeadRef.Target.Oid, pr: p.HeadRefOid}, nil
+	return r.body, fixHeadResponse{ref: p.HeadRef.Target.Oid, pr: p.HeadRefOid, tree: p.HeadRef.Target.Tree.Oid}, nil
 }

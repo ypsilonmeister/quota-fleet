@@ -96,6 +96,7 @@ var resumeAllowedReasons = map[string]bool{
 	store.ChainStopStepCancelled:      true,
 	store.ChainStopMaxRoundsExceeded:  true,
 	store.ChainStopFixNoChange:        true,
+	store.ChainStopNonConvergence:     true,
 	"publish_precondition_failed":     true,
 	"publish_target_changed":          true,
 }
@@ -215,6 +216,18 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 			return nil, resumeErr(409, "stop_reason_not_resumable", "admission_rejected after step %s has no resumable next step", stop.Step)
 		}
 		cp = stop
+	case store.ChainStopNonConvergence:
+		// A review stop (unresolved_streak) continues with its fix. A fix stop
+		// (tree_repeat) moved the head, so the completed fix itself is reviewed again.
+		a := p.artifact(stop)
+		switch {
+		case stop.Step == store.ChainStepReview && jobDone(stop) && a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchChangesNeeded:
+			cp, entry = stop, store.ChainStepFix
+		case stop.Step == store.ChainStepFix && jobDone(stop):
+			cp, entry = stop, store.ChainStepReview
+		default:
+			return nil, resumeErr(409, "stop_reason_not_resumable", "non_convergence without a completed review or fix step")
+		}
 	case store.ChainStopFixNoChange:
 		if stop.Step != store.ChainStepFix || !jobDone(stop) {
 			return nil, resumeErr(409, "stop_reason_not_resumable", "fix_no_change without a completed fix step")

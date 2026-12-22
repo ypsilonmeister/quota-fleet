@@ -2746,16 +2746,34 @@ function formatTime(iso) {
       }
       if (limit) {
         const noChange = limit.cause === "fix_no_change";
-        nodes.push(el("p", { text: noChange ? L("chain.fixNoChange", {
-          round: limit.fix_round ?? "-", seq: limit.seq,
-          sha: limit.fix_head_sha || "-", source: limit.fix_head_source || "-"
-        }) : L("chain.limit", {
-          step: limit.step || "-", seq: limit.seq, rounds: limit.rounds_completed ?? "-", max: limit.max_rounds
-        }) }));
+        const loop = limit.cause === "non_convergence" ? limit.convergence || {} : null;
+        if (loop) {
+          nodes.push(el("p", { text: L("chain.nonConvergence", { step: limit.step || "-", seq: limit.seq }) }));
+          if (loop.rule === "unresolved_streak") {
+            nodes.push(el("p", { text: L("chain.unresolvedStreak", {
+              ids: (loop.finding_ids || []).join(", "), count: loop.observed, threshold: loop.threshold
+            }) }));
+            if (loop.findings) {
+              nodes.push(el("ul", null, loop.findings.map((f) => el("li", { text: f.id + ": " + f.text }))));
+            }
+          } else if (loop.rule === "tree_repeat") {
+            nodes.push(el("p", { text: L("chain.treeRepeat", {
+              kind: loop.kind || "-", sha: loop.head_sha || "-", tree: loop.tree_sha || "-",
+              commit: loop.match?.commit || "-"
+            }) }));
+          }
+        } else {
+          nodes.push(el("p", { text: noChange ? L("chain.fixNoChange", {
+            round: limit.fix_round ?? "-", seq: limit.seq,
+            sha: limit.fix_head_sha || "-", source: limit.fix_head_source || "-"
+          }) : L("chain.limit", {
+            step: limit.step || "-", seq: limit.seq, rounds: limit.rounds_completed ?? "-", max: limit.max_rounds
+          }) }));
+        }
         if (limit.job_id) {
           nodes.push(el("p", null, navLink("/ui/jobs/" + limit.job_id, L("common.jobLabel", { id: limit.job_id }), "mono")));
         }
-        if (noChange && limit.review_job_id) {
+        if ((noChange || loop) && limit.review_job_id) {
           nodes.push(el("p", null, navLink("/ui/jobs/" + limit.review_job_id, L("chain.reviewBasis", { id: limit.review_job_id }), "mono")));
         }
         nodes.push(el("p", { text: L("chain.verdict", {

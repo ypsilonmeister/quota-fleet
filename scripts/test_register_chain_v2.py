@@ -14,6 +14,7 @@ class RegisterChainTest(unittest.TestCase):
     def setUp(self):
         self.steps = json.loads(SCRIPT.with_name("chain_v2_template.json").read_text(encoding="utf-8"))
         self.pr_body = self.steps.pop("pr_body_instructions")
+        self.convergence = self.steps.pop("convergence_instructions")
         self.settings = {name: {"agent": "codex"} for name in self.steps if name != "publish"}
 
     def render(self, *args, expected_code=0):
@@ -55,6 +56,20 @@ class RegisterChainTest(unittest.TestCase):
             "steps": self.steps,
         }
         self.assertEqual(self.render().stdout, json.dumps(expected, ensure_ascii=False, indent=2) + "\n")
+
+    def test_convergence_guard(self):
+        plain = self.render().stdout
+        self.assertEqual(self.render("--convergence-guard", "off").stdout, plain)
+        self.assertNotIn("finding_ids", plain)
+        for mode in ("record", "stop"):
+            for args in ((), ("--state-checks", "--base-sha", "a" * 40)):
+                with self.subTest(mode=mode, args=args):
+                    definition = json.loads(self.render("--convergence-guard", mode, *args).stdout)
+                    self.assertEqual(definition["convergence_guard"], {"mode": mode})
+                    self.assertNotIn("convergence_instructions", definition["steps"])
+                    review = definition["steps"]["review"]["instructions"]
+                    for text in (self.convergence["review"], "{{prev_review.finding_ids}}", "## Finding IDs"):
+                        self.assertIn(text, review)
 
     def test_pr_body_instructions(self):
         wanted = {

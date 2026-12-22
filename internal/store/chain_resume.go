@@ -175,6 +175,9 @@ type ChainReportDigest struct {
 	Name   string
 	SHA256 string
 	Size   int64
+	// FindingTable lists the IDs of a review report's "## Finding IDs" section. It is only
+	// used while the job is being completed and is not stored.
+	FindingTable []string `json:"-"`
 	// FixOutcome is what a fix report declared; it survives prepared_json.
 	FixOutcome string `json:",omitempty"`
 }
