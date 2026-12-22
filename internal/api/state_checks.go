@@ -114,6 +114,18 @@ func (s *Server) matchExistingJob(w http.ResponseWriter, ctx context.Context, jo
 		writeError(w, http.StatusConflict, err.Error())
 		return false
 	}
+	guard, err := s.store.GetJobChangeGuard(ctx, jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	if guard == nil {
+		guard = &store.JobChangeGuard{}
+	}
+	if err := store.MatchChangeGuard(guard.Guard, params); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return false
+	}
 	return true
 }
 

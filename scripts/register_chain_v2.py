@@ -10,6 +10,25 @@ import sys
 from tempfile import TemporaryDirectory
 
 
+# The server's limits (internal/chain/definition.go).
+MAX_INSTRUCTIONS_BYTES = 32 << 10
+MAX_DEFINITION_BYTES = 64 << 10
+
+
+def guard_appendix(guard):
+    # Braces inside strings are escaped so a pattern is never read as a {{placeholder}}.
+    def encode(value):
+        if isinstance(value, dict):
+            return "{" + ",".join(f"{encode(k)}:{encode(v)}" for k, v in value.items()) + "}"
+        if isinstance(value, list):
+            return "[" + ",".join(map(encode, value)) + "]"
+        text = json.dumps(value, ensure_ascii=False)
+        return text.replace("{", "\\u007b").replace("}", "\\u007d")
+
+    return ("\nchange_guard: the job fails when its changes since the start of the chain break these constraints. "
+            "Stay within them: " + encode(guard))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("issue", help="GitHub.com issue URL")
@@ -29,6 +48,8 @@ def main():
     parser.add_argument("--preconditions", action="store_true",
                         help="stop before launching implement, review or fix on a stale PR or a wrong workdir (needs --state-checks)")
     parser.add_argument("--base-sha", help="verified base commit for --state-checks when the worker repository is remote")
+    parser.add_argument("--change-guard", type=Path, metavar="FILE",
+                        help="JSON object bounding what the chain may change (docs/28-change-guard.md)")
     parser.add_argument("--render-only", action="store_true")
     args = parser.parse_args()
 
@@ -139,7 +160,21 @@ def main():
     }
     if args.state_checks:
         definition["state_target"] = {"repo": repo, "branch": args.branch}
+    if args.change_guard:
+        try:
+            guard = json.loads(args.change_guard.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        if not isinstance(guard, dict) or not guard:
+            parser.error("change-guard must be a JSON object with at least one constraint")
+        definition["change_guard"] = guard
+        for name in ("design", "design_fix", "implement", "fix"):
+            steps[name]["instructions"] += guard_appendix(guard)
+            if len(steps[name]["instructions"].encode("utf-8")) > MAX_INSTRUCTIONS_BYTES:
+                parser.error(f"{name} instructions with the change_guard exceed {MAX_INSTRUCTIONS_BYTES} bytes")
     rendered = json.dumps(definition, ensure_ascii=False, indent=2) + "\n"
+    if args.change_guard and len(rendered.encode("utf-8")) > MAX_DEFINITION_BYTES:
+        parser.error(f"the definition with the change_guard exceeds {MAX_DEFINITION_BYTES} bytes")
     if args.render_only:
         sys.stdout.write(rendered)
         return 0

@@ -344,6 +344,11 @@ serve の専用 UID だけが鍵を読めるようにし、ワーカーから鍵
 [起動直前の前提条件チェック](28-launch-preconditions.md) を参照。失効した工程があると、run は
 `stale_target` / `workdir_repo_mismatch` で停止し（`outcome` は `cancelled`）、`chain resume` できる。
 
+### 変更範囲の静的ガード
+
+定義トップレベルの `change_guard` は、チェーンが変えてよいパスと規模を全ジョブ工程に適用する。違反した工程は
+`step_failed` で run を止める。resume は基準 SHA を引き継ぐ。詳細は [変更範囲の静的ガード](28-change-guard.md)。
+
 ## 14. コーディネーター向け標準 v2 登録
 
 新規チェーンは `scripts/register_chain_v2.py` から登録する。登録先の serve は
