@@ -504,7 +504,10 @@ func (l *linuxLauncher) CollectEvidence(ctx context.Context, host config.HostCon
 		return Evidence{}, fmt.Errorf("collect agent.log tail: %w", err)
 	}
 	report := strings.TrimSpace(logRes.Stdout)
-	if len(report) > l.logMaxBytes {
+	if isClaudeAgent(job.Agent) {
+		// Convert before the byte limit, which could cut the result line.
+		report = trimLogTailUTF8(claudeReport(report), l.logMaxBytes)
+	} else if len(report) > l.logMaxBytes {
 		report = report[len(report)-l.logMaxBytes:]
 	}
 	if text, ok := agyJSONResponse(job.Agent, report); ok {
