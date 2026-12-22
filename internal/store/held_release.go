@@ -179,6 +179,10 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 				return err
 			}
 		}
+		// Preconditions gate the launch, so an adopted job must carry exactly the hold's.
+		if err := matchJobPreconditions(ctx, conn, job.ID, params); err != nil {
+			return err
+		}
 	case errors.Is(err, ErrNotFound):
 		altJSON, wtJSON, effort, validationErr := heldInsertInputs(params)
 		if validationErr != nil {
@@ -253,6 +257,10 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 }
 
 func chainOwnsHeld(snap *ChainSnapshot, held *HeldJob) bool {
+	if len(held.Payload.Preconditions) > 0 &&
+		(held.Payload.CreatedBy != snap.Run.Owner || held.Payload.PreconditionBy != snap.Run.Owner) {
+		return false
+	}
 	return snap.Run.CurrentSeq == held.ChainSeq && snap.Step != nil && snap.Step.HeldID == held.ID &&
 		(snap.Run.StateTargetKey == "" || (held.Payload.CreatedBy == snap.Run.Owner &&
 			(len(held.Payload.StateChecks) == 0 || held.Payload.StateCheckBy == snap.Run.Owner)))

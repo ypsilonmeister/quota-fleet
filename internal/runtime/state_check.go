@@ -239,9 +239,21 @@ func (s *Shepherd) evaluateState(ctx context.Context, a *store.StateAttempt) (st
 	return end(v.Reason, "")
 }
 
+// githubObserver reads the state of one repository. The state checks (Shepherd) and the
+// launch preconditions (Launcher) share it.
+type githubObserver struct {
+	gh *stateGitHub
+	// stopOnAppFailure repeats a failure of the whole App instead of asking again.
+	stopOnAppFailure bool
+}
+
+func (s *Shepherd) observeRepo(ctx context.Context, repo string, checks statecheck.List) map[int]statecheck.Observation {
+	return githubObserver{gh: s.stateGitHub}.observeRepo(ctx, repo, checks)
+}
+
 // observeRepo queries the PRs and branches of one repository, pairing the n-th PR with the
 // n-th branch so that both are read at once. It returns the observation of each check index.
-func (s *Shepherd) observeRepo(ctx context.Context, repo string, checks statecheck.List) map[int]statecheck.Observation {
+func (g githubObserver) observeRepo(ctx context.Context, repo string, checks statecheck.List) map[int]statecheck.Observation {
 	var prs []int
 	var branches []string
 	for _, c := range checks {
@@ -253,7 +265,7 @@ func (s *Shepherd) observeRepo(ctx context.Context, repo string, checks stateche
 			branches = append(branches, c.Branch)
 		}
 	}
-	token, failed := s.stateGitHub.token(ctx, repo)
+	token, failed := g.gh.token(ctx, repo)
 	var queries []statecheck.Observation
 	for i := 0; i < max(len(prs), len(branches)); i++ {
 		o := failed
@@ -265,7 +277,10 @@ func (s *Shepherd) observeRepo(ctx context.Context, repo string, checks stateche
 			if i < len(branches) {
 				branch = branches[i]
 			}
-			o = s.stateGitHub.observe(ctx, token, repo, number, branch)
+			o = g.gh.observe(ctx, token, repo, number, branch)
+			if g.stopOnAppFailure && o.AppWide {
+				token, failed = "", o
+			}
 		}
 		queries = append(queries, o)
 	}

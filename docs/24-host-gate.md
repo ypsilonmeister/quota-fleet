@@ -89,6 +89,12 @@ report-only に戻しても、追跡済みの未確定試行には照合が必�
 健全なホストでも運用照合待ちの claim は全体枠を使う。枠が埋まると fleet の
 新規 claim が止まるため、実行の停止を確認してから `resolve-stopped-claim` を使う。
 
+`preconditions`（[docs/28](28-launch-preconditions.md)）を持つジョブの claim は、設定によらず段階を
+`preparing → checking → intent → acknowledged` と記録する。`checking` は CLI 未起動が確定した段階で、
+Shepherd と Reconciler はワーカーの状態を読まない。2分を過ぎると `check_interrupted` として
+`queued` に戻し、`attempts` とホストの後退には触れない。`prepare_retry: false` で準備中に途切れた
+場合も、workspace を保持していなければ状態を読まずに `queued` に戻す。GitHub の障害はホストの障害に数えない。
+
 ## Launch fencing（Issue #177、Linux ワーカー）
 
 Linux ワーカーでは、試行（attempt）ごとに専用ディレクトリを作り、CLI を起動する権利を
