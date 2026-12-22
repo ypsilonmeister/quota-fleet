@@ -66,6 +66,9 @@ const (
 	ChainStopAdmissionRejected     = "admission_rejected"
 	ChainStopInternalInconsistency = "internal_inconsistency"
 	ChainStopFixNoChange           = "fix_no_change"
+	// The secret scan before publish (docs/28). Both wait for a decision.
+	ChainStopSecretDetected   = "secret_detected"
+	ChainStopSecretIncomplete = "secret_scan_incomplete"
 )
 
 // Chain notification kinds.

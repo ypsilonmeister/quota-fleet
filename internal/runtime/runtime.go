@@ -14,16 +14,19 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/evaluator"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
+	"github.com/ypsilonmeister/quota-fleet/internal/secretscan"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
 // Options configures the resident Runtime bundle (Dispatcher, Launcher, Shepherd, Reconciler, GateChecker, AgentChecker).
 type Options struct {
-	Store               *store.Store
-	Adapter             adapter.Adapter
-	Evaluator           evaluator.Evaluator
-	Notifier            Notifier
-	Config              *config.Config
+	Store     *store.Store
+	Adapter   adapter.Adapter
+	Evaluator evaluator.Evaluator
+	Notifier  Notifier
+	Config    *config.Config
+	// SecretScanner is used by the publish step (docs/28); nil builds one from Config.
+	SecretScanner       *secretscan.Scanner
 	InstanceID          string
 	StateDir            string
 	DeliveriesDir       string
@@ -219,6 +222,7 @@ func New(opts Options) (*Runtime, error) {
 		StallAfter:     opts.ChainStallAfter,
 		Now:            opts.Now,
 		Logger:         logger,
+		SecretScanner:  opts.SecretScanner,
 	})
 	reconciler := NewReconciler(ReconcilerOptions{
 		Store:                 opts.Store,

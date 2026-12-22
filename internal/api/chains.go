@@ -165,6 +165,7 @@ type ChainNotificationDTO struct {
 // ChainDetailResponse is returned by GET /chains/{id} and POST /chains.
 type ChainDetailResponse struct {
 	RoundLimit    *store.ChainRoundLimit `json:"round_limit,omitempty"`
+	SecretScan    *store.ChainSecretScan `json:"secret_scan,omitempty"`
 	Run           *ChainRunDTO           `json:"run"`
 	Steps         []ChainStepDTO         `json:"steps"`
 	Notifications []ChainNotificationDTO `json:"notifications"`
@@ -464,7 +465,7 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 	}
 	out := ChainDetailResponse{Run: toChainRunDTO(run), Steps: []ChainStepDTO{}, Notifications: []ChainNotificationDTO{}, Created: created}
 	out.Run.ChainDecisionStatus = outcome.ChainDecisionStatus
-	out.RoundLimit = outcome.RoundLimit
+	out.RoundLimit, out.SecretScan = outcome.RoundLimit, outcome.SecretScan
 	out.ResumedByRunIDs = outcome.ResumedByRunIDs
 	if run.ResumedFromRunID != "" {
 		if pv, err := s.store.GetChainResumeProvenance(ctx, run.ID); err == nil {

@@ -205,7 +205,7 @@ v2 の定義に `stop_on_unchanged_fix: true` がある run は、fix の完了�
 - スイープ（T2）が `Notifier` の `Report` に `event_id = chain:<run_id>:<revision>:<kind>`、`chain_run_id`、`payload` を付けて送り、**送信が成功してから** `sent_at` をコミットする。送信後・コミット前に止まれば次のスイープで再送する（at-least-once、重複は `event_id` で除く）。
 - 送信の成否を返すため `CheckedReporter`（`ReportChecked`）を追加した。`WebhookNotifier.Report` は従来どおり失敗を飲み込むが、`ReportChecked` はリトライ後の最終エラーを返す。失敗は `attempts`・`last_error`・`next_attempt_at`（指数、上限 1 時間）に記録する。
 - `RecordReconcilerDedup` は使わない。
-- 停止理由: `verdict_unavailable`、`design_changes_needed`、`step_failed`、`step_cancelled`、`max_rounds_exceeded`、`fix_no_change`、`step_budget_exceeded`、`release_failed`、`admission_rejected`、`internal_inconsistency`。取消は `cancelled` で区別する。
+- 停止理由: `verdict_unavailable`、`design_changes_needed`、`step_failed`、`step_cancelled`、`max_rounds_exceeded`、`fix_no_change`、`step_budget_exceeded`、`release_failed`、`admission_rejected`、`internal_inconsistency`、publish 直前の機密文字列スキャンの `secret_detected`・`secret_scan_incomplete`（[docs/28](28-secret-scan.md)、`outcome=decision_required`、`round_limit` ではなく `secret_scan` を返す）。取消は `cancelled` で区別する。
 
 - 正常完了は `chain_completed`、通常の失敗とラウンド上限到達は `chain_stopped`、明示取消は `chain_cancelled` で通知する。publish 取消後の外部反映は `chain_publish_cancel_outcome` で続報する。
 - 上限到達の `round_limit` には停止 seq の captured artifact に基づく最終 verdict、残論点、照合用の digest と resume 手順を載せる。通知は `decision_at_stop=pending` を保存し、遅延配信・再送でも停止時点の情報を伝える。
@@ -281,6 +281,8 @@ steps:
 - review の指示には既存の `{{verdict.path}}`・`{{verdict.nonce}}` に加えて、`{{publish.repo}}`・`{{publish.pr}}` が必要。レビュー対象の PR とコミットを確かめ、§7 の verdict に `repo`・`pr` を追加して `schema` を `qf.review-verdict/2` にする。保存済みの `ok_to_merge` が確定済みの repo と PR に一致すると publish に進む。
 - serve は GitHub API だけで repository ID・PR・OPEN・head SHA を照合する。Draft なら送信予定を DB に記録して一度だけ Ready 化を要求し、事後照合する。先に取り消された場合は送信を止める。送信予定の確定後に取消や再起動が起きた場合は読み取りで照合する。成功応答の後に Draft が観測された場合は `publish_target_changed` で停止する。API は期待 SHA を更新条件として受け取らないため、競合の検出は事前・事後の観測範囲に限られる。［[GitHub GraphQL の入力仕様](https://docs.github.com/en/graphql/reference/pulls#markpullrequestreadyforreviewinput)］
 - `chain show` の publish 工程に状態・期待 SHA・観測 SHA・理由を表示する。取消後の Ready 化または結果不明は、取消済みの状態を保ったまま `chain_publish_cancel_outcome` で通知する。
+
+- Ready 化の前に PR の差分・履歴・本文の機密文字列を検査する（[docs/28](28-secret-scan.md)）。
 
 ### PR 本文の head 照合（Issue #173）
 
@@ -432,7 +434,7 @@ quota-fleet chain resume <source_run_id> --request-id <冪等キー> \
 - 元 run が `stopped` かつ `definition_version: 2`。claimed のジョブがなく、所有関係に不整合がない。
 - 同じ元 run から作った running の run がなく、同じ `(workspace.host, workspace.workdir)` を使う running の run がない。逆に、再開 run が running の間は同じ workspace への `POST /chains` も 409（`workspace_in_use`）になる。通常の run 同士は制限しない。
 - 検証の開始から run の作成までの間に、同じ workspace の chain run が登録・進行・終了した場合は `workspace_changed`（409）で何も書かない。同じ `request_id` で再送すると検証をやり直す。cancel 済みの run などに claimed の chain ジョブが残る間は `workspace_in_use`。chain に属さないジョブや手作業による変更は対象外。
-- 停止理由が `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded`、`fix_no_change`、または送信予定の確定前に止まった `publish_precondition_failed`。それ以外（`design_changes_needed`、`step_budget_exceeded`、`internal_inconsistency`、`publish_rejected`、`publish_outcome_unknown` など）は拒否する。`publish_target_changed` は現在は送信予定の確定後にしか起きないため、拒否になる。`publish_precondition_failed` の detail で再開できるのは `grant_unavailable`、`github_auth_unavailable`、`target_unavailable`、`target_mismatch`、`intent_unavailable`、`pr_body_stale`。`pr_body_stale` で PR が Ready の場合は Draft に戻してから再開する（§13）。
+- 停止理由が `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded`、`fix_no_change`、または送信予定の確定前に止まった `publish_precondition_failed`・`secret_detected`・`secret_scan_incomplete`。それ以外（`design_changes_needed`、`step_budget_exceeded`、`internal_inconsistency`、`publish_rejected`、`publish_outcome_unknown` など）は拒否する。`publish_target_changed` は現在は送信予定の確定後にしか起きないため、拒否になる。`publish_precondition_failed` の detail で再開できるのは `grant_unavailable`、`github_auth_unavailable`、`target_unavailable`、`target_mismatch`、`intent_unavailable`、`pr_body_stale`、`secret_scan_unavailable`。`pr_body_stale` で PR が Ready の場合は Draft に戻してから再開する（§13）。
 - 停止工程の前に完了済みの工程がある。seq 1 で止まった run は再利用する成果がないので `no_reusable_checkpoint`（再開 run の場合は元の run ID を `details` に返す）。
 - 再開 run の seq 1 の fix が `fix_no_change` で止まった場合、checkpoint のレビューは元の run にある。`round_limit.resume_command` はその run を指し、止まった run の再開は `no_reusable_checkpoint`（`details.checkpoint_run_id`）になる。案内した run を再開すると、同じトランザクションで `chain_decision_resolutions` に記録し、止まった run は `decision=resumed`、`decision_resolved_by_run_id` に新しい run ID を返す。
 

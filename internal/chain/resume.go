@@ -98,6 +98,8 @@ var resumeAllowedReasons = map[string]bool{
 	store.ChainStopFixNoChange:        true,
 	"publish_precondition_failed":     true,
 	"publish_target_changed":          true,
+	store.ChainStopSecretDetected:     true,
+	store.ChainStopSecretIncomplete:   true,
 }
 
 // Pre-intent publish details (runtime/chain_publish.go): the run stopped before any
@@ -105,7 +107,7 @@ var resumeAllowedReasons = map[string]bool{
 var resumePrePublishDetails = map[string]bool{
 	"grant_unavailable": true, "github_auth_unavailable": true, "target_unavailable": true,
 	"target_mismatch": true, "intent_unavailable": true,
-	"pr_body_stale": true,
+	"pr_body_stale": true, "secret_scan_unavailable": true,
 }
 
 // resumeBackward returns the earlier entry steps allowed for a default entry step.
@@ -236,12 +238,14 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 		case store.ChainStepDesignReview, store.ChainStepDesignFix, store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix:
 			entry = stop.Step
 		case store.ChainStepPublish:
-			if run.StopReason != "publish_precondition_failed" && run.StopReason != "publish_target_changed" {
+			// A secret stop (docs/28) happens before intent; its detail is free text.
+			secretStop := store.SecretStopReason(run.StopReason)
+			if run.StopReason != "publish_precondition_failed" && run.StopReason != "publish_target_changed" && !secretStop {
 				return nil, resumeErr(409, "stop_reason_not_resumable", "stop_reason %q at publish cannot be resumed", run.StopReason)
 			}
 			pub := src.Publish
 			if pub == nil || pub.PRNode != "" || pub.State == "mutation_intent" || pub.State == "reconciling" || pub.State == "completed" ||
-				!resumePrePublishDetails[pub.Detail] {
+				(!secretStop && !resumePrePublishDetails[pub.Detail]) {
 				return nil, resumeErr(409, "publish_mutation_reached", "the publish step may have reached GitHub; it cannot be resumed")
 			}
 			entry = store.ChainStepReview

@@ -13,7 +13,7 @@ import (
 // ChainOutcome describes the run's result independently of whether it was resumed.
 func ChainOutcome(status ChainRunStatus, reason string) string {
 	if status == ChainRunStopped {
-		if reason == ChainStopMaxRoundsExceeded || reason == ChainStopFixNoChange {
+		if reason == ChainStopMaxRoundsExceeded || reason == ChainStopFixNoChange || SecretStopReason(reason) {
 			return "decision_required"
 		}
 		return "failed"
@@ -269,6 +269,8 @@ type ChainOutcomeDetail struct {
 	ChainDecisionStatus
 	RoundLimit      *ChainRoundLimit
 	ResumedByRunIDs []string
+	// SecretScan is the latest scan before publish of the run, if any (docs/28).
+	SecretScan *ChainSecretScan
 }
 
 // GetChainOutcome reads the run and its direct successors from one snapshot.
@@ -287,19 +289,29 @@ func (s *Store) GetChainOutcome(ctx context.Context, runID string) (*ChainOutcom
 		return nil, err
 	}
 	out := &ChainOutcomeDetail{Run: run, ResumedByRunIDs: ids}
+	if SecretStopReason(run.StopReason) && run.Status == ChainRunStopped {
+		out.SecretScan, err = chainSecretStop(ctx, tx, run)
+	} else {
+		out.SecretScan, err = latestChainSecretScan(ctx, tx, run.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if ChainOutcome(run.Status, run.StopReason) == "decision_required" {
 		decisions, err := loadChainDecisions(ctx, tx, []*ChainRun{run})
 		if err != nil {
 			return nil, err
 		}
 		out.ChainDecisionStatus = decisions[run.ID]
-		snap, err := loadChainSnapshot(ctx, tx, run.ID)
-		if err != nil {
-			return nil, err
-		}
-		out.RoundLimit, err = chainRoundLimit(ctx, tx, snap, run.StopReason)
-		if err != nil {
-			return nil, err
+		if !SecretStopReason(run.StopReason) {
+			snap, err := loadChainSnapshot(ctx, tx, run.ID)
+			if err != nil {
+				return nil, err
+			}
+			out.RoundLimit, err = chainRoundLimit(ctx, tx, snap, run.StopReason)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, tx.Commit()

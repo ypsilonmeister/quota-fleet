@@ -2744,6 +2744,25 @@ function formatTime(iso) {
       if (run.decision_resumed_run_id) {
         nodes.push(el("p", null, chainRunLink(run.decision_resumed_run_id, L("chain.successor"))));
       }
+        const scan = detail.secret_scan;
+        if (!limit && scan) {
+          nodes.push(el("p", { text: L("chain.secretScan", {
+            repo: scan.repo, pr: scan.pr, blocked: scan.blocked_total
+          }) }));
+          nodes.push(el("ul", null, (scan.findings || []).map((f) => el("li", {
+            className: "mono",
+            text: [f.rule, f.source, f.name + ":" + f.line + ":" + f.column, f.commit, f.fingerprint].filter(Boolean).join(" ")
+          }))));
+          const gaps = (scan.incomplete || []).filter((g) => !g.allowed);
+          if (gaps.length) {
+            nodes.push(el("h3", { text: L("chain.secretGaps") }),
+              el("ul", null, gaps.map((g) => el("li", { className: "mono", text: g.kind + " scan-incomplete " + g.fingerprint }))));
+          }
+          nodes.push(el("p", null, el("code", { text: scan.show_command })));
+          if (run.decision === "pending") {
+            nodes.push(el("p", null, el("code", { text: scan.resume_command })), el("p", { text: scan.resume_guidance }));
+          }
+        }
       if (limit) {
         const noChange = limit.cause === "fix_no_change";
         nodes.push(el("p", { text: noChange ? L("chain.fixNoChange", {

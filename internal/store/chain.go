@@ -852,6 +852,7 @@ type chainStopPayload struct {
 	Outcome        string           `json:"outcome"`
 	DecisionAtStop string           `json:"decision_at_stop,omitempty"`
 	RoundLimit     *ChainRoundLimit `json:"round_limit,omitempty"`
+	SecretScan     *ChainSecretScan `json:"secret_scan,omitempty"`
 	RunningJobID   *int64           `json:"running_job_id,omitempty"`
 	PublishMayRun  *bool            `json:"publish_may_run,omitempty"`
 	RunID          string           `json:"run_id"`
@@ -931,11 +932,16 @@ func stopChainRunTx(ctx context.Context, conn *sql.Conn, snap *ChainSnapshot, re
 	payload := newChainPayload(snap, ChainRunStopped, reason, detail)
 	if payload.Outcome == "decision_required" {
 		payload.DecisionAtStop = "pending"
-		payload.RoundLimit, err = chainRoundLimit(ctx, conn, snap, reason)
-		if err != nil {
-			return false, err
+		if SecretStopReason(reason) {
+			if payload.SecretScan, err = chainSecretStop(ctx, conn, run); err != nil {
+				return false, err
+			}
+		} else {
+			if payload.RoundLimit, err = chainRoundLimit(ctx, conn, snap, reason); err != nil {
+				return false, err
+			}
+			payload.Verdict = payload.RoundLimit.FinalVerdict
 		}
-		payload.Verdict = payload.RoundLimit.FinalVerdict
 	}
 	if err := insertChainNotificationTx(ctx, conn, run.ID, run.Revision+1, ChainNotifyStopped, payload.json(), nowStr); err != nil {
 		return false, err

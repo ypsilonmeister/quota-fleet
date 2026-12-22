@@ -708,6 +708,7 @@ the missing control plane around them.
 - `docs/21-job-effort.md` — per-job reasoning effort (`effort`: codex / claude)
 - `docs/22-chain-runs.md` — self-driving chain runs
 - `docs/23-usage-snapshot.md` — Schema v1 usage snapshot contract, validation CLI, and atomic deployment
+- `docs/28-secret-scan.md` — secret scan at registration and before publish (on by default: `secret_scan.mode`)
 
 ## License
 
