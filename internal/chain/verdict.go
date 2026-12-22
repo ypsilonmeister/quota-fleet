@@ -180,7 +180,7 @@ func decodeStrictObject(raw []byte, keys []string) (map[string]json.RawMessage, 
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil {
-		return nil, fmt.Errorf("not valid JSON: %v", err)
+		return nil, errors.New("not valid JSON")
 	}
 	if d, ok := tok.(json.Delim); !ok || d != '{' {
 		return nil, errors.New("verdict must be a JSON object")
@@ -193,26 +193,26 @@ func decodeStrictObject(raw []byte, keys []string) (map[string]json.RawMessage, 
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
-			return nil, fmt.Errorf("not valid JSON: %v", err)
+			return nil, errors.New("not valid JSON")
 		}
 		key, ok := kt.(string)
 		if !ok {
 			return nil, errors.New("not valid JSON: expected a key")
 		}
 		if !allowed[key] {
-			return nil, fmt.Errorf("unknown key %q", key)
+			return nil, fmt.Errorf("unknown key (allowed: %s)", strings.Join(keys, ", "))
 		}
 		if _, dup := out[key]; dup {
-			return nil, fmt.Errorf("duplicate key %q", key)
+			return nil, errors.New("duplicate key")
 		}
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
-			return nil, fmt.Errorf("not valid JSON: %v", err)
+			return nil, errors.New("not valid JSON")
 		}
 		out[key] = v
 	}
 	if _, err := dec.Token(); err != nil { // closing brace
-		return nil, fmt.Errorf("not valid JSON: %v", err)
+		return nil, errors.New("not valid JSON")
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("trailing data after the verdict object")

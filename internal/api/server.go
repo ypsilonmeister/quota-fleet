@@ -21,6 +21,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/agentver"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/jsonsafe"
 	"github.com/ypsilonmeister/quota-fleet/internal/push"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -764,14 +765,14 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 				}
 			}
 			writeJSON(w, http.StatusConflict, HeldConflictResponse{
-				Error:         fmt.Sprintf("%v: held job %s for request_id=%s was already released", store.ErrConflict, existingHeld.ID, reqID),
+				Error:         fmt.Sprintf("%v: held job %s for this request_id was already released", store.ErrConflict, existingHeld.ID),
 				CurrentStatus: string(existingHeld.Status),
 				Held:          toHeldJobDTO(existingHeld, s.nowFn()),
 			})
 			return
 		default:
 			writeJSON(w, http.StatusConflict, HeldConflictResponse{
-				Error:         fmt.Sprintf("%v: held job %s for request_id=%s is %s", store.ErrConflict, existingHeld.ID, reqID, existingHeld.Status),
+				Error:         fmt.Sprintf("%v: held job %s for this request_id is %s", store.ErrConflict, existingHeld.ID, existingHeld.Status),
 				CurrentStatus: string(existingHeld.Status),
 				Held:          toHeldJobDTO(existingHeld, s.nowFn()),
 			})
@@ -1791,14 +1792,15 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool
 		}
 		return errors.New("request body is required")
 	}
-	limited := http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	dec := json.NewDecoder(limited)
-	err := dec.Decode(dst)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(dst); err != nil {
 		if errors.Is(err, io.EOF) && allowEmpty {
 			return nil
 		}
-		return fmt.Errorf("invalid JSON body: %w", err)
+		return errors.New("invalid JSON body: " + jsonsafe.Describe(err, body, dst))
 	}
 	return nil
 }
@@ -1820,7 +1822,7 @@ func decodeOptionalJSONObject(w http.ResponseWriter, r *http.Request, dst any) e
 		return errors.New("invalid JSON body: want a JSON object")
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
-		return fmt.Errorf("invalid JSON body: %w", err)
+		return errors.New("invalid JSON body: " + jsonsafe.Describe(err, body, dst))
 	}
 	return nil
 }

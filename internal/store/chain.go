@@ -652,12 +652,12 @@ func (s *Store) insertChainStepTx(
 ) (jobID int64, heldID string, err error) {
 	reqID := ChainStepRequestID(run.ID, seq)
 	if _, err := queryJobByRequestID(ctx, conn, reqID); err == nil {
-		return 0, "", fmt.Errorf("%w: a job already uses request_id %s", ErrConflict, reqID)
+		return 0, "", fmt.Errorf("%w: a job already uses this request_id", ErrConflict)
 	} else if !errors.Is(err, ErrNotFound) {
 		return 0, "", err
 	}
 	if _, err := queryHeldJobByRequestID(ctx, conn, reqID); err == nil {
-		return 0, "", fmt.Errorf("%w: a held job already uses request_id %s", ErrConflict, reqID)
+		return 0, "", fmt.Errorf("%w: a held job already uses this request_id", ErrConflict)
 	} else if !errors.Is(err, ErrNotFound) {
 		return 0, "", err
 	}
@@ -778,7 +778,7 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			// A resumed run shares the request_id namespace but is never a resend of POST /chains.
 			if existing.ResumedFromRunID != "" || existing.DefinitionHash != p.DefinitionHash || existing.Owner != p.Owner || existing.DefinitionVersion != p.DefinitionVersion {
 				out = existing
-				return fmt.Errorf("%w: chain request_id %s already registered with a different definition or owner", ErrConflict, reqID)
+				return fmt.Errorf("%w: this request_id is already registered with a different definition or owner (run %s)", ErrConflict, existing.ID)
 			}
 			out = existing
 			created = false

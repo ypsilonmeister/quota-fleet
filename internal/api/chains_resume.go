@@ -16,6 +16,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/jsonsafe"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -86,7 +87,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(strings.NewReader(string(body)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeResumeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("invalid JSON body: %v", err), nil)
+		writeResumeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+jsonsafe.Describe(err, body, &ChainResumeRequest{}), nil)
 		return
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -141,7 +142,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	// Idempotent resend: answered before any external verification.
 	if existing, err := s.store.GetChainRunByRequestID(ctx, req.RequestID); err == nil {
 		if existing.ResumedFromRunID != srcRun.ID || existing.ResumeRequestHash != reqHash || existing.Owner != p.name {
-			writeResumeError(w, http.StatusConflict, "request_id_conflict", fmt.Sprintf("request_id %s is already used by another request", req.RequestID), nil)
+			writeResumeError(w, http.StatusConflict, "request_id_conflict", fmt.Sprintf("this request_id is already used by another request (run %s)", existing.ID), nil)
 			return
 		}
 		s.writeChainDetail(w, r, existing.ID, http.StatusOK, boolPtr(false))

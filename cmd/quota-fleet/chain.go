@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -106,6 +107,8 @@ func (c *chainClient) do(method, path string, body []byte, stdout, stderr io.Wri
 	return 0
 }
 
+var yamlLineRe = regexp.MustCompile(`line (\d+)`)
+
 // definitionJSON reads a YAML or JSON definition file and returns JSON.
 func definitionJSON(path string) ([]byte, error) {
 	raw, err := os.ReadFile(path)
@@ -118,7 +121,11 @@ func definitionJSON(path string) ([]byte, error) {
 	}
 	var v any
 	if err := yaml.Unmarshal(raw, &v); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		// The YAML library quotes the content; keep the line number only.
+		if m := yamlLineRe.FindStringSubmatch(err.Error()); m != nil {
+			return nil, fmt.Errorf("parse %s: invalid YAML at line %s", path, m[1])
+		}
+		return nil, fmt.Errorf("parse %s: invalid YAML", path)
 	}
 	return json.Marshal(v)
 }

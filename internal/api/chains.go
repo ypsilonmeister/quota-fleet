@@ -303,7 +303,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	}
 	if existing, err := s.store.GetChainRunByRequestID(ctx, def.RequestID); err == nil {
 		if existing.ResumedFromRunID != "" || existing.DefinitionHash != defHash || existing.Owner != owner || existing.DefinitionVersion != def.EffectiveVersion() {
-			writeError(w, http.StatusConflict, fmt.Sprintf("%v: chain request_id %s already registered with a different definition or owner", store.ErrConflict, def.RequestID))
+			writeError(w, http.StatusConflict, fmt.Sprintf("%v: this request_id is already registered with a different definition or owner (run %s)", store.ErrConflict, existing.ID))
 			return
 		}
 		s.writeChainDetail(w, r, existing.ID, http.StatusOK, boolPtr(false))

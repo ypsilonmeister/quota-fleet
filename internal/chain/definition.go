@@ -12,10 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/jsonsafe"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
@@ -133,7 +137,7 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 	dec.DisallowUnknownFields()
 	var d Definition
 	if err := dec.Decode(&d); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
+		return nil, fmt.Errorf("%w: %s", ErrInvalidDefinition, jsonsafe.Describe(err, raw, &Definition{}))
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: trailing data after the definition", ErrInvalidDefinition)
@@ -281,7 +285,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 			return fmt.Errorf("%w: start: design requires v2 and both design steps", ErrInvalidDefinition)
 		}
 	default:
-		return fmt.Errorf("%w: start %q is not supported", ErrInvalidDefinition, d.Start)
+		return fmt.Errorf("%w: start is not supported (allowed: %s, %s)", ErrInvalidDefinition, StartImplement, store.ChainStepDesign)
 	}
 	if d.StartAfterJobID != nil {
 		return fmt.Errorf("%w: start_after_job_id is not supported in C1", ErrInvalidDefinition)
@@ -487,16 +491,44 @@ func placeholderVars(step string, version int, stateTarget bool) map[string]stri
 	return out
 }
 
+func knownVar(name string) bool {
+	for _, step := range []string{store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish} {
+		for _, version := range []int{1, 2} {
+			if _, ok := placeholderVars(step, version, true)[name]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func unknownAt(text string, vars map[string]string) int {
+	for _, m := range placeholderRe.FindAllStringSubmatchIndex(text, -1) {
+		if _, ok := vars[strings.TrimSpace(text[m[2]:m[3]])]; !ok {
+			return m[0]
+		}
+	}
+	return 0
+}
+
 // Expand replaces {{name}} with vars[name]. A placeholder whose name is not in vars is an
 // error, so registration-time validation and generation-time expansion (both through this
 // function) reject the same inputs.
 func Expand(text string, vars map[string]string) (string, error) {
 	var firstErr error
 	out := placeholderRe.ReplaceAllStringFunc(text, func(m string) string {
-		name := strings.TrimSpace(m[2 : len(m)-2])
-		v, ok := vars[name]
+		v, ok := vars[strings.TrimSpace(m[2:len(m)-2])]
 		if !ok && firstErr == nil {
-			firstErr = fmt.Errorf("unknown or disallowed variable {{%s}}", name)
+			// The first unknown placeholder; its name is input and is not quoted.
+			before := text[:unknownAt(text, vars)]
+			// A name the server defines for some step is safe to repeat.
+			what := "unknown or disallowed variable"
+			if name := strings.TrimSpace(m[2 : len(m)-2]); knownVar(name) {
+				what = "disallowed variable {{" + name + "}}"
+			}
+			firstErr = fmt.Errorf("%s at line %d, column %d (allowed: %s)", what,
+				strings.Count(before, "\n")+1, utf8.RuneCountInString(before[strings.LastIndexByte(before, '\n')+1:])+1,
+				strings.Join(slices.Sorted(maps.Keys(vars)), ", "))
 		}
 		return v
 	})

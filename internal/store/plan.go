@@ -48,11 +48,11 @@ type PlanMode struct {
 
 // PlanFacts contains observed state and deterministic blockers from the single read snapshot.
 type PlanFacts struct {
-	Snapshot     PlanSnapshot     `json:"snapshot"`
-	Counts       PlanCounts       `json:"counts"`
-	Pools        []PlanPool       `json:"pools"`
-	Items        []PlanItem       `json:"items"`
-	Dependencies []PlanDependency `json:"dependencies"`
+	Snapshot     PlanSnapshot      `json:"snapshot"`
+	Counts       PlanCounts        `json:"counts"`
+	Pools        []PlanPool        `json:"pools"`
+	Items        []PlanItem        `json:"items"`
+	Dependencies []PlanDependency  `json:"dependencies"`
 	ResetWindows []PlanResetWindow `json:"reset_windows"`
 }
 
@@ -411,8 +411,8 @@ func (s *Store) WithPlanRead(ctx context.Context, opts PlanReadOptions, fn func(
 	return tx.Commit()
 }
 
-func (r *PlanReader) ObservedAt() time.Time   { return r.observedAt }
-func (r *PlanReader) HostGateMode() string    { return r.hostGateMode }
+func (r *PlanReader) ObservedAt() time.Time     { return r.observedAt }
+func (r *PlanReader) HostGateMode() string      { return r.hostGateMode }
 func (r *PlanReader) PrepareRetryEnabled() bool { return r.prepareRetry }
 
 // Cooldowns reads persisted active cooldowns strictly from planTx without calling
