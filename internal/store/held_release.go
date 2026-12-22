@@ -183,6 +183,10 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 		if err := matchJobPreconditions(ctx, conn, job.ID, params); err != nil {
 			return err
 		}
+		// Nor may a guard be dropped or changed by adopting a job.
+		if err := matchJobChangeGuard(ctx, conn, job.ID, params); err != nil {
+			return err
+		}
 	case errors.Is(err, ErrNotFound):
 		altJSON, wtJSON, effort, validationErr := heldInsertInputs(params)
 		if validationErr != nil {

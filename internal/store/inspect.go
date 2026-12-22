@@ -149,6 +149,14 @@ var InspectColumns = map[string]map[string]string{
 	"reconciler_dedup":       columnClasses(map[string]string{"never": "dedup_key first_seen_at last_reported_at count"}),
 	"push_subscriptions":     columnClasses(map[string]string{"never": "endpoint p256dh auth created_at user_agent token_id"}),
 	"push_deleted_endpoints": columnClasses(map[string]string{"never": "endpoint_hash deleted_at"}),
+	"job_preconditions": columnClasses(map[string]string{"never": "job_id checks_json registrant uses_github state " +
+		"claim_token code reason generation failures observed_at next_attempt_at waiting_since waiting_generation " +
+		"checking_since reported_key"}),
+	"job_precondition_evidence": columnClasses(map[string]string{"never": "job_id generation evidence_json"}),
+	"job_change_guards":         columnClasses(map[string]string{"never": "job_id guard_json base_sha repo_root recorded_at"}),
+	"chain_change_bases": columnClasses(map[string]string{"never": "run_id base_sha repo_root source_job_id " +
+		"inherited_from_run_id recorded_at"}),
+	"change_guard_results": columnClasses(map[string]string{"never": "job_id claim_token passed evidence_json checked_at"}),
 }
 
 func columnClasses(groups map[string]string) map[string]string {
