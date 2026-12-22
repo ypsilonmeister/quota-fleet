@@ -582,7 +582,7 @@ func (s *Server) handleCancelChain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// All jobs share a host. Fixes may also resume an inherited session, whose
+// All jobs share a host. Fixes and reviewers may also resume an inherited session, whose
 // launch template can use a different executable.
 func (s *Server) checkChainEffort(ctx context.Context, def *chain.Definition) (int, error) {
 	type launch struct {
@@ -596,7 +596,8 @@ func (s *Server) checkChainEffort(ctx context.Context, def *chain.Definition) (i
 			continue
 		}
 		modes := []launch{{agent: step.Agent}}
-		if name == store.ChainStepFix || name == store.ChainStepDesignFix {
+		if name == store.ChainStepFix || name == store.ChainStepDesignFix ||
+			(store.IsReviewerStepName(name) && !step.FreshSession) {
 			modes = append(modes, launch{agent: step.Agent, resume: true})
 		}
 		for _, mode := range modes {

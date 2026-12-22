@@ -405,6 +405,29 @@ func TestChainEffortRegistration(t *testing.T) {
 	}
 }
 
+// Issue #207: a reviewer resumes from the second round, so its effort is probed against the
+// resume launch too, unless the step always starts fresh.
+func TestChainEffortReviewerResume(t *testing.T) {
+	for _, fresh := range []bool{false, true} {
+		cfg := &config.Config{Hosts: map[string]config.HostConfig{"h1": {OS: "linux"}},
+			Agents: map[string]config.AgentConfig{"codex": {Launch: "codex exec", Resume: "wrapper resume"}}}
+		_, _, ts := newTestServer(t, Options{Config: cfg, Hosts: []string{"h1"}, Agents: []string{"codex"}})
+		body := chainBody("probe", nil)
+		review := body["steps"].(map[string]any)["review"].(map[string]any)
+		review["effort"], review["fresh_session"] = "high", fresh
+		resp := doJSON(t, "POST", ts.URL+"/chains", "", body)
+		raw, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		want := 400
+		if fresh {
+			want = 201
+		}
+		if err != nil || resp.StatusCode != want {
+			t.Fatalf("fresh=%v: HTTP %d: %s %v", fresh, resp.StatusCode, raw, err)
+		}
+	}
+}
+
 func TestChainEffortLaunch(t *testing.T) {
 	dir := t.TempDir()
 	legacy := filepath.Join(dir, "codex")

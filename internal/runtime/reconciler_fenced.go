@@ -102,7 +102,13 @@ func (r *Reconciler) requeueInterrupted(ctx context.Context, job *store.Job, att
 		}
 		return
 	}
-	out, _ := attemptSessionOutcome(ctx, r.store, job, ev)
+	out, _, err := attemptSessionOutcome(ctx, r.store, job, ev)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.logger.Printf("reconciler session outcome of interrupted job #%d: %v (claim kept)", job.ID, err)
+		}
+		return
+	}
 	if err := fencer.MarkStopped(ctx, job, att.Nonce); err != nil {
 		if ctx.Err() == nil {
 			r.logger.Printf("reconciler mark attempt of job #%d stopped: %v (claim kept)", job.ID, err)

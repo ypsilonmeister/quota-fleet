@@ -2,10 +2,24 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
+)
+
+// Values of jobs.session_fallback besides the launch_attempts session policies (Issue #207).
+const (
+	sessionFallbackAgentMismatch         = "agent_mismatch"
+	sessionFallbackModelMismatch         = "model_mismatch"
+	sessionFallbackHostMismatch          = "host_mismatch"
+	sessionFallbackNoSession             = "no_session"
+	sessionFallbackLaunchedModelMismatch = "launched_model_mismatch"
+	sessionFallbackResumeUnsupported     = "resume_unsupported"
+	sessionFallbackResumeRejected        = "resume_rejected"
+	sessionFallbackLaunchUnverified      = "launch_unverified"
 )
 
 // sessionOutcome decides what a finished attempt writes to the job's session and
@@ -61,19 +75,28 @@ func sessionOutcomeFor(job *store.Job, ev adapter.Evidence, att *store.LaunchAtt
 
 // attemptSessionOutcome decides what the attempt of job's claim leaves in the job's session
 // and in its launch_attempts row. It is shared by the Shepherd (a finished attempt) and the
-// reconciler (an interrupted one).
-func attemptSessionOutcome(ctx context.Context, st *store.Store, job *store.Job, ev adapter.Evidence) (out store.JobSessionOutcome, required bool) {
-	if fresh, err := st.FreshOnlyStep(ctx, job); err == nil {
-		job.FreshOnly = fresh
-	} else {
-		// Same fail-safe as the launcher: a chain job of unknown step is fresh-only.
-		job.FreshOnly = job.ChainRunID != ""
+// reconciler (an interrupted one). An error means the outcome is unknown, which is not the
+// same as "no change": the caller has to keep the claim and retry.
+//
+// A reviewer's outcome is always required, so that the next round never continues a session
+// other than the one of the attempt that wrote the findings (Issue #207).
+func attemptSessionOutcome(ctx context.Context, st *store.Store, job *store.Job, ev adapter.Evidence) (out store.JobSessionOutcome, required bool, err error) {
+	reviewer, err := st.ReviewerStep(ctx, job)
+	if err != nil {
+		return out, true, fmt.Errorf("step lookup: %w", err)
 	}
+	// What a reviewer ran is recorded like any other step's; whether it may resume was
+	// decided at launch.
+	job.FreshOnly = false
 	att, err := st.LaunchAttempt(ctx, job.ID, adapter.LaunchNonce(job))
 	if err != nil {
+		if reviewer && !errors.Is(err, store.ErrNotFound) {
+			return out, true, fmt.Errorf("attempt lookup: %w", err)
+		}
 		att = nil
 	}
 	out, required = sessionOutcomeFor(job, ev, att)
+	accountMismatch := false
 	if att != nil {
 		out.Attempt = &store.LaunchAttemptResult{
 			Nonce:       att.Nonce,
@@ -88,8 +111,9 @@ func attemptSessionOutcome(ctx context.Context, st *store.Store, job *store.Job,
 			// embedded, so these three conditions identify that fallback (a rejected resume
 			// runs under the same account). The attempt row's expected value never changes,
 			// which keeps the verdict independent of what is written to the job.
-			if ev.LaunchMode == adapter.LaunchModeFallback && att.ExpectedAccount != "" &&
-				ev.AccountFP != "" && ev.AccountFP != att.ExpectedAccount {
+			accountMismatch = ev.LaunchMode == adapter.LaunchModeFallback && att.ExpectedAccount != "" &&
+				ev.AccountFP != "" && ev.AccountFP != att.ExpectedAccount
+			if accountMismatch {
 				out.Attempt.SessionPolicy = store.SessionPolicyAccountMismatch
 			}
 		}
@@ -98,7 +122,44 @@ func attemptSessionOutcome(ctx context.Context, st *store.Store, job *store.Job,
 			out.SessionEndpoint, out.SessionAccount = att.EndpointFP, ev.AccountFP
 		}
 	}
-	return out, required
+	if !reviewer {
+		return out, required, nil
+	}
+	if ev.LaunchRecord == adapter.LaunchRecordOK && ev.LaunchMode == adapter.LaunchModeFresh &&
+		ev.SessionID == "" && job.SessionID != "" {
+		// The stored ID belongs to another attempt's conversation.
+		out.ClearSession = true
+	}
+	if job.SessionSource == store.SessionSourceInherited {
+		if reason := reviewerFallback(ev, att, accountMismatch); reason != "" {
+			out.SessionFallback = &reason
+		}
+	}
+	return out, true, nil
+}
+
+// reviewerFallback names why an attempt of a reviewer that was to resume an inherited
+// session did not, or returns "" when it did (or nothing is known to have run).
+func reviewerFallback(ev adapter.Evidence, att *store.LaunchAttempt, accountMismatch bool) string {
+	switch ev.LaunchRecord {
+	case adapter.LaunchRecordMissing, adapter.LaunchRecordInvalid:
+		return sessionFallbackLaunchUnverified
+	case adapter.LaunchRecordOK:
+	default:
+		return ""
+	}
+	switch {
+	case accountMismatch:
+		return store.SessionPolicyAccountMismatch
+	case ev.LaunchMode == adapter.LaunchModeFallback:
+		return sessionFallbackResumeRejected
+	case ev.LaunchMode != adapter.LaunchModeFresh:
+		return ""
+	case att != nil && att.SessionPolicy != "":
+		return att.SessionPolicy
+	}
+	// The plan chose a fresh launch on its own: the driver no longer resumes this session.
+	return sessionFallbackResumeUnsupported
 }
 
 // recordSession stores the session outcome before the job leaves claimed. It returns false
@@ -107,7 +168,13 @@ func (s *Shepherd) recordSession(ctx context.Context, job *store.Job, ev adapter
 	if ev.LaunchMode == adapter.LaunchModeResume && ev.SessionID != "" && !strings.EqualFold(ev.SessionID, job.SessionID) {
 		s.logger.Printf("%s warning: job #%d resumed session %s but reported %s", source, job.ID, job.SessionID, ev.SessionID)
 	}
-	out, required := attemptSessionOutcome(ctx, s.store, job, ev)
+	out, required, err := attemptSessionOutcome(ctx, s.store, job, ev)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.logger.Printf("%s session outcome of job #%d error: %v (claim kept)", source, job.ID, err)
+		}
+		return false
+	}
 	if err := s.store.RecordJobSession(ctx, job, out); err != nil {
 		if ctx.Err() == nil {
 			s.logger.Printf("%s record session of job #%d error: %v", source, job.ID, err)

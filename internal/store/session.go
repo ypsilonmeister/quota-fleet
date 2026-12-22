@@ -22,6 +22,8 @@ type JobSessionOutcome struct {
 	SessionAccount  string
 	// LaunchedModel, when not nil, replaces the launch-time model record.
 	LaunchedModel *string
+	// SessionFallback, when not nil, replaces the fallback reason (nil keeps it).
+	SessionFallback *string
 	// Attempt, when set, updates the launch_attempts row in the same transaction.
 	Attempt *LaunchAttemptResult
 }
@@ -43,6 +45,11 @@ func sessionUpdate(job *Job, outcome JobSessionOutcome) (sets []string, args []a
 		next.LaunchedModel = strings.TrimSpace(*outcome.LaunchedModel)
 		sets = append(sets, "launched_model = ?")
 		args = append(args, next.LaunchedModel)
+	}
+	if outcome.SessionFallback != nil {
+		next.SessionFallback = *outcome.SessionFallback
+		sets = append(sets, "session_fallback = ?")
+		args = append(args, next.SessionFallback)
 	}
 	return sets, args, next
 }
@@ -123,9 +130,8 @@ func (s *Store) LatestChainLineageJob(ctx context.Context, runID string, steps .
 	return nil, ErrNotFound
 }
 
-// FreshOnlyStep reports whether job is a chain step that always starts a fresh session:
-// reviewers must not see the implementer's conversation (Issue #177).
-func (s *Store) FreshOnlyStep(ctx context.Context, job *Job) (bool, error) {
+// ReviewerStep reports whether job is a review or design_review step of a chain run.
+func (s *Store) ReviewerStep(ctx context.Context, job *Job) (bool, error) {
 	if job == nil || job.ChainRunID == "" {
 		return false, nil
 	}
@@ -136,5 +142,18 @@ func (s *Store) FreshOnlyStep(ctx context.Context, job *Job) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return step.Step == ChainStepReview || step.Step == ChainStepDesignReview, nil
+	return IsReviewerStepName(step.Step), nil
+}
+
+// IsReviewerStepName reports whether a chain step name is a reviewer's.
+func IsReviewerStepName(step string) bool {
+	return step == ChainStepReview || step == ChainStepDesignReview
+}
+
+// FreshOnlyStep reports whether job must start a fresh session: reviewers must not see the
+// implementer's conversation (Issue #177). A reviewer resumes only the session the Chain
+// Driver handed on from its own earlier round (Issue #207).
+func (s *Store) FreshOnlyStep(ctx context.Context, job *Job) (bool, error) {
+	reviewer, err := s.ReviewerStep(ctx, job)
+	return reviewer && job.SessionSource != SessionSourceInherited, err
 }

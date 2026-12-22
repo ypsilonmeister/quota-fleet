@@ -105,6 +105,9 @@ type Job struct {
 	// attempt that recorded SessionID (Issue #177). Empty means unknown: not compared.
 	SessionEndpoint string
 	SessionAccount  string
+	// SessionFallback says why a reviewer step that would have continued a session started
+	// a fresh one (Issue #207). Empty when it did not fall back.
+	SessionFallback string
 	CreatedBy       string
 
 	// Selector record (docs/19). Empty when the Selector did not run (mode off).
@@ -215,6 +218,7 @@ type CreateJobParams struct {
 	SessionSource      string        `json:"session_source,omitempty"`
 	SessionEndpoint    string        `json:"session_endpoint,omitempty"`
 	SessionAccount     string        `json:"session_account,omitempty"`
+	SessionFallback    string        `json:"session_fallback,omitempty"`
 	CreatedBy          string        `json:"created_by,omitempty"`
 
 	SelectedAgent   string `json:"selected_agent,omitempty"`

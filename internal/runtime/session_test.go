@@ -481,7 +481,10 @@ func TestAccountMismatchFromAttemptRow(t *testing.T) {
 			}
 			ev := tc.ev
 			ev.LaunchRecord, ev.LaunchPinned, ev.SessionID = adapter.LaunchRecordOK, adapter.LaunchPinnedYes, fresh
-			out, _ := attemptSessionOutcome(ctx, st, job, ev)
+			out, _, err := attemptSessionOutcome(ctx, st, job, ev)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if tc.interupt {
 				if _, err := st.RequeueInterrupted(ctx, job, "acknowledged", out); err != nil {
 					t.Fatal(err)
