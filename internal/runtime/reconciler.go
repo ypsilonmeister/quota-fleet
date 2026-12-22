@@ -11,6 +11,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/evaluator"
+	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -123,6 +124,9 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 	r.checkChainDriver(ctx)
 	r.checkHostHeartbeat(ctx)
 
+	// Before the idle exit: the last job may be the one that went stale.
+	r.reportPreconditions(ctx)
+
 	counts, hasUndel, err := checkActiveWork(ctx, r.store)
 	if err != nil {
 		return err
@@ -206,6 +210,19 @@ func (r *Reconciler) reconcileStaleClaimed(ctx context.Context) error {
 			continue
 		}
 		r.checkEndpointChanged(ctx, job, now)
+		// Before the stale threshold: an abandoned evaluation is known not to have launched.
+		if since, ok, err := r.store.CheckingSince(ctx, job); err != nil {
+			r.logger.Printf("reconciler precondition phase of job #%d: %v", job.ID, err)
+			continue
+		} else if ok {
+			if now.Sub(since) >= statecheck.PreconditionAbandonAfter {
+				if _, err := r.store.AbandonPreconditions(ctx, job); err != nil &&
+					!errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrTokenMismatch) {
+					r.logger.Printf("reconciler abandon preconditions of job #%d: %v", job.ID, err)
+				}
+			}
+			continue
+		}
 		if now.Sub(*job.ClaimedAt) < r.staleClaimedAfter {
 			continue
 		}
@@ -449,4 +466,35 @@ func (r *Reconciler) checkEndpointChanged(ctx context.Context, job *store.Job, n
 		Message:   fmt.Sprintf("job #%d (%q): the configuration of host %q changed while its attempt runs; the attempt is still observed where it was launched", job.ID, job.Title, job.Host),
 		Timestamp: now,
 	})
+}
+
+// reportPreconditions sends the precondition notifications. The key is recorded only after
+// a successful send, so a failed one is retried (receivers drop duplicates by EventID).
+func (r *Reconciler) reportPreconditions(ctx context.Context) {
+	if r.notifier == nil {
+		return
+	}
+	now := r.now().UTC()
+	pending, err := r.store.PendingPreconditionReports(ctx, now)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.logger.Printf("reconciler list precondition reports: %v", err)
+		}
+		return
+	}
+	for _, p := range pending {
+		message := fmt.Sprintf("job #%d (%q) was cancelled before launch: %s (%s)", p.JobID, p.Title, p.Code, p.Reason)
+		if p.Kind == "precondition_blocked" {
+			message = fmt.Sprintf("job #%d (%q) is waiting: its preconditions cannot be observed (%s)", p.JobID, p.Title, p.Reason)
+		}
+		if err := reportChecked(ctx, r.notifier, Report{
+			DedupKey: p.Key, EventID: p.Key, Kind: p.Kind, JobID: p.JobID, Message: message, Timestamp: now,
+		}); err != nil {
+			r.logger.Printf("reconciler report %q: %v", p.Key, err)
+			continue
+		}
+		if err := r.store.MarkPreconditionReported(ctx, p.JobID, p.Key); err != nil {
+			r.logger.Printf("reconciler record report %q: %v", p.Key, err)
+		}
+	}
 }

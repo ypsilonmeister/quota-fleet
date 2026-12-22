@@ -420,6 +420,9 @@ func printServeBanner(w io.Writer, logger *log.Logger, cfg *config.Config, liste
 			logger.Printf("WARNING: %s", warnMsg)
 		}
 	}
+	if cfg.StateChecks.PreconditionsEnabled && !cfg.StateChecks.Enabled {
+		warn("state_checks.preconditions_enabled has no effect while state_checks.enabled is false")
+	}
 	if evalMode == config.EvaluatorModeTypedDecision && !keyConfigured {
 		warn(fmt.Sprintf(
 			"%s is not set and evaluator.api_key is empty while evaluator.mode is %q; free-form acceptance criteria will fail evaluation (set %s or evaluator.api_key, or set evaluator.mode to %q)",

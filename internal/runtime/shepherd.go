@@ -168,7 +168,7 @@ func (s *Shepherd) SweepOnce(ctx context.Context) error {
 
 func (s *Shepherd) handleClaimedJob(ctx context.Context, job *store.Job) {
 	state, epoch, phase, err := inspectHostJob(ctx, s.store, s.adapter, job, false)
-	if phase == "preparing" || errors.Is(err, store.ErrConflict) {
+	if phase == "preparing" || phase == "checking" || errors.Is(err, store.ErrConflict) {
 		return
 	}
 	if err != nil {

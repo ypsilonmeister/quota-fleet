@@ -355,11 +355,22 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 	q := `SELECT j.id, j.pool, j.agent, j.model, j.rate_limit_retries, j.retry_after, j.updated_at, j.host,
 		coalesce(p.failures,0), coalesce(p.repair,0)
 		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
-		WHERE j.status='queued' AND (?=0 OR j.id=?) ORDER BY j.created_at,j.id`
+		WHERE j.status='queued' AND (?=0 OR j.id=?)`
+	args := []any{id, id}
+	switch {
+	case workspace != nil:
+		// A job waiting for its next precondition evaluation is passed over.
+		q += ` AND NOT EXISTS(SELECT 1 FROM job_preconditions c WHERE c.job_id=j.id AND c.next_attempt_at > ?)`
+		args = append(args, s.preconditionNow().Unix())
+	case id == 0:
+		// Only the launcher passes the precondition gate.
+		q += ` AND NOT EXISTS(SELECT 1 FROM job_preconditions c WHERE c.job_id=j.id)`
+	}
+	q += ` ORDER BY j.created_at,j.id`
 	if workspace == nil && len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 {
 		q += " LIMIT 1"
 	}
-	rows, err := conn.QueryContext(ctx, q, id, id)
+	rows, err := conn.QueryContext(ctx, q, args...)
 	if err != nil {
 		return 0, nil, err
 	}

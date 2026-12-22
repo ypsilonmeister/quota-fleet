@@ -73,10 +73,6 @@ func concrete(t reflect.Type) reflect.Type {
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	// state_checks is kept raw by POST /jobs.
-	if t == reflect.TypeFor[json.RawMessage]() {
-		return reflect.TypeFor[statecheck.List]()
-	}
 	return t
 }
 
@@ -87,6 +83,15 @@ func field(t reflect.Type, key string) (string, reflect.Type) {
 	for _, f := range reflect.VisibleFields(t) {
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		if f.IsExported() && name != "" && name != "-" && strings.EqualFold(name, key) {
+			// POST /jobs keeps these declarations raw.
+			if f.Type == reflect.TypeFor[json.RawMessage]() {
+				switch name {
+				case "state_checks":
+					return name, reflect.TypeFor[statecheck.List]()
+				case "preconditions":
+					return name, reflect.TypeFor[statecheck.Preconditions]()
+				}
+			}
 			return name, f.Type
 		}
 	}

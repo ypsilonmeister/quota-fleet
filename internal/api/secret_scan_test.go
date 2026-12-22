@@ -295,3 +295,18 @@ func decodeString[T any](t *testing.T, s string) T {
 	}
 	return out
 }
+
+// POST /jobs keeps preconditions raw; their fields are still scanned and named.
+func TestSecretScanRejectsPreconditions(t *testing.T) {
+	e := newScanEnv(t, config.SecretScanEnforce, "off")
+	key := dummyKey("pre")
+	status, body := e.post(t, "/jobs", "tok-alice", map[string]any{"request_id": "p1", "title": "t",
+		"preconditions": []any{map[string]any{"kind": "github_ref", "repo": "o/r", "branch": key}}})
+	if status != http.StatusBadRequest || !strings.Contains(body, `"preconditions[0].branch"`) || strings.Contains(body, key) {
+		t.Fatalf("%d %s", status, body)
+	}
+	if rows := e.rows(t); rows != [4]int{} {
+		t.Fatalf("rows %v", rows)
+	}
+	e.absent(t, key)
+}

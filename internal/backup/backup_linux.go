@@ -5,14 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/sqlitero"
 	"golang.org/x/sys/unix"
-	_ "modernc.org/sqlite"
 )
 
 func privateDirectory(info os.FileInfo) bool {
@@ -139,13 +138,7 @@ func create(ctx context.Context, dbPath, instanceID string, keep int,
 }
 
 func openReadOnly(path string) (*sql.DB, error) {
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
-	db, err := sql.Open("sqlite", uri.String())
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	return db, nil
+	return sqlitero.Open(path, false)
 }
 
 func vacuumSnapshot(ctx context.Context, source, staging, instanceID string) error {

@@ -13,12 +13,14 @@ import (
 // StateChecksConfig enables the GitHub state acceptance checks (docs/25). It uses a
 // dedicated read-only GitHub App, separate from chains.publish.
 type StateChecksConfig struct {
-	V2Enabled      bool                            `yaml:"v2_enabled"`
-	Enabled        bool                            `yaml:"enabled"`
-	AppID          int64                           `yaml:"app_id"`
-	InstallationID int64                           `yaml:"installation_id"`
-	PrivateKeyFile string                          `yaml:"private_key_file"`
-	Repositories   map[string]StateCheckRepository `yaml:"repositories"`
+	V2Enabled bool `yaml:"v2_enabled"`
+	Enabled   bool `yaml:"enabled"`
+	// PreconditionsEnabled turns on the launch preconditions (docs/28); it needs Enabled.
+	PreconditionsEnabled bool                            `yaml:"preconditions_enabled"`
+	AppID                int64                           `yaml:"app_id"`
+	InstallationID       int64                           `yaml:"installation_id"`
+	PrivateKeyFile       string                          `yaml:"private_key_file"`
+	Repositories         map[string]StateCheckRepository `yaml:"repositories"`
 }
 
 // StateCheckRepository grants named tokens access to one repository.
@@ -60,6 +62,12 @@ func (c *Config) StateCheckEvidenceAllowed(token, repo string) bool {
 		return false
 	}
 	return slices.Contains(c.StateChecks.Repositories[repo].EvidenceTokens, token) && c.namedTokenHasScope(token, ScopeRead)
+}
+
+// PreconditionsEnabled controls registration, resume and evaluation of launch
+// preconditions (docs/28).
+func (c *Config) PreconditionsEnabled() bool {
+	return c != nil && c.StateChecks.Enabled && c.StateChecks.PreconditionsEnabled
 }
 
 // V2StateChecksEnabled controls registration, resume and evaluation of v2 checks.

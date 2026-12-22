@@ -29,6 +29,9 @@ state_checks:
 - `enabled: false` や許可の削除は、評価中のジョブも失敗に倒す。ロールバックする場合は、先に
   進行中の `state_checks` 付きジョブを完了または取り消す。
 
+起動前に失効を確認する `preconditions` は、同じ App と許可の設定を使う別の機能
+（[docs/28](28-launch-preconditions.md)）。
+
 ## 2. 宣言
 
 `POST /jobs` と、チェーンラン v1 の工程雛形に指定する。1〜4件で、すべて AND。

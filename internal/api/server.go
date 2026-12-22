@@ -593,6 +593,17 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		}
 		admReq.Params.StateChecks, admReq.Params.StateCheckBy = stateChecks, createdBy
 	}
+	preconditions, err := parseJobPreconditions(body, req.Preconditions)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(preconditions) > 0 {
+		if !s.authorizePreconditions(w, r, preconditions.Repos()) {
+			return
+		}
+		admReq.Params.Preconditions, admReq.Params.PreconditionBy = preconditions, createdBy
+	}
 	if strings.TrimSpace(req.RequestID) != "" {
 		repos, err := s.existingStateRepos(r.Context(), req.RequestID, strings.TrimSpace(req.RequestID))
 		if err != nil {
@@ -782,7 +793,7 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 
 	// Idempotency #2: if a held_jobs entry already exists for request_id, return it without duplicate holds.
 	if existingHeld, err := s.store.GetHeldJobByRequestID(ctx, reqID); err == nil {
-		if err := store.MatchStateChecks(existingHeld.Payload.StateChecks, existingHeld.Payload.StateCheckBy, params); err != nil {
+		if err := store.MatchHeldDeclarations(existingHeld.Payload, params); err != nil {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -1315,6 +1326,10 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if err := s.addPrecondition(r, dto, job.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if dto.StateCheckEvidence, err = s.stateEvidence(r, job.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1360,6 +1375,10 @@ func (s *Server) handleClaimJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	job, claimed, err := s.store.ClaimByID(r.Context(), jobID, s.maxClaimed)
+	if errors.Is(err, store.ErrPreconditionRequiresLauncher) {
+		writeJSON(w, http.StatusOK, ClaimResponse{Reason: "precondition_requires_launcher"})
+		return
+	}
 	if errors.Is(err, store.ErrHostGateBlocked) {
 		reason := strings.TrimPrefix(err.Error(), store.ErrHostGateBlocked.Error()+": ")
 		writeJSON(w, http.StatusOK, ClaimResponse{Reason: reason})
