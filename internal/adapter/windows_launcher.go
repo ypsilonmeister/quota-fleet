@@ -528,8 +528,13 @@ func (w *windowsLauncher) CollectEvidence(ctx context.Context, host config.HostC
 	}
 	errReport := trimLogTailUTF8(strings.TrimSpace(strings.ReplaceAll(errLogRes.Stdout, "\r\n", "\n")), w.logMaxBytes)
 	ev.ErrLogTail = errReport
-	if logReport != "" {
-		ev.FinalReport = logReport
+	// logReport stays raw for the EXIT:<code> fallback below.
+	finalLog := logReport
+	if isClaudeAgent(job.Agent) {
+		finalLog = trimLogTailUTF8(claudeReport(strings.ReplaceAll(logRes.Stdout, "\r\n", "\n")), w.logMaxBytes)
+	}
+	if finalLog != "" {
+		ev.FinalReport = finalLog
 	} else if errReport != "" {
 		ev.FinalReport = errReport
 	}
