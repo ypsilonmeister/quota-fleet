@@ -20,7 +20,29 @@ const (
 	LogStreamStderr LogStream = "stderr"
 )
 
+// Reasons a log was not read (JobLogChunk.State).
+const (
+	LogStateMissing    = "missing"
+	LogStateSymlink    = "symlink"
+	LogStateNotRegular = "not_regular"
+	LogStateChanged    = "changed_during_read"
+)
+
+func remoteLogState(status string) string {
+	switch status {
+	case "LINK":
+		return LogStateSymlink
+	case "DIR", "OTHER":
+		return LogStateNotRegular
+	case "CHANGED":
+		return LogStateChanged
+	}
+	return LogStateMissing
+}
+
 type JobLogChunk struct {
+	// State says why an unavailable log was not read.
+	State     string
 	Available bool
 	Content   string
 	SizeBytes int64
@@ -120,7 +142,7 @@ func parseLinuxJobLog(stdout string, maxBytes int) (JobLogChunk, error) {
 	header, data, _ := strings.Cut(stdout, "\n")
 	switch strings.TrimSpace(header) {
 	case "MISSING", "LINK", "DIR", "OTHER", "CHANGED":
-		return JobLogChunk{}, nil
+		return JobLogChunk{State: remoteLogState(strings.TrimSpace(header))}, nil
 	}
 	fields := strings.Fields(header)
 	end := strings.LastIndex(data, "\n"+noFollowEndMarker+" ")
@@ -153,13 +175,7 @@ func (l *windowsLauncher) readJobLog(ctx context.Context, host config.HostConfig
 		probe = ""
 	}
 	parts := strings.Split(rel, `\`)
-	items := make([]string, len(parts))
-	for i, part := range parts {
-		items[i] = psSafeExpr(part)
-	}
-	script := fmt.Sprintf("try { Add-Type -TypeDefinition %s -ErrorAction Stop; [QfNoFollow]::Read(%s, [string[]]@(%s), %d, $true, %s) } catch { exit 4 }",
-		psSafeExpr(windowsNoFollowSource), psSafeExpr(normalizeWindowsPath(wd)), strings.Join(items, ", "), maxBytes, psSafeExpr(probe))
-	res, err := l.transport.Run(ctx, host, wrapPowerShellCommand(script))
+	res, err := l.transport.Run(ctx, host, windowsTailCommand(wd, parts, maxBytes, probe))
 	if err != nil {
 		return JobLogChunk{}, err
 	}
@@ -169,11 +185,21 @@ func (l *windowsLauncher) readJobLog(ctx context.Context, host config.HostConfig
 	return parseWindowsJobLog(res.Stdout, maxBytes)
 }
 
+func windowsTailCommand(wd string, parts []string, maxBytes int, probe string) string {
+	items := make([]string, len(parts))
+	for i, part := range parts {
+		items[i] = psSafeExpr(part)
+	}
+	script := fmt.Sprintf("try { Add-Type -TypeDefinition %s -ErrorAction Stop; [QfNoFollow]::Read(%s, [string[]]@(%s), %d, $true, %s) } catch { exit 4 }",
+		psSafeExpr(windowsNoFollowSource), psSafeExpr(normalizeWindowsPath(wd)), strings.Join(items, ", "), maxBytes, psSafeExpr(probe))
+	return wrapPowerShellCommand(script)
+}
+
 func parseWindowsJobLog(stdout string, maxBytes int) (JobLogChunk, error) {
 	fields := strings.SplitN(strings.TrimSpace(stdout), "|", 4)
 	switch fields[0] {
 	case "MISSING", "LINK", "DIR", "OTHER", "CHANGED":
-		return JobLogChunk{HasStderr: len(fields) == 2 && fields[1] == "true"}, nil
+		return JobLogChunk{State: remoteLogState(fields[0]), HasStderr: len(fields) == 2 && fields[1] == "true"}, nil
 	}
 	if len(fields) != 4 || fields[0] != "TAIL" || len(fields[3]) > base64.StdEncoding.EncodedLen(maxBytes) {
 		return JobLogChunk{}, fmt.Errorf("invalid remote Windows log response")
