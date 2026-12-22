@@ -708,6 +708,7 @@ the missing control plane around them.
 - `docs/21-job-effort.md` — per-job reasoning effort (`effort`: codex / claude)
 - `docs/22-chain-runs.md` — self-driving chain runs
 - `docs/23-usage-snapshot.md` — Schema v1 usage snapshot contract, validation CLI, and atomic deployment
+- `docs/28-managed-worktrees.md` — fleet-allocated git worktrees (`worktree_spec.managed`) and their cleanup (off by default)
 
 ## License
 
