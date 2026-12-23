@@ -377,6 +377,25 @@ async function open(href, local, responses = {}) {
   await page.click("フラット表示");
   assert.strictEqual(page.shown(), "flat queued");
 
+  // Held entries of the same title are told apart by age, parent and supersede key.
+  const hold = (n, extra) => Object.assign({ id: "held-" + n, status: "held", created_at: "2026-12-01T00:00:00Z",
+    payload: { title: "publish" }, pool: "claude" }, extra);
+  const heldList = { held: [
+    hold(1, { held_seconds: 90000, parent_id: 4, parent_status: "failed", supersede_key: "o/r#1/publish" }),
+    hold(2, { held_seconds: 3700, parent_id: 5, parent_status: "waiting", supersede_key: "o/r#2/publish" }),
+    hold(3, { status: "cancelled", held_seconds: 30, cancel_reason: "superseded: example" })
+  ] };
+  page = await open("/ui/gate/held", storage(), { "/gate/held": heldList });
+  const texts = page.nodes().map((n) => n.textContent);
+  for (const want of ["保持時間 1d 1h", "保持時間 1h 1m", "保持時間 30s", "代替キー: o/r#1/publish",
+    "代替キー: o/r#2/publish", "取消理由: superseded: example"]) {
+    assert.ok(texts.includes(want), "held list lacks " + want);
+  }
+  const parents = page.nodes().filter((n) => n.tagName === "A" && /^親 #/.test(n.textContent));
+  assert.strictEqual(parents.length, 2);
+  assert.ok(parents[0].textContent.startsWith("親 #4（") && !parents[0].textContent.includes("{"));
+  assert.strictEqual(parents[1].attrs.href, "/ui/jobs/5");
+
   console.log("OK");
   process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });

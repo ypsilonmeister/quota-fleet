@@ -77,10 +77,24 @@ CREATE TABLE IF NOT EXISTS chain_artifacts (
     captured_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS chain_approvals (
+    run_id TEXT NOT NULL REFERENCES chain_runs(id),
+    seq INTEGER NOT NULL,
+    gate TEXT NOT NULL CHECK(gate IN ('design_approval','publish_approval')),
+    state TEXT NOT NULL CHECK(state IN ('pending','approved','rejected','cancelled')),
+    verdict_hash TEXT NOT NULL,
+    reviewed_commit TEXT NOT NULL DEFAULT '',
+    comment TEXT NOT NULL DEFAULT '',
+    decided_by TEXT NOT NULL DEFAULT '',
+    requested_at TEXT NOT NULL,
+    decided_at TEXT NULL,
+    PRIMARY KEY (run_id, seq)
+);
+
 CREATE TABLE IF NOT EXISTS chain_notifications (
     run_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ('chain_stopped','chain_stalled','chain_completed','chain_publish_cancel_outcome','chain_cancelled')),
+    kind TEXT NOT NULL CHECK(kind IN ('chain_stopped','chain_stalled','chain_completed','chain_publish_cancel_outcome','chain_cancelled','chain_approval_requested')),
     payload_json TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',
@@ -122,6 +136,12 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 	if err := migrateChainFixNoChange(ctx, db); err != nil {
 		return err
 	}
+	if err := migrateSecretScan(ctx, db); err != nil {
+		return err
+	}
+	if err := migrateChainConvergence(ctx, db); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_jobs_chain_run ON jobs(chain_run_id, chain_seq)`); err != nil {
 		return err
 	}
@@ -132,6 +152,10 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 	}
 	if n > 0 {
 		return fmt.Errorf("%d existing jobs use the reserved request_id prefix %q; rename them before upgrading (docs/22 §4.2)", n, ReservedRequestIDPrefix)
+	}
+	// Last, so that no table rebuild above drops them.
+	if _, err := db.ExecContext(ctx, chainApprovalTriggers); err != nil {
+		return fmt.Errorf("create chain approval triggers: %w", err)
 	}
 	return nil
 }
@@ -248,7 +272,8 @@ func queryChainStep(ctx context.Context, q queryRower, runID string, seq int) (*
 	return st, err
 }
 
-const chainArtifactColumns = `job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr, unresolved_findings_json`
+const chainArtifactColumns = `job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr, unresolved_findings_json, finding_ids_json,
+	COALESCE((SELECT p.state FROM chain_approvals p WHERE p.run_id = chain_artifacts.run_id AND p.seq = chain_artifacts.seq), '')`
 
 func queryChainArtifact(ctx context.Context, q queryRower, jobID int64) (*ChainArtifact, error) {
 	a, err := scanChainArtifact(q.QueryRowContext(ctx, `SELECT `+chainArtifactColumns+` FROM chain_artifacts WHERE job_id = ?`, jobID))
@@ -262,14 +287,18 @@ func scanChainArtifact(row rowScanner) (*ChainArtifact, error) {
 	var (
 		a          ChainArtifact
 		findings   sql.NullString
+		findingIDs sql.NullString
 		capturedAt string
 	)
-	err := row.Scan(&a.JobID, &a.RunID, &a.Seq, &a.Status, &a.Verdict, &a.ReviewedCommit, &a.RawSHA256, &a.Reason, &capturedAt, &a.Repo, &a.PR, &findings)
+	err := row.Scan(&a.JobID, &a.RunID, &a.Seq, &a.Status, &a.Verdict, &a.ReviewedCommit, &a.RawSHA256, &a.Reason, &capturedAt, &a.Repo, &a.PR, &findings, &findingIDs, &a.ApprovalState)
 	if err != nil {
 		return nil, err
 	}
 	if findings.Valid && json.Valid([]byte(findings.String)) {
 		a.UnresolvedFindings = json.RawMessage(findings.String)
+	}
+	if findingIDs.Valid && json.Valid([]byte(findingIDs.String)) {
+		a.FindingIDs = json.RawMessage(findingIDs.String)
 	}
 	if a.CapturedAt, err = parseTime(capturedAt); err != nil {
 		return nil, fmt.Errorf("parse captured_at: %w", err)
@@ -328,6 +357,9 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 			return nil, err
 		}
 	}
+	if err := loadChainConvergence(ctx, q, snap); err != nil {
+		return nil, err
+	}
 	if step.Kind == ChainKindPublish {
 		snap.Publish, err = queryChainPublish(ctx, q, run.ID, step.Seq)
 		if err != nil && !errors.Is(err, ErrNotFound) {
@@ -345,6 +377,13 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 				return nil, err
 			}
 		}
+	}
+	approvalSeq := step.Seq
+	if snap.Publish != nil {
+		approvalSeq = snap.Publish.ReviewSeq
+	}
+	if snap.Approval, err = queryChainApproval(ctx, q, runID, approvalSeq); err != nil {
+		return nil, err
 	}
 	if step.JobID != nil {
 		job, err := queryJobByID(ctx, q, *step.JobID)
@@ -505,6 +544,10 @@ func (s *Store) ListChainRunsPage(ctx context.Context, f ListChainRunsFilter) (*
 	if err != nil {
 		return nil, err
 	}
+	page.Approvals, err = loadPendingApprovals(ctx, tx, page.Runs)
+	if err != nil {
+		return nil, err
+	}
 	return page, tx.Commit()
 }
 
@@ -535,6 +578,9 @@ func listChainRunsPage(ctx context.Context, db hostGateReader, f ListChainRunsFi
 		}
 		conds = append(conds, "status = ?")
 		args = append(args, string(f.Status))
+	}
+	if f.AwaitingApproval {
+		conds = append(conds, "status = 'running' AND EXISTS (SELECT 1 FROM chain_approvals p WHERE p.run_id = chain_runs.id AND p.state = 'pending')")
 	}
 	scope := f.Scope
 	if !f.IncludeCurrentStep {
@@ -661,12 +707,12 @@ func (s *Store) insertChainStepTx(
 ) (jobID int64, heldID string, err error) {
 	reqID := ChainStepRequestID(run.ID, seq)
 	if _, err := queryJobByRequestID(ctx, conn, reqID); err == nil {
-		return 0, "", fmt.Errorf("%w: a job already uses request_id %s", ErrConflict, reqID)
+		return 0, "", fmt.Errorf("%w: a job already uses this request_id", ErrConflict)
 	} else if !errors.Is(err, ErrNotFound) {
 		return 0, "", err
 	}
 	if _, err := queryHeldJobByRequestID(ctx, conn, reqID); err == nil {
-		return 0, "", fmt.Errorf("%w: a held job already uses request_id %s", ErrConflict, reqID)
+		return 0, "", fmt.Errorf("%w: a held job already uses this request_id", ErrConflict)
 	} else if !errors.Is(err, ErrNotFound) {
 		return 0, "", err
 	}
@@ -795,7 +841,7 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			// A resumed run shares the request_id namespace but is never a resend of POST /chains.
 			if existing.ResumedFromRunID != "" || existing.DefinitionHash != p.DefinitionHash || existing.Owner != p.Owner || existing.DefinitionVersion != p.DefinitionVersion {
 				out = existing
-				return fmt.Errorf("%w: chain request_id %s already registered with a different definition or owner", ErrConflict, reqID)
+				return fmt.Errorf("%w: this request_id is already registered with a different definition or owner (run %s)", ErrConflict, existing.ID)
 			}
 			out = existing
 			created = false
@@ -892,6 +938,7 @@ type chainStopPayload struct {
 	Outcome        string           `json:"outcome"`
 	DecisionAtStop string           `json:"decision_at_stop,omitempty"`
 	RoundLimit     *ChainRoundLimit `json:"round_limit,omitempty"`
+	SecretScan     *ChainSecretScan `json:"secret_scan,omitempty"`
 	RunningJobID   *int64           `json:"running_job_id,omitempty"`
 	PublishMayRun  *bool            `json:"publish_may_run,omitempty"`
 	RunID          string           `json:"run_id"`
@@ -906,6 +953,8 @@ type chainStopPayload struct {
 	JobID          int64            `json:"job_id,omitempty"`
 	HeldID         string           `json:"held_id,omitempty"`
 	Verdict        string           `json:"verdict,omitempty"`
+	// Approval is set on chain_approval_requested.
+	Approval *chainApprovalPayload `json:"approval,omitempty"`
 }
 
 func newChainPayload(snap *ChainSnapshot, status ChainRunStatus, reason, detail string) chainStopPayload {
@@ -968,14 +1017,22 @@ func stopChainRunTx(ctx context.Context, conn *sql.Conn, snap *ChainSnapshot, re
 	if err != nil || n == 0 {
 		return false, err
 	}
+	if err := cancelPendingApprovalTx(ctx, conn, run.ID, nowStr); err != nil {
+		return false, err
+	}
 	payload := newChainPayload(snap, ChainRunStopped, reason, detail)
 	if payload.Outcome == "decision_required" {
 		payload.DecisionAtStop = "pending"
-		payload.RoundLimit, err = chainRoundLimit(ctx, conn, snap, reason)
-		if err != nil {
-			return false, err
+		if SecretStopReason(reason) {
+			if payload.SecretScan, err = chainSecretStop(ctx, conn, run); err != nil {
+				return false, err
+			}
+		} else {
+			if payload.RoundLimit, err = chainRoundLimit(ctx, conn, snap, reason); err != nil {
+				return false, err
+			}
+			payload.Verdict = payload.RoundLimit.FinalVerdict
 		}
-		payload.Verdict = payload.RoundLimit.FinalVerdict
 	}
 	if err := insertChainNotificationTx(ctx, conn, run.ID, run.Revision+1, ChainNotifyStopped, payload.json(), nowStr); err != nil {
 		return false, err
@@ -1027,15 +1084,38 @@ func (s *Store) AdvanceChain(ctx context.Context, p AdvanceChainParams) (*Advanc
 		run := snap.Run
 		nowStr := formatTime(time.Now().UTC())
 
+		// The checks are the ones evaluated inside this transaction.
+		if decision.Action == ChainActionStop || decision.Action == ChainActionAdvance {
+			effective := decision
+			if decision.Action == ChainActionAdvance && run.CurrentSeq+1 > run.MaxSteps {
+				effective = ChainDecision{Action: ChainActionStop, StopReason: ChainStopStepBudgetExceeded}
+			}
+			if err := insertChainChecksTx(ctx, conn, run.ID, run.CurrentSeq, effective, again.Checks, nowStr); err != nil {
+				return err
+			}
+		}
+
 		switch decision.Action {
-		case ChainActionStop:
-			ok, err := stopChainRunTx(ctx, conn, snap, decision.StopReason, decision.StopDetail, nowStr)
+		case ChainActionRequestApproval:
+			ok, err := requestChainApprovalTx(ctx, conn, snap, decision.NextStep, nowStr)
 			if err != nil {
 				return err
 			}
 			if !ok {
 				out.Skipped = "run moved on"
 				return nil
+			}
+			if err := s.fault(ChainFaultApprovalAfterWrite); err != nil {
+				return err
+			}
+		case ChainActionStop:
+			ok, err := stopChainRunTx(ctx, conn, snap, decision.StopReason, decision.StopDetail, nowStr)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				// Roll back the check rows written above.
+				return fmt.Errorf("%w: run %s moved on during stop", ErrConflict, run.ID)
 			}
 			if err := s.fault(ChainFaultStopAfterWrite); err != nil {
 				return err
@@ -1251,6 +1331,9 @@ func (s *Store) CancelChainRun(ctx context.Context, runID, reason string) (*Canc
 		`, truncateBytes(strings.TrimSpace(reason), maxHeldErrorBytes), nowStr, run.ID, run.Revision); err != nil {
 			return err
 		}
+		if err := cancelPendingApprovalTx(ctx, conn, run.ID, nowStr); err != nil {
+			return err
+		}
 		// Only rows that provably belong to this step are written. A hold of another run
 		// or seq is left alone, and so is the job of a failing ownership check (another
 		// run's job, a missing row, a job reached through a foreign hold).
@@ -1428,10 +1511,11 @@ func insertChainArtifactTx(ctx context.Context, conn *sql.Conn, jobID int64, art
 		return err
 	}
 	_, err := conn.ExecContext(ctx, `
-		INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr, unresolved_findings_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr, unresolved_findings_json, finding_ids_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, jobID, artifact.RunID, artifact.Seq, artifact.Status, artifact.Verdict, artifact.ReviewedCommit,
-		artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR, sql.NullString{String: string(artifact.UnresolvedFindings), Valid: artifact.Status == ChainArtifactCaptured && len(artifact.UnresolvedFindings) > 0})
+		artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR, sql.NullString{String: string(artifact.UnresolvedFindings), Valid: artifact.Status == ChainArtifactCaptured && len(artifact.UnresolvedFindings) > 0},
+		sql.NullString{String: string(artifact.FindingIDs), Valid: artifact.Status == ChainArtifactCaptured && len(artifact.FindingIDs) > 0})
 	return err
 }
 
@@ -1495,6 +1579,8 @@ const (
 	ChainFaultAdvanceAfterPointer = "advance:after-pointer"
 	// ChainFaultStopAfterWrite: AdvanceChain stopped the run and wrote the notification.
 	ChainFaultStopAfterWrite = "stop:after-write"
+	// ChainFaultApprovalAfterWrite: AdvanceChain wrote the approval row, revision and notification.
+	ChainFaultApprovalAfterWrite = "approval:after-write"
 	// ChainFaultReleaseAfterLink: ReleaseHeld created the job and Outbox row, released the
 	// hold, linked the step, bumped the revision and wrote the gate decision.
 	ChainFaultReleaseAfterLink = "release:after-link"

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
@@ -28,6 +29,9 @@ func (r explainRead) claim(d *ExplainSubject, j *Job, later bool) error {
 			ExplainEvidence{Source: "jobs", Used: &claimed, Limit: &r.opts.MaxClaimed})
 	}
 	if err = r.hostReasons(d, dst, j, hosts[j.Host], later); err != nil {
+		return err
+	}
+	if err = r.schedulingReasons(d, dst, j, later); err != nil {
 		return err
 	}
 
@@ -63,6 +67,57 @@ func (r explainRead) claim(d *ExplainSubject, j *Job, later bool) error {
 	addExplain(dst, "claim", "workspace_conflict", action, ExplainEvidence{Source: "workspace_holds",
 		JobID: &hold.JobID, ObservedAt: explainTime(hold.AcquiredAt)})
 	return nil
+}
+
+// schedulingReasons explains the project limit and, for a queued job, its place in the
+// priority order (docs/29). Both are silent while the feature is off.
+func (r explainRead) schedulingReasons(d *ExplainSubject, dst *[]ExplainReason, j *Job, later bool) error {
+	if mode := r.ProjectLimitsMode(); mode != config.SchedulingOff && j.Project != "" {
+		used, err := projectUsage(r.ctx, r.tx)
+		if err != nil {
+			return err
+		}
+		if r.projectFull(used, j.Project) {
+			if mode != config.SchedulingEnforce {
+				dst = &d.Observations
+			}
+			n, limit := used[j.Project], 0
+			limit, _ = r.config.ProjectLimit(j.Project)
+			addExplain(dst, "claim", "project_capacity", "wait_dependency",
+				ExplainEvidence{Source: "jobs", Label: &j.Project, Used: &n, Limit: &limit})
+		}
+	}
+	if later || j.ID == 0 || r.PriorityMode() == config.SchedulingOff {
+		return nil
+	}
+	rows, err := r.tx.QueryContext(r.ctx, `SELECT id, priority, created_at FROM jobs WHERE status='queued' ORDER BY created_at, id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	level := effectivePriority(j.Priority, j.CreatedAt, r.now, r.config.PriorityAging())
+	ahead, older := 0, true
+	for rows.Next() {
+		var id int64
+		var priority, at string
+		if err := rows.Scan(&id, &priority, &at); err != nil {
+			return err
+		}
+		if id == j.ID {
+			older = false
+			continue
+		}
+		created, err := parseTime(at)
+		if err != nil {
+			created = time.Time{}
+		}
+		if other := effectivePriority(priority, created, r.now, r.config.PriorityAging()); other > level || (other == level && older) {
+			ahead++
+		}
+	}
+	addExplain(&d.Observations, "claim", "priority_order", "none",
+		ExplainEvidence{Source: "jobs", Classification: priorityName(level), Used: &ahead})
+	return rows.Err()
 }
 
 func (r explainRead) hostReasons(d *ExplainSubject, dst *[]ExplainReason, j *Job, h HostGateState, later bool) error {
@@ -168,7 +223,7 @@ func (r explainRead) claimQuota(d *ExplainSubject, j *Job) error {
 				alts = j.AltPools
 			}
 			if pool != "" || len(alts) > 0 {
-				eval, err := r.quotaGate(d, pool, alts, false, gated)
+				eval, err := r.quotaGate(d, pool, alts, false, gated, j.Project)
 				if err != nil {
 					return err
 				}
@@ -184,7 +239,7 @@ func (r explainRead) claimQuota(d *ExplainSubject, j *Job) error {
 	if !checkPool {
 		return nil
 	}
-	blocked, err := r.blockedCooldownPools(r.ctx, r.tx, r.now, false)
+	blocked, err := r.blockedCooldownPools(r.ctx, r.tx, r.now, false, "")
 	if err != nil {
 		return err
 	}
@@ -196,6 +251,18 @@ func (r explainRead) claimQuota(d *ExplainSubject, j *Job) error {
 	}
 	if cooldown {
 		r.cooldownReason(d, "claim", b, true)
+	}
+	reached, err := r.reachedBudgets(j.Project)
+	if err != nil {
+		return err
+	}
+	target := pool
+	if selected != "" {
+		target = selected
+	}
+	reported := slices.ContainsFunc(d.Blockers, func(x ExplainReason) bool { return x.Code == quota.BlockedByBudget })
+	if block, over := reached[target]; over && !reported {
+		r.budgetReason(&d.Blockers, "claim", "wait_dependency", block)
 	}
 	return nil
 }

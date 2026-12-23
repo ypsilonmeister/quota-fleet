@@ -14,16 +14,19 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/evaluator"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
+	"github.com/ypsilonmeister/quota-fleet/internal/secretscan"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
 // Options configures the resident Runtime bundle (Dispatcher, Launcher, Shepherd, Reconciler, GateChecker, AgentChecker).
 type Options struct {
-	Store               *store.Store
-	Adapter             adapter.Adapter
-	Evaluator           evaluator.Evaluator
-	Notifier            Notifier
-	Config              *config.Config
+	Store     *store.Store
+	Adapter   adapter.Adapter
+	Evaluator evaluator.Evaluator
+	Notifier  Notifier
+	Config    *config.Config
+	// SecretScanner is used by the publish step (docs/28); nil builds one from Config.
+	SecretScanner       *secretscan.Scanner
 	InstanceID          string
 	StateDir            string
 	DeliveriesDir       string
@@ -45,14 +48,19 @@ type Options struct {
 	ModelsCheckInterval time.Duration
 	Pools               map[string]config.PoolConfig
 	SnapshotLoader      func() (*quota.Snapshot, error)
-	Now                 func() time.Time
-	Logger              *log.Logger
+	// HistoryEnabled records the replay inputs (docs/29); HistoryRetention bounds them.
+	HistoryEnabled   bool
+	HistoryRetention time.Duration
+	Now              func() time.Time
+	Logger           *log.Logger
 
 	// SelectorMode feeds the Chain Driver's admission (same as POST /jobs, docs/22 §4.4).
 	SelectorMode string
 	// ChainSweepInterval / ChainStallAfter configure the Chain Driver (docs/22 §6).
 	ChainSweepInterval time.Duration
 	ChainStallAfter    time.Duration
+	// ChainApprovalPush is told about a new chain approval request (web push).
+	ChainApprovalPush func(title, gate string)
 }
 
 // Runtime bundles and coordinates the lifecycle of all resident components.
@@ -71,6 +79,7 @@ type Runtime struct {
 	Worktrees *WorktreeJanitor
 
 	hostChecker *hostChecker
+	recorder    *snapshotRecorder
 	notifyCh    chan struct{}
 	logger      *log.Logger
 
@@ -221,8 +230,10 @@ func New(opts Options) (*Runtime, error) {
 		LauncherNotify: notifyCh,
 		Interval:       chainInterval,
 		StallAfter:     opts.ChainStallAfter,
+		ApprovalPush:   opts.ChainApprovalPush,
 		Now:            opts.Now,
 		Logger:         logger,
+		SecretScanner:  opts.SecretScanner,
 	})
 	reconciler := NewReconciler(ReconcilerOptions{
 		Store:                 opts.Store,
@@ -283,12 +294,18 @@ func New(opts Options) (*Runtime, error) {
 		reconciler.hostHeartbeat = time.Now()
 	}
 
+	var recorder *snapshotRecorder
+	if opts.HistoryEnabled {
+		recorder = newSnapshotRecorder(opts, logger)
+	}
+
 	var janitor *WorktreeJanitor
 	if cleaner, ok := opts.Adapter.(adapter.WorktreeCleaner); ok {
 		janitor = NewWorktreeJanitor(opts.Store, cleaner, opts.Config, notifier, logger)
 	}
 
 	return &Runtime{
+		recorder:     recorder,
 		Worktrees:    janitor,
 		hostChecker:  checker,
 		Dispatcher:   dispatcher,
@@ -357,6 +374,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 			name string
 			fn   func(context.Context) error
 		}{"gate", r.GateChecker.Run})
+	}
+	if r.recorder != nil {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"history", r.recorder.Run})
 	}
 	if r.AgentChecker != nil && r.AgentChecker.Enabled() {
 		components = append(components, struct {

@@ -268,7 +268,7 @@ func TestUIServiceWorkerCacheWithNode(t *testing.T) {
 	}
 	// The worker's page routes must be exactly those the handler serves the shell for.
 	pages := []string{"/ui/", "/ui/jobs", "/ui/jobs/new", "/ui/jobs/42", "/ui/chains/example-run", "/ui/gate/held",
-		"/ui/gate/decisions", "/ui/deliveries", "/ui/agents",
+		"/ui/gate/decisions", "/ui/deliveries", "/ui/agents", "/ui/usage", "/ui/approvals",
 		"/ui/review-outcomes"}
 	for _, path := range pages {
 		if rec := get(t, path); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), indexHTML) {

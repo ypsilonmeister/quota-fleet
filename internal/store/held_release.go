@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/ypsilonmeister/quota-fleet/internal/config"
 )
 
 // CancelHeldJob transitions a held entry from status='held' to status='cancelled' without
@@ -112,11 +114,38 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 			return fmt.Errorf("%w: held job %s changed during gate evaluation", ErrConflict, held.ID)
 		}
 		now := time.Now().UTC()
-		blocked, err := s.blockedCooldownPools(ctx, conn, now, true)
+		// Before the cooldown check: a superseded hold is never released (docs/20).
+		old, newer, err := heldSupersederTx(ctx, conn, held.ID)
 		if err != nil {
 			return err
 		}
-		if block, ok := blocked[strings.TrimSpace(p.SelectedPool)]; ok {
+		if newer != nil {
+			if err := supersedeTx(ctx, conn, changes, newer, old); err != nil {
+				return err
+			}
+			out.SupersededReason = supersededReason(newer)
+			out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
+			return err
+		}
+		blocked, err := s.blockedCooldownPools(ctx, conn, now, true, held.Payload.Project)
+		if err != nil {
+			return err
+		}
+		if out.AtProjectLimit, err = s.projectAtLimit(ctx, conn, held.Payload.Project); err != nil {
+			return err
+		}
+		selected := strings.TrimSpace(p.SelectedPool)
+		block, isBlocked := blocked[selected]
+		if s.PriorityMode() != config.SchedulingOff {
+			probe, err := s.awaitingProbe(ctx, conn, selected, now)
+			if err != nil {
+				return err
+			}
+			if probe {
+				out.ProbePool, out.ProbeWait = selected, isBlocked
+			}
+		}
+		if isBlocked {
 			return fmt.Errorf("%w: %s", ErrCooldownBlocked, block.message(now))
 		}
 		nowStr := formatTime(time.Now().UTC())
@@ -146,7 +175,7 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 		return s.releaseHeldTx(ctx, conn, changes, held, snap, p, out, nowStr, false)
 	})
 	if err != nil {
-		if errors.Is(err, ErrConflict) && out.Held != nil {
+		if (errors.Is(err, ErrConflict) || errors.Is(err, ErrCooldownBlocked)) && out.Held != nil {
 			return out, err
 		}
 		return nil, err
@@ -178,6 +207,9 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 			if err := matchJobStateChecks(ctx, conn, job.ID, params); err != nil {
 				return err
 			}
+		}
+		if err := MatchScheduling(job.Project, job.Priority, params); err != nil {
+			return err
 		}
 		// Preconditions gate the launch, so an adopted job must carry exactly the hold's.
 		if err := matchJobPreconditions(ctx, conn, job.ID, params); err != nil {
@@ -218,6 +250,10 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 		}
 		out.PermanentErr = err
 		out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
+		return err
+	}
+
+	if _, err := conn.ExecContext(ctx, `UPDATE supersede_registrations SET job_id = ? WHERE held_id = ?`, job.ID, held.ID); err != nil {
 		return err
 	}
 

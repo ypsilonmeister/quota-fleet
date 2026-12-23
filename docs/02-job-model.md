@@ -26,9 +26,13 @@ host, work directory, and an optional `parent_id`.
   Re-creating with the same `request_id` returns the existing job
   unchanged, so a double click or a resend after an error can never
   register the same job twice.
+- A new registration that holds a secret is refused before anything is
+  written; a resend that an existing row answers is not ([docs/28](28-secret-scan.md)).
 - Every action that moves a job into `queued` (submit, manual requeue,
   reset) emits a signal line. A job that enters `queued` silently sits
   still until an unrelated signal or the reconciler arrives.
+
+The optional `project` and `priority` fields label a job for per-project limits and claim order; their resend rule is in [docs/29](29-project-scheduling.md).
 
 ## Claims and transitions
 

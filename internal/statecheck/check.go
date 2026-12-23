@@ -188,10 +188,10 @@ func StrictObject(raw []byte, allowed ...string) (map[string]json.RawMessage, er
 		}
 		key, _ := kt.(string)
 		if !ok[key] {
-			return nil, fmt.Errorf("unknown key %q", key)
+			return nil, fmt.Errorf("unknown key (allowed: %s)", strings.Join(allowed, ", "))
 		}
 		if _, dup := out[key]; dup {
-			return nil, fmt.Errorf("duplicate key %q", key)
+			return nil, errors.New("duplicate key")
 		}
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
@@ -232,7 +232,7 @@ func RejectDuplicateKeys(raw []byte) error {
 				}
 				key, _ := kt.(string)
 				if k := strings.ToLower(key); seen[k] {
-					return fmt.Errorf("%w: duplicate key %q", ErrInvalid, key)
+					return fmt.Errorf("%w: duplicate key at byte %d", ErrInvalid, dec.InputOffset())
 				} else {
 					seen[k] = true
 				}
@@ -285,7 +285,7 @@ func parseFrom(raw json.RawMessage, allowed ...string) (string, error) {
 			return from, nil
 		}
 	}
-	return "", fmt.Errorf("reference %q is not allowed here", from)
+	return "", fmt.Errorf("reference is not allowed here (allowed: %s)", strings.Join(allowed, ", "))
 }
 
 func isObject(raw json.RawMessage) bool {

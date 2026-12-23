@@ -184,6 +184,9 @@ func (s *Store) GetJobStateChecks(ctx context.Context, jobID int64) (*JobStateCh
 }
 
 func matchJobStateChecks(ctx context.Context, q queryRower, jobID int64, p CreateJobParams) error {
+	if err := matchJobScheduling(ctx, q, jobID, p); err != nil {
+		return err
+	}
 	cur, err := queryJobStateChecks(ctx, q, jobID)
 	if err != nil {
 		return err
@@ -298,7 +301,7 @@ func verifyStepStateChecks(snap *ChainSnapshot, step string, p CreateJobParams) 
 			deferred = statecheck.RefReviewedCommit
 		case ChainStepFix:
 			deferred = statecheck.RefFixHead
-			if snap.Artifact != nil && snap.Artifact.Verdict == ChainBranchChangesNeeded {
+			if snap.Artifact != nil && snap.Artifact.EffectiveVerdict() == ChainBranchChangesNeeded {
 				v.ReviewedCommit = snap.Artifact.ReviewedCommit
 			}
 		}
@@ -312,13 +315,19 @@ func verifyStepStateChecks(snap *ChainSnapshot, step string, p CreateJobParams) 
 
 // MatchHeldDeclarations applies both resend rules to a saved hold.
 func MatchHeldDeclarations(held, p CreateJobParams) error {
+	if err := MatchScheduling(held.Project, held.Priority, p); err != nil {
+		return err
+	}
 	if err := MatchStateChecks(held.StateChecks, held.StateCheckBy, p); err != nil {
 		return err
 	}
 	if err := MatchPreconditions(held.Preconditions, held.PreconditionBy, p); err != nil {
 		return err
 	}
-	return MatchChangeGuard(held.ChangeGuard, p)
+	if err := MatchChangeGuard(held.ChangeGuard, p); err != nil {
+		return err
+	}
+	return MatchSupersedeKey(held.SupersedeKey, p)
 }
 
 // GetStateRun returns the external evaluation progress of a job, or nil.

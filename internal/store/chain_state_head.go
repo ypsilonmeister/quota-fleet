@@ -85,7 +85,7 @@ func (a *StateAttempt) ValidV2Artifact() bool {
 // MatchesStateFixCheckpoint binds a resumed fix to its source review and verified PR head.
 func MatchesStateFixCheckpoint(sourceRun string, seq int, jobID int64, art *ChainArtifact, repo string, pr int, head string) bool {
 	return art != nil && art.JobID == jobID && art.RunID == sourceRun && art.Seq == seq &&
-		art.Status == ChainArtifactCaptured && art.Verdict == ChainBranchChangesNeeded &&
+		art.Status == ChainArtifactCaptured && art.EffectiveVerdict() == ChainBranchChangesNeeded &&
 		art.Repo == repo && art.PR == pr && pr > 0 && statecheck.ValidSHA(head) && art.ReviewedCommit == head
 }
 

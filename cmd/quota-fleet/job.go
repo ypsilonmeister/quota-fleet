@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,7 +58,7 @@ func runJob(args []string, stdout, stderr io.Writer) int {
 
 func printJobUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  quota-fleet job create --title <title> [--agent ...] [--host ...] [--workdir ...] [--instructions ...] [--acceptance ...] [--request-id ...] [--parent <id>] [--target-ref ...] [--model ...] [--pool ...] [--draft] [--url URL] [--config fleet.yaml] [--direct [--db path]]")
+	fmt.Fprintln(w, "  quota-fleet job create --title <title> [--agent ...] [--host ...] [--workdir ...] [--instructions ...] [--acceptance ...] [--request-id ...] [--parent <id>] [--target-ref ...] [--model ...] [--pool ...] [--project ...] [--priority urgent|normal|background] [--draft] [--supersede-key key] [--url URL] [--config fleet.yaml] [--direct [--db path]]")
 	fmt.Fprintln(w, "  quota-fleet job list --status <status> [--limit N] [--cursor ID] [--db path] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job explain <id> | --held-id <held_id> [--json] [--url URL] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job get <id> [--db path] [--config fleet.yaml]")
@@ -110,9 +111,12 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		targetRef    string
 		model        string
 		pool         string
+		project      string
 		draft        bool
 		direct       bool
 		apiURL       string
+		priority     string
+		supersedeKey string
 	)
 
 	fs.StringVar(&cfgPath, "config", resolveDefaultConfigPath(), "path to fleet.yaml")
@@ -132,6 +136,9 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&model, "model", "", "model name")
 	fs.StringVar(&pool, "pool", "", "quota pool name")
 	fs.BoolVar(&draft, "draft", false, "create job in draft status")
+	fs.StringVar(&project, "project", "", "project for quota attribution and per-project limits (docs/29; inherited from --parent)")
+	fs.StringVar(&priority, "priority", "", "urgent, normal or background (urgent needs the operate scope)")
+	fs.StringVar(&supersedeKey, "supersede-key", "", "cancel older unstarted registrations with the same key (docs/20)")
 
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -167,6 +174,9 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		AcceptanceCriteria: acceptance,
 		Model:              model,
 		Pool:               pool,
+		Project:            project,
+		Priority:           priority,
+		SupersedeKey:       supersedeKey,
 	}
 	if parentID > 0 {
 		p := parentID
@@ -203,6 +213,16 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	// keeps returning that job (review r1). The lookup uses the key store.CreateJob uses,
 	// the request_id as sent (review r2); a lookup error is reported, not skipped.
 	localCfg, _ := config.Load(cfgPath)
+	// docs/28: the same scan as POST /jobs, with the same resend rule.
+	if err := checkDirectSecrets(ctx, st, localCfg, params, stderr); err != nil {
+		if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
+			if !errors.Is(gerr, store.ErrNotFound) {
+				err = gerr
+			}
+			fmt.Fprintf(stderr, "job create failed: %v\n", err)
+			return 1
+		}
+	}
 	if err := store.ValidateWorkdir(store.WorkdirOSForHost(localCfg, host), workdir); err != nil {
 		if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
 			if !errors.Is(gerr, store.ErrNotFound) {
@@ -210,6 +230,22 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintf(stderr, "job create failed: %v\n", err)
 			return 1
+		}
+	}
+
+	// docs/29: same rules as POST /jobs for an explicit and an inherited project.
+	if params.Project != "" {
+		params.Project = strings.TrimSpace(params.Project)
+		declared := localCfg != nil && config.ProjectAllowed(params.Project, localCfg.Quota.ProjectBudget.EffectiveMode(), localCfg.Projects, localCfg.Scheduling.ProjectLimits)
+		if !declared {
+			if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
+				fmt.Fprintf(stderr, "job create failed: unknown project %q (declare it in projects)\n", params.Project)
+				return 1
+			}
+		}
+	} else if params.ParentID != nil {
+		if parent, gerr := st.GetJob(ctx, *params.ParentID); gerr == nil {
+			params.Project, params.ProjectInherited = parent.Project, true
 		}
 	}
 
@@ -235,7 +271,8 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		Agent: params.Agent, Host: params.Host, Workdir: params.Workdir,
 		TargetRef: params.TargetRef, Instructions: params.Instructions,
 		AcceptanceCriteria: params.AcceptanceCriteria, ParentID: params.ParentID,
-		Model: params.Model, Pool: params.Pool,
+		Model: params.Model, Pool: params.Pool, SupersedeKey: params.SupersedeKey,
+		Project: params.Project, Priority: params.Priority,
 	})
 	if err != nil {
 		return err
@@ -255,6 +292,7 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		job := result.Job
 		printCreatedJob(stdout, job.ID, job.Status, job.Title, job.RequestID, result.Created)
 		printWorkspaceBlocker(stdout, job.WorkspaceConflict)
+		printSchedulingWarning(stdout, result.Warnings, params.Project)
 	case http.StatusAccepted:
 		var result api.HoldJobResponse
 		if err := dec.Decode(&result); err != nil {
@@ -281,10 +319,17 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		if result.Held != nil {
 			printWorkspaceBlocker(stdout, result.Held.WorkspaceConflict)
 		}
+		printSchedulingWarning(stdout, result.Warnings, params.Project)
 	default:
 		return jobAPIResponseError("/jobs", resp)
 	}
 	return nil
+}
+
+func printSchedulingWarning(w io.Writer, warnings []string, project string) {
+	if slices.Contains(warnings, "project_not_configured") {
+		fmt.Fprintf(w, "  warning: project %q has no limit in fleet.yaml (project_not_configured)\n", project)
+	}
 }
 
 func jobConfigExplicit(fs *flag.FlagSet) bool {
@@ -492,7 +537,15 @@ func runJobGet(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "job get failed: %v\n", err)
 		return 1
 	}
+	var overlap *store.UsageOverlap
+	if store.ComputeUsageDelta(job.UsageStart, job.UsageEnd) != nil {
+		if overlap, err = st.UsageOverlap(ctx, job); err != nil {
+			fmt.Fprintf(stderr, "job get failed: %v\n", err)
+			return 1
+		}
+	}
 	printJobDetails(stdout, job)
+	printUsageOverlap(stdout, overlap)
 	printWorkspaceBlocker(stdout, blocker)
 	return 0
 }
@@ -727,6 +780,9 @@ func printJobDetails(w io.Writer, j *store.Job) {
 	if j.Pool != "" {
 		fmt.Fprintf(w, "pool:        %s\n", j.Pool)
 	}
+	if j.Project != "" {
+		fmt.Fprintf(w, "project:     %s\n", j.Project)
+	}
 	if len(j.AltPools) > 0 {
 		fmt.Fprintf(w, "alt_pools:   %s\n", strings.Join(j.AltPools, ", "))
 	}
@@ -772,6 +828,21 @@ func printJobDetails(w io.Writer, j *store.Job) {
 	}
 	fmt.Fprintf(w, "created_at:  %s\n", j.CreatedAt.Format(time.RFC3339))
 	fmt.Fprintf(w, "updated_at:  %s\n", j.UpdatedAt.Format(time.RFC3339))
+}
+
+func printUsageOverlap(w io.Writer, o *store.UsageOverlap) {
+	if o == nil || !o.Overlapped {
+		return
+	}
+	ids := make([]string, len(o.JobIDs))
+	for i, id := range o.JobIDs {
+		ids[i] = "#" + strconv.FormatInt(id, 10)
+	}
+	line := strings.Join(ids, ", ")
+	if more := o.JobCount - len(o.JobIDs); more > 0 {
+		line += fmt.Sprintf(" (+%d more)", more)
+	}
+	fmt.Fprintf(w, "usage_overlap: %s\n", line)
 }
 
 func formatUsageMeasurementLine(m *store.UsageMeasurement) string {
@@ -828,6 +899,12 @@ func formatUsageDeltaLine(d *store.UsageDelta) string {
 	}
 	if d.Granularity != "" {
 		parts = append(parts, "granularity="+d.Granularity)
+	}
+	if d.WeeklyUnchanged {
+		parts = append(parts, "weekly_unchanged=true")
+	}
+	if d.ShortUnchanged {
+		parts = append(parts, "short_unchanged=true")
 	}
 	line := strings.Join(parts, " ")
 	if d.Granularity == "integer_percent" && (d.WeeklyUsedPct != nil || d.ShortUsedPct != nil) {

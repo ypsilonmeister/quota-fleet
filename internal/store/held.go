@@ -52,7 +52,15 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 		return nil, false, err
 	}
 
+	if err := ValidateScheduling(&p.Payload); err != nil {
+		return nil, false, err
+	}
+	// The caller's request_id is checked before it is trimmed.
+	if err := ValidateSupersede(p.Payload); err != nil {
+		return nil, false, err
+	}
 	payload := p.Payload
+	payload.SupersedeKey = strings.TrimSpace(payload.SupersedeKey)
 	payload.RequestID = reqID
 	payload.Effort = strings.TrimSpace(payload.Effort)
 	payload.WorktreeAllocationID = ""
@@ -66,13 +74,17 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 		created bool
 	)
 
-	err = s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+	err = s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
+		result, created = nil, false
 		// Never hold if a real job already exists for this request_id.
 		if job, err := queryJobByRequestID(ctx, conn, reqID); err == nil {
 			if err := matchJobStateChecks(ctx, conn, job.ID, payload); err != nil {
 				return err
 			}
-			return fmt.Errorf("%w: request_id=%s", ErrJobAlreadyExists, reqID)
+			if err := matchRegisteredSupersedeKey(ctx, conn, job.RequestID, payload); err != nil {
+				return err
+			}
+			return fmt.Errorf("%w: this request_id (job #%d)", ErrJobAlreadyExists, job.ID)
 		} else if !errors.Is(err, ErrNotFound) {
 			return err
 		}
@@ -89,10 +101,10 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 				created = false
 				return nil
 			case HeldStatusReleased:
-				return fmt.Errorf("%w: request_id=%s already released", ErrJobAlreadyExists, reqID)
+				return fmt.Errorf("%w: this request_id (held job %s already released)", ErrJobAlreadyExists, existing.ID)
 			default:
 				result = existing
-				return fmt.Errorf("%w: held job %s for request_id=%s is %s", ErrConflict, existing.ID, reqID, existing.Status)
+				return fmt.Errorf("%w: held job %s for this request_id is %s", ErrConflict, existing.ID, existing.Status)
 			}
 		}
 		if !errors.Is(err, ErrNotFound) {
@@ -101,7 +113,13 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 
 		// The allocation is made now, not at release, so that a branch conflict is
 		// reported to the caller (docs/28). The payload keeps it.
-		stored := payload
+		// It also carries the project resolved from the parent and the stored form of
+		// the priority.
+		stored, err := inheritProject(ctx, conn, payload)
+		if err != nil {
+			return err
+		}
+		stored.Priority = storedPriority(stored.Priority)
 		if err := s.bindExplicitWorkdirTx(ctx, conn, &stored); err != nil {
 			return err
 		}
@@ -135,6 +153,10 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 			if _, err := conn.ExecContext(ctx, `UPDATE held_jobs SET worktree_allocation_id = ? WHERE id = ?`, stored.WorktreeAllocationID, heldID); err != nil {
 				return err
 			}
+		}
+
+		if err := registerSupersedeTx(ctx, conn, changes, stored, nil, heldID); err != nil {
+			return err
 		}
 
 		h, err := queryHeldJobByID(ctx, conn, heldID)

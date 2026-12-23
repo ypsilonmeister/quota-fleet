@@ -205,12 +205,13 @@ func (b *builder) selectionFile() map[string]any {
 	for _, row := range b.data.Tables["jobs"] {
 		rec := map[string]any{"job_id": row.Int("id")}
 		for _, col := range []string{"agent", "model", "launched_model", "pool", "alt_pools", "selected_agent",
-			"selected_model", "selected_pool", "selection_reason", "selection_mode", "effort"} {
+			"selected_model", "selected_pool", "selection_reason", "selection_mode", "effort", "project", "priority"} {
 			rec[col] = b.value(col, row[col])
 		}
 		jobs = append(jobs, rec)
 	}
-	return map[string]any{"as_of": "recorded", "jobs": jobs, "agent_changes": b.records("job_agent_changes", nil)}
+	return map[string]any{"as_of": "recorded", "jobs": jobs, "agent_changes": b.records("job_agent_changes", nil),
+		"schedule_decisions": b.records("schedule_decisions", nil)}
 }
 
 func errorClass(last string) string {
@@ -353,7 +354,8 @@ func (b *builder) configFile() map[string]any {
 	for _, name := range slices.Sorted(maps.Keys(pools)) {
 		if p, ok := cfg.Pools[name]; ok {
 			poolViews[b.mask(name)] = map[string]any{"reserve_percent": p.ReservePercent, "short_window": p.ShortWindow,
-				"unmeasured": p.Unmeasured, "weekly_hours": p.WeeklyHours}
+				"unmeasured": p.Unmeasured, "weekly_hours": p.WeeklyHours,
+				"scheduled": p.Schedule != nil}
 		}
 	}
 	q, ev := cfg.Quota, cfg.Evaluator
@@ -461,8 +463,9 @@ func (b *builder) chain() {
 	b.file("chain.json", func() map[string]any {
 		out := map[string]any{"as_of": "recorded"}
 		for _, table := range []string{"chain_runs", "chain_steps", "chain_publish", "chain_publish_targets",
-			"chain_state_targets", "chain_state_heads", "chain_fix_heads", "chain_decision_resolutions",
-			"chain_notifications"} {
+			"chain_state_targets", "chain_state_heads", "chain_fix_heads", "chain_fix_trees", "chain_convergence_checks",
+			"chain_decision_resolutions",
+			"chain_notifications", "chain_approvals"} {
 			out[table] = b.records(table, nil)
 		}
 		provenance := []map[string]any{}
@@ -526,13 +529,19 @@ func (b *builder) chain() {
 		{"chain_publish", "seq", "detail", "notes"},
 		{"chain_publish", "seq", "observed_body_head", "notes"},
 		{"chain_fix_heads", "seq", "detail", "notes"},
+		{"chain_fix_trees", "seq", "detail", "notes"},
+		{"chain_convergence_checks", "seq", "evidence_json", "evaluation"},
 		{"chain_resume_provenance", "run_id", "operator_reason", "notes"},
 		{"chain_notifications", "revision", "last_error", "notes"},
+		{"chain_approvals", "seq", "comment", "notes"},
 	} {
 		for i, row := range b.data.Tables[t.table] {
 			value := row.Text(t.column)
 			if t.column == "unresolved_findings_json" {
 				value = findingsText(value)
+			}
+			if t.column == "evidence_json" {
+				value = jsonStrings(value)
 			}
 			if t.table == "chain_resume_provenance" && row.Text("run_id") != b.plan.Target.ID {
 				continue
@@ -540,6 +549,33 @@ func (b *builder) chain() {
 			b.text(fmt.Sprintf("text/%s-%d-%s.txt", t.table, i+1, strings.TrimSuffix(t.column, "_json")), t.class, value)
 		}
 	}
+}
+
+// jsonStrings lists every string of a JSON document, decoded for the same reason as
+// findingsText. A value that is not JSON is returned as it is, to be masked as text.
+func jsonStrings(raw string) string {
+	var doc any
+	if json.Unmarshal([]byte(raw), &doc) != nil {
+		return raw
+	}
+	var out []string
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case string:
+			out = append(out, v)
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]any:
+			for _, key := range slices.Sorted(maps.Keys(v)) {
+				walk(v[key])
+			}
+		}
+	}
+	walk(doc)
+	return strings.Join(out, "\n")
 }
 
 // findingsText decodes the findings so that they are masked before any encoding.

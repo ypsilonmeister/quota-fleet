@@ -362,12 +362,12 @@ func (r explainRead) release(d *ExplainSubject, h *HeldJob) error {
 		addExplain(&d.Unknowns, "release", "held_auto_release_unknown", "unknown", e)
 	}
 
-	eval, err := r.quotaGate(d, h.Pool, h.AltPools, true, enabled)
+	eval, err := r.quotaGate(d, h.Pool, h.AltPools, true, enabled, h.Payload.Project)
 	if err != nil {
 		return err
 	}
 	if eval.CanRelease() {
-		blocked, err := r.blockedCooldownPools(r.ctx, r.tx, r.now, true)
+		blocked, err := r.blockedCooldownPools(r.ctx, r.tx, r.now, true, h.Payload.Project)
 		if err != nil {
 			return err
 		}
@@ -397,7 +397,7 @@ func (r explainRead) release(d *ExplainSubject, h *HeldJob) error {
 		return nil
 	}
 	p := h.Payload
-	return r.claim(d, &Job{Host: p.Host, Workdir: p.Workdir, WorktreeSpec: p.WorktreeSpec, TargetRef: p.TargetRef}, true)
+	return r.claim(d, &Job{Project: p.Project, Host: p.Host, Workdir: p.Workdir, WorktreeSpec: p.WorktreeSpec, TargetRef: p.TargetRef}, true)
 }
 
 func (r explainRead) chain(d *ExplainSubject, id string, seq int, held *HeldJob) error {
@@ -420,7 +420,8 @@ func (r explainRead) chain(d *ExplainSubject, id string, seq int, held *HeldJob)
 	stop := allowed(run.StopReason, ChainStopDesignChangesNeeded, ChainStopVerdictUnavailable, ChainStopStepFailed,
 		ChainStopStepCancelled, ChainStopMaxRoundsExceeded, ChainStopStepBudgetExceeded, ChainStopReleaseFailed,
 		ChainStopAdmissionRejected, ChainStopInternalInconsistency, ChainStopFixNoChange,
-		ChainStopStaleTarget, ChainStopWorkdirRepoMismatch)
+		ChainStopStaleTarget, ChainStopWorkdirRepoMismatch, ChainStopNonConvergence,
+		ChainStopSecretDetected, ChainStopSecretIncomplete)
 	status := allowed(string(run.Status), "running", "completed", "stopped", "cancelled")
 	c := &ExplainChain{RunID: run.ID, TargetSeq: seq, CurrentSeq: run.CurrentSeq, PastStep: seq < run.CurrentSeq,
 		Status: status, Outcome: ChainOutcome(run.Status, stop)}

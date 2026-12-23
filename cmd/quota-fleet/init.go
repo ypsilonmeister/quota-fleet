@@ -150,6 +150,16 @@ limits:
   max_claimed: %d
   attempts_cap: %d
 
+# Per-project limits and queue priority are off by default (docs/29-project-scheduling.md).
+# scheduling:
+#   project_limits:
+#     mode: report-only   # off | report-only | enforce
+#     max_claimed:
+#       research: 1
+#   priority:
+#     mode: report-only   # off | report-only | enforce
+#     aging: 12h
+
 # Host Gate reports the projected claim and slot decisions by default.
 host_gate:
   mode: report-only

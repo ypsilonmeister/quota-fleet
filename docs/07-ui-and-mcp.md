@@ -40,6 +40,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 - 保持エントリの表現（`GET /gate/held` の各要素と、`POST /jobs`・`DELETE /gate/held/{id}` が返す `held`）は、運用時の見分けのために次を含む（Issue #30）。
   - `held_at`: 保持された時刻（`created_at` と同じ値）。`held_seconds`: 保持されていた秒数。保持中は現在まで、解放・取消し後はその時点まで。
   - `parent_id` と `parent_status`: 親ジョブを指定した保持にだけ含む。`parent_status` は応答を作る時点の親の状態で、該当ジョブがなければ `not_found`。
+  - `supersede_key`、`superseded_job_ids`、`superseded_held_ids`、`superseded_by`: 代替キーと代替関係（[docs/20](20-held-supersede.md)）。該当するときだけ出す。UI の保持一覧は経過時間、親と状態、キー、取消理由を表示する。
   - `cancel_reason`: `DELETE /gate/held/{id}` の任意の本文 `{"reason": "..."}` で渡した取消理由（2048 バイトまでで切り詰める）。理由なしの取消しと、この項目の追加より前の取消しでは省く。本文は省略するか、JSON オブジェクト 1 個だけにする。それ以外の本文は 400 になり、保持は取り消されない。
 - `GET /jobs` に `agent`、`host`、`q`（タイトル部分一致）、`parent_id` のフィルタを追加する（`status` 必須は維持）。
 - `GET /deliveries` に `status=undelivered|delivered|all` と `limit` を追加する。
@@ -74,6 +75,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 - `multi_compared_to_actual` は上記の比較対象のうち健全な pace 候補が複数あった判定数。 `multi_different_from_actual` はその中で pace の提案と実選択が異なった件数。
 - `weekly_floored` と `short_floored` は、候補のうち少なくとも 1 プールが週次のしきい値（2%、有効な reserve が高ければその値）または 5 時間窓の 5% に達した判定数。同じ判定が両方に入ることがある。窓別の情報がない初期ログで floor に達した判定数は `unspecified_floor`。
 - `pools` の `eligible` は健全な pace 候補として現れた判定数。 `actual` と `shadow` は比較対象での実選択と shadow 選択の件数。 `multi_actual` と `multi_shadow` は、複数の健全な pace 候補があった比較対象に絞った選択件数。
+- `profiles` は時間割（`schedule`）を持つプールだけの内訳で、キーは `プール名/プロファイル名`（該当なしは `none`）。`eligible` はそのプロファイルで候補に現れた判定数、`weekly_floored` はそのうち当該プールが週次しきい値に達した数、`floor_changed` はそのうち静的な `reserve_percent` での結果と異なった数。母集団は全 `shadow_samples`（dry-run と enforce の両方）。該当がなければ `profiles` は省略する。
 
 ## 2. MCP（AI 向けの口）
 
@@ -85,7 +87,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 ### 2-2. ツール
 | ツール | 対応 API | 備考 |
 |---|---|---|
-| `create_job` | POST /jobs | 202（保持）も正常結果として held_id と理由を返す。`workdir` は実行先ホストの絶対パス（`~`・相対パスは 400 がツールのエラーとして返る。docs/06 の「workdir の入力規則」） |
+| `create_job` | POST /jobs | 202（保持）も正常結果として held_id と理由を返す。`workdir` は実行先ホストの絶対パス（`~`・相対パスは 400 がツールのエラーとして返る。docs/06 の「workdir の入力規則」）。任意の `supersede_key` は同じキーの未開始の登録を取り消す（[docs/20](20-held-supersede.md)） |
 | `list_jobs` | GET /jobs | 状態・agent・host・タイトル・親フィルタ |
 | `get_job` | GET /jobs/{id} | 指示文・評価結果を含む |
 | `cancel_job` | POST /jobs/{id}/cancel | draft／queued／waiting のみ |
@@ -103,6 +105,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 | `get_chain` | GET /chains/{id} | run、全工程、通知、再開情報。サイズ上限を超える場合は JSON API から取得する |
 | `list_chains` | GET /chains?include_current_step=true | 現在工程付き。status・scope・cursor・limit で絞り込み、`has_more` が true なら `next_cursor` で続ける |
 | `cancel_chain` | POST /chains/{id}/cancel | 登録トークンまたは operate。続行し得るジョブ・publish は応答に警告を含む |
+| `decide_chain_approval` | POST /chains/{id}/approval | `approve` スコープ、登録者以外。[承認工程](29-chain-approval.md) |
 
 `quota-fleet mcp config` のスニペットを使うときは、通常のジョブ登録には `mcp-register`（read＋register）を使う。v2 チェーン登録には [docs/22 §13](22-chain-runs.md#13-v2-の-publish) の専用トークンを用意する。stdio ではクライアントの `QUOTA_FLEET_TOKEN`、[Streamable HTTP](13-mcp-http.md) では `Authorization: Bearer ${QUOTA_FLEET_TOKEN}` に接続用途に応じたトークンを渡す。参照する接続には read を付ける。登録が 403 の場合はトークン名、register・publish、`chains.publish.enabled`、対象 repo への publish App の導入を確認する。503 は GitHub 側を確認できない状態なので、時間をおいて再試行する。
 

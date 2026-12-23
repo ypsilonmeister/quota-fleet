@@ -2,6 +2,8 @@ package admission
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,6 +23,11 @@ type Policy struct {
 	StaleAfter   time.Duration
 	Pace         config.PaceConfig
 	Pools        map[string]config.PoolConfig
+	// ProjectBudgetMode is quota.project_budget.mode; Projects are the declared names.
+	ProjectBudgetMode string
+	Projects          map[string]config.ProjectConfig
+	// ProjectLimits is scheduling.project_limits; its names are accepted projects too.
+	ProjectLimits config.ProjectLimitsConfig
 }
 
 func (p Policy) normalized() Policy {
@@ -73,12 +80,16 @@ func (p Policy) findUndefinedPools(primary string, altPools []string) []string {
 	return missing
 }
 
+func (p Policy) definedPools() string {
+	return strings.Join(slices.Sorted(maps.Keys(p.Pools)), ", ")
+}
+
 func (p Policy) validateRequest(req Request) error {
 	if p.SelectorMode != config.SelectorModeOff && !selector.ValidRole(strings.TrimSpace(req.Role)) {
-		return fmt.Errorf("%w: role %q is not supported (implement|review|judge|fix|publish|misc)", store.ErrInvalidInput, req.Role)
+		return fmt.Errorf("%w: role is not supported (implement|review|judge|fix|publish|misc)", store.ErrInvalidInput)
 	}
 	if p.SelectorMode != config.SelectorModeOff && !selector.ValidWeight(strings.TrimSpace(req.Weight)) {
-		return fmt.Errorf("%w: weight %q is not supported (light|standard|heavy)", store.ErrInvalidInput, req.Weight)
+		return fmt.Errorf("%w: weight is not supported (light|standard|heavy)", store.ErrInvalidInput)
 	}
 	return nil
 }
@@ -89,7 +100,7 @@ func (p Policy) validateExplicitPools(pool string, altPools []string) error {
 	}
 	missing := p.findUndefinedPools(pool, altPools)
 	if len(missing) > 0 {
-		return fmt.Errorf("%w: unknown_pool: %s", store.ErrInvalidInput, strings.Join(missing, ", "))
+		return fmt.Errorf("%w: unknown_pool (defined: %s)", store.ErrInvalidInput, p.definedPools())
 	}
 	return nil
 }
@@ -108,6 +119,8 @@ type DecideInput struct {
 	// Live admission and plan candidate evaluation both leave this false so Quota's in-memory
 	// SnapshotRecovered check matches POST /jobs without writing to DB.
 	PreserveCooldown bool
+	// Budgets are the pools in which the request's project reached its cap.
+	Budgets map[string]quota.BudgetState
 	// SelectorPaceLoad and GatePaceLoad are split because live admission (EvaluateAgentChange)
 	// and #112 replay may exclude a reassigned job from gate load while keeping full selector load.
 	// Callers pass active pool load whenever pace.ShadowEnabled() and Snapshot is valid;
@@ -190,6 +203,32 @@ func checkReviewWith(checkModelLaunch func(*store.Job) error, params *store.Crea
 	return nil
 }
 
+// admissionRequest copies the client's values from req. An unsupported role or weight is
+// accepted when the Selector is off; it is free text, so it is not stored.
+func admissionRequest(req Request) *store.AdmissionRequest {
+	p := req.Params
+	out := &store.AdmissionRequest{
+		Role:       strings.TrimSpace(req.Role),
+		Weight:     strings.TrimSpace(req.Weight),
+		Agent:      strings.TrimSpace(p.Agent),
+		Model:      strings.TrimSpace(p.Model),
+		Pool:       strings.TrimSpace(p.Pool),
+		AltPools:   slices.Clone(p.AltPools),
+		Effort:     strings.TrimSpace(p.Effort),
+		HasSession: p.SessionID != "",
+	}
+	if !selector.ValidRole(out.Role) {
+		out.Role, out.InvalidHint = "", true
+	}
+	if !selector.ValidWeight(out.Weight) {
+		out.Weight, out.InvalidHint = "", true
+	}
+	if req.ReviewOf != nil {
+		out.ReviewOfJobID = req.ReviewOf.ID
+	}
+	return out
+}
+
 // SelectPure runs the pure Selector decision logic on pre-loaded inputs.
 // params.Pool must already hold Policy.resolvePool's result.
 // It returns (selectResult, parentUsed, err).
@@ -197,6 +236,9 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 	p := in.Policy.normalized()
 	now := in.Now.UTC()
 	parentUsed := false
+	// Recorded before anything below fills or replaces params (docs/29). Every
+	// registration path goes through here.
+	params.AdmissionRequest = admissionRequest(in.Request)
 
 	parent := in.Request.ReviewOf
 	if parent != nil {
@@ -260,6 +302,9 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 	}
 	if p.GateMode == config.GateModeEnforce {
 		evalOpts.Cooldowns = in.Cooldowns
+		if p.ProjectBudgetMode == config.ProjectBudgetEnforce {
+			evalOpts.Budgets = in.Budgets
+		}
 	}
 
 	var paceLoad map[string]int
@@ -290,10 +335,14 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 	}
 	if parentFollowed && !res.Abstain && snap != nil && snapErr == nil {
 		res.EvaluatedPools = appendUniquePool(res.EvaluatedPools, parentJob.Pool)
-		if ev := quota.EvaluatePool(parentJob.Pool, snap, evalOpts); ev.Status == quota.PoolExhausted {
+		if ev := quota.EvaluatePool(parentJob.Pool, snap, evalOpts); ev.Status == quota.PoolExhausted || ev.Status == quota.PoolBudget {
 			if alt, ok := selector.SwitchTarget(selector.RoleFix, strings.TrimSpace(in.Request.Weight), parentJob, snap, evalOpts); ok {
 				res.EvaluatedPools = appendUniquePool(res.EvaluatedPools, alt.Pool)
-				parentNote += fmt.Sprintf("parent pool %s is exhausted and pool %s is healthy: proposing a switch to another line %s/%s (docs/10 §4); ", parentJob.Pool, alt.Pool, alt.Agent, alt.Model)
+				why := "is exhausted"
+				if ev.Status == quota.PoolBudget {
+					why = "reached the project budget"
+				}
+				parentNote += fmt.Sprintf("parent pool %s %s and pool %s is healthy: proposing a switch to another line %s/%s (docs/10 §4); ", parentJob.Pool, why, alt.Pool, alt.Agent, alt.Model)
 			}
 		}
 	}
@@ -343,8 +392,20 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 	return &res, parentUsed, checkReview()
 }
 
-// EvaluateGatePure runs the pure Quota Gate evaluation on pre-loaded inputs.
+// EvaluateGatePure runs the pure Quota Gate evaluation on pre-loaded inputs, applying the
+// project budgets according to the policy mode.
 func EvaluateGatePure(in DecideInput, primaryPool string, altPools []string) (quota.GateEvaluation, *quota.PaceRanking) {
+	p := in.Policy.normalized()
+	var rankings []*quota.PaceRanking
+	eval := quota.EvaluateWithBudgets(p.ProjectBudgetMode, in.Budgets, quota.EvalOptions{}, func(o quota.EvalOptions) quota.GateEvaluation {
+		ev, ranking := evaluateGatePure(in, primaryPool, altPools, o.Budgets)
+		rankings = append(rankings, ranking)
+		return ev
+	})
+	return eval, rankings[0]
+}
+
+func evaluateGatePure(in DecideInput, primaryPool string, altPools []string, budgets map[string]quota.BudgetState) (quota.GateEvaluation, *quota.PaceRanking) {
 	p := in.Policy.normalized()
 	now := in.Now.UTC()
 	opts := (quota.EvalOptions{
@@ -354,6 +415,7 @@ func EvaluateGatePure(in DecideInput, primaryPool string, altPools []string) (qu
 		Format:           p.UsageFormat,
 		Cooldowns:        in.Cooldowns,
 		PreserveCooldown: in.PreserveCooldown,
+		Budgets:          budgets,
 	}).ForGate(in.Held)
 
 	primaryPool = strings.TrimSpace(primaryPool)
@@ -380,7 +442,7 @@ func EvaluateGatePure(in DecideInput, primaryPool string, altPools []string) (qu
 				eval.Reason = quota.ReasonSnapshotError
 				eval.Detail = in.SnapshotErr.Error()
 			}
-		} else if !eval.Bypassed && eval.BlockedBy != "cooldown" {
+		} else if !eval.Bypassed && !eval.LocallyBlocked() {
 			eval.Decision = quota.DecisionUnknown
 			eval.Reason = fmt.Sprintf("%s: %v", quota.ReasonSnapshotError, in.SnapshotErr)
 		}
@@ -453,6 +515,15 @@ func DecidePure(in DecideInput) PureOutput {
 		return out
 	}
 	params := in.Request.Params
+	// An explicit project must be declared; an inherited one is not checked (docs/29).
+	if params.Project != "" {
+		if !config.ProjectAllowed(params.Project, p.ProjectBudgetMode, p.Projects, p.ProjectLimits) {
+			out.Decision = Decision{Kind: KindReject, Reject: fmt.Errorf("%w: unknown project %q", store.ErrInvalidInput, params.Project)}
+			return out
+		}
+	} else if params.ParentID != nil && in.Parent != nil {
+		params.Project, params.ProjectInherited = in.Parent.Project, true
+	}
 	params.Pool = p.resolvePool(in.Request.Params.Agent, in.Request.Params.Model, in.Request.Params.Pool)
 	params.Effort = strings.TrimSpace(params.Effort)
 
@@ -502,7 +573,7 @@ func DecidePure(in DecideInput) PureOutput {
 		}
 		d.SnapshotErr = in.SnapshotErr
 		if p.UsageFormat == config.UsageFormatV1 && eval.Reason == quota.ReasonPoolNotConfigured {
-			rejErr := fmt.Errorf("%w: unknown_pool: %s", store.ErrInvalidInput, strings.Join(eval.UndefinedPools, ", "))
+			rejErr := fmt.Errorf("%w: unknown_pool (defined: %s)", store.ErrInvalidInput, p.definedPools())
 			out.Decision = Decision{Kind: KindReject, Reject: rejErr}
 			finalizeRecovered()
 			return out

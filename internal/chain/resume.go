@@ -98,8 +98,11 @@ var resumeAllowedReasons = map[string]bool{
 	store.ChainStopWorkdirRepoMismatch: true,
 	store.ChainStopMaxRoundsExceeded:   true,
 	store.ChainStopFixNoChange:         true,
+	store.ChainStopNonConvergence:      true,
 	"publish_precondition_failed":      true,
 	"publish_target_changed":           true,
+	store.ChainStopSecretDetected:      true,
+	store.ChainStopSecretIncomplete:    true,
 }
 
 // Pre-intent publish details (runtime/chain_publish.go): the run stopped before any
@@ -107,7 +110,7 @@ var resumeAllowedReasons = map[string]bool{
 var resumePrePublishDetails = map[string]bool{
 	"grant_unavailable": true, "github_auth_unavailable": true, "target_unavailable": true,
 	"target_mismatch": true, "intent_unavailable": true,
-	"pr_body_stale": true,
+	"pr_body_stale": true, "secret_scan_unavailable": true,
 }
 
 // resumeBackward returns the earlier entry steps allowed for a default entry step.
@@ -180,7 +183,7 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 	switch run.StopReason {
 	case store.ChainStopMaxRoundsExceeded:
 		a := p.artifact(stop)
-		if !jobDone(stop) || a == nil || a.Status != store.ChainArtifactCaptured || a.Verdict != store.ChainBranchChangesNeeded {
+		if !jobDone(stop) || a == nil || a.Status != store.ChainArtifactCaptured || a.EffectiveVerdict() != store.ChainBranchChangesNeeded {
 			return nil, resumeErr(409, "stop_reason_not_resumable", "max_rounds_exceeded without a captured changes_needed verdict")
 		}
 		switch stop.Step {
@@ -201,15 +204,15 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 			entry = store.ChainStepDesignReview
 		case store.ChainStepDesignReview:
 			switch {
-			case a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchApproved:
+			case a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchApproved:
 				entry = store.ChainStepImplement
-			case a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchChangesNeeded:
+			case a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchChangesNeeded:
 				entry = store.ChainStepDesignFix
 			}
 		case store.ChainStepImplement, store.ChainStepFix:
 			entry = store.ChainStepReview
 		case store.ChainStepReview:
-			if a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchChangesNeeded {
+			if a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchChangesNeeded {
 				entry = store.ChainStepFix
 			}
 		}
@@ -217,6 +220,18 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 			return nil, resumeErr(409, "stop_reason_not_resumable", "admission_rejected after step %s has no resumable next step", stop.Step)
 		}
 		cp = stop
+	case store.ChainStopNonConvergence:
+		// A review stop (unresolved_streak) continues with its fix. A fix stop
+		// (tree_repeat) moved the head, so the completed fix itself is reviewed again.
+		a := p.artifact(stop)
+		switch {
+		case stop.Step == store.ChainStepReview && jobDone(stop) && a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchChangesNeeded:
+			cp, entry = stop, store.ChainStepFix
+		case stop.Step == store.ChainStepFix && jobDone(stop):
+			cp, entry = stop, store.ChainStepReview
+		default:
+			return nil, resumeErr(409, "stop_reason_not_resumable", "non_convergence without a completed review or fix step")
+		}
 	case store.ChainStopFixNoChange:
 		if stop.Step != store.ChainStepFix || !jobDone(stop) {
 			return nil, resumeErr(409, "stop_reason_not_resumable", "fix_no_change without a completed fix step")
@@ -238,12 +253,14 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 		case store.ChainStepDesignReview, store.ChainStepDesignFix, store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix:
 			entry = stop.Step
 		case store.ChainStepPublish:
-			if run.StopReason != "publish_precondition_failed" && run.StopReason != "publish_target_changed" {
+			// A secret stop (docs/28) happens before intent; its detail is free text.
+			secretStop := store.SecretStopReason(run.StopReason)
+			if run.StopReason != "publish_precondition_failed" && run.StopReason != "publish_target_changed" && !secretStop {
 				return nil, resumeErr(409, "stop_reason_not_resumable", "stop_reason %q at publish cannot be resumed", run.StopReason)
 			}
 			pub := src.Publish
 			if pub == nil || pub.PRNode != "" || pub.State == "mutation_intent" || pub.State == "reconciling" || pub.State == "completed" ||
-				!resumePrePublishDetails[pub.Detail] {
+				(!secretStop && !resumePrePublishDetails[pub.Detail]) {
 				return nil, resumeErr(409, "publish_mutation_reached", "the publish step may have reached GitHub; it cannot be resumed")
 			}
 			entry = store.ChainStepReview
@@ -340,8 +357,8 @@ func (p *ResumePlan) verifyCheckpoint(entry string) error {
 		if art == nil || art.Status != store.ChainArtifactCaptured || art.RunID != p.SourceRun.ID || art.Seq != cp.Seq {
 			return bad("no captured verdict")
 		}
-		if art.Verdict != verdict {
-			return bad("verdict is %q, expected %q", art.Verdict, verdict)
+		if art.EffectiveVerdict() != verdict {
+			return bad("verdict is %q, expected %q", art.EffectiveVerdict(), verdict)
 		}
 		return nil
 	}
@@ -369,7 +386,12 @@ func (p *ResumePlan) verifyCheckpoint(entry string) error {
 		if cp.Step != store.ChainStepDesignReview {
 			return bad("expected design_review")
 		}
-		return captured(store.ChainBranchApproved)
+		if err := captured(store.ChainBranchApproved); err != nil {
+			return err
+		}
+		if p.def.Steps.DesignApproval != nil && art.ApprovalState != store.ChainApprovalApproved {
+			return bad("the design has no human approval")
+		}
 	case store.ChainStepReview:
 		firstReview := cp.Step == store.ChainStepReview && p.StopStep.Step == store.ChainStepPublish
 		if cp.Step != store.ChainStepImplement && cp.Step != store.ChainStepFix && !firstReview {
@@ -467,7 +489,7 @@ func (p *ResumePlan) priorReview() *store.ChainArtifact {
 			continue
 		}
 		a := p.artifact(st)
-		if a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchChangesNeeded &&
+		if a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchChangesNeeded &&
 			a.RunID == p.SourceRun.ID && a.Seq == st.Seq && a.Repo == p.def.PublishRepo && commitRe.MatchString(a.ReviewedCommit) {
 			return a
 		}
