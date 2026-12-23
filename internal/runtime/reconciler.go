@@ -227,7 +227,7 @@ func (r *Reconciler) reconcileStaleClaimed(ctx context.Context) error {
 			continue
 		}
 
-		prepareRetry := r.store.PrepareRetryEnabled()
+		prepareRetry := r.store.PrepareRetryEnabled() || job.WorktreeAllocationID != ""
 		state, epoch, phase, err := inspectHostJob(ctx, r.store, r.adapter, job, !prepareRetry)
 		if phase == "preparing" && prepareRetry {
 			repair := r.store.PreparationNeedsInspection(job)

@@ -27,6 +27,8 @@ type jobLogKey struct {
 	status  store.Status
 	token   string
 	tracked bool
+	// A read before and one after a worktree cleanup must not share a result.
+	allocation string
 }
 
 type jobLogCall struct {
@@ -49,7 +51,7 @@ func (l *jobLogReads) read(ctx context.Context, job *store.Job, stream adapter.L
 	}
 	key := jobLogKey{
 		id: job.ID, stream: stream, limit: limit, status: job.Status,
-		token: job.ClaimedBy, tracked: job.LaunchTracked,
+		token: job.ClaimedBy, tracked: job.LaunchTracked, allocation: job.AllocationState,
 	}
 	l.mu.Lock()
 	call := l.active[key]
