@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,8 +14,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/quota"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -356,5 +359,74 @@ func TestSecretScanAllowedValueIsNotLogged(t *testing.T) {
 				t.Fatal("allowed value written to the log")
 			}
 		})
+	}
+}
+
+// change_guard is scanned under its own field names, its errors quote no input, and its
+// validation does not replace the secret rejection.
+func TestSecretScanWithChangeGuard(t *testing.T) {
+	for _, gate := range []string{config.GateModeOff, config.GateModeEnforce} {
+		t.Run(gate, func(t *testing.T) {
+			e := newScanEnv(t, "", gate)
+			key := dummyKey("guard")
+			guarded := func(id string, guard map[string]any) map[string]any {
+				return map[string]any{"request_id": id, "title": "t", "agent": "codex", "change_guard": guard}
+			}
+			status, body := e.post(t, "/jobs", "tok-alice", guarded("g1", map[string]any{"forbidden_paths": []string{key}}))
+			if status != http.StatusBadRequest || !strings.Contains(body, `"change_guard.forbidden_paths[0]"`) || strings.Contains(body, key) {
+				t.Fatalf("%d %s", status, body)
+			}
+			for i, guard := range []map[string]any{
+				{"forbidden_paths": []string{"!" + key}},
+				{key: 1},
+				{key: nil},
+			} {
+				status, body := e.post(t, "/jobs", "tok-alice", guarded(fmt.Sprint("bad", i), guard))
+				if status != http.StatusBadRequest || strings.Contains(body, key) {
+					t.Fatalf("case %d: %d %s", i, status, body)
+				}
+			}
+			if rows := e.rows(t); rows != [4]int{} {
+				t.Fatalf("rows %v", rows)
+			}
+			e.absent(t, key)
+		})
+	}
+}
+
+// A request_id stored only as sent is a new hold under the trimmed id when the Gate holds.
+// The secret rejection deferred for that hold survives the workdir and change_guard checks.
+func TestSecretRejectionSurvivesWorkdirCheck(t *testing.T) {
+	now := time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC)
+	resetAt, shortZero := now.Add(48*time.Hour), 0
+	_, st, ts := newTestServerAt(t, Options{
+		InstanceID: "scan",
+		Config:     &config.Config{},
+		GateMode:   config.GateModeEnforce,
+		Pools:      map[string]config.PoolConfig{"claude": {Provider: "anthropic"}},
+		Now:        func() time.Time { return now },
+		SnapshotLoader: func() (*quota.Snapshot, error) {
+			return &quota.Snapshot{MeasuredAt: now, Pools: map[string]quota.PoolSnapshot{
+				"claude": {WeeklyResetAt: &resetAt, ShortRemainingPercent: &shortZero, MeasuredAt: now},
+			}}, nil
+		},
+	}, filepath.Join(t.TempDir(), "fleet.db"))
+	if _, _, err := st.CreateJob(context.Background(), store.CreateJobParams{RequestID: " padded ", Title: "t", Agent: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	key := dummyKey("padded")
+	req := map[string]any{"request_id": " padded ", "title": "t", "agent": "claude", "pool": "claude",
+		"instructions": key, "workdir": "relative/dir", "change_guard": map[string]any{"max_diff_lines": 1}}
+	resp := doJSON(t, http.MethodPost, ts.URL+"/jobs", "", req)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), secretDetectedCode) || strings.Contains(string(body), key) {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+	if _, err := st.GetHeldJobByRequestID(context.Background(), "padded"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("held: %v", err)
 	}
 }

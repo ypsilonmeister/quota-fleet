@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/changeguard"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 )
 
@@ -114,6 +115,8 @@ func field(t reflect.Type, key string) (string, reflect.Type) {
 				switch name {
 				case "state_checks":
 					return name, reflect.TypeFor[statecheck.List]()
+				case "change_guard":
+					return name, reflect.TypeFor[changeguard.Guard]()
 				case "preconditions":
 					return name, reflect.TypeFor[statecheck.Preconditions]()
 				}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/changeguard"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 )
 
@@ -20,7 +21,7 @@ func Describe(err error, raw []byte, dst any) string {
 	var syntax *json.SyntaxError
 	var mismatch *json.UnmarshalTypeError
 	switch {
-	case errors.Is(err, statecheck.ErrInvalid): // never quotes input
+	case errors.Is(err, statecheck.ErrInvalid), errors.Is(err, changeguard.ErrInvalid): // never quote input
 		return err.Error()
 	case errors.As(err, &syntax):
 		return fmt.Sprintf("not valid JSON at byte %d", syntax.Offset)

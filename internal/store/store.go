@@ -168,6 +168,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate preconditions: %w", err)
 	}
+	if _, err := writeDB.ExecContext(ctx, changeGuardSchemaSQL); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate change guards: %w", err)
+	}
 	if err := ensureHeldJobsColumns(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate held_jobs: %w", err)
@@ -520,6 +524,9 @@ func (s *Store) insertJobTx(
 	if err := insertJobPreconditions(ctx, conn, jobID, p); err != nil {
 		return nil, err
 	}
+	if err := insertJobChangeGuard(ctx, conn, jobID, p); err != nil {
+		return nil, err
+	}
 
 	if status == StatusQueued {
 		if err := s.insertOutboxTx(ctx, conn, jobID, "create", "queued", nowStr); err != nil {
@@ -807,6 +814,9 @@ func (s *Store) completeTx(ctx context.Context, conn *sql.Conn, changes *[]statu
 		return classifyClaimedConflict(ctx, conn, jobID, claimToken)
 	}
 	if err := requireStateCheckPass(ctx, conn, jobID, claimToken); err != nil {
+		return err
+	}
+	if err := requireChangeGuardPass(ctx, conn, jobID, claimToken); err != nil {
 		return err
 	}
 
