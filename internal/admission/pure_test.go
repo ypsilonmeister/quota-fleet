@@ -403,3 +403,15 @@ func TestDecidePureCooldownRecoveryScopingAndExpiry(t *testing.T) {
 		t.Fatalf("expected no recovered cooldown pools for expired row, got %v", expOut.RecoveredCooldownPools)
 	}
 }
+
+func TestSelectPureRecordsReviewTarget(t *testing.T) {
+	params := store.CreateJobParams{Agent: "codex", Model: "gpt-x"}
+	req := Request{Params: params, Role: "review",
+		ReviewOf: &store.Job{ID: 7, Agent: "claude", Model: "m", LaunchedModel: "m", Status: store.StatusDone}}
+	if _, _, err := SelectPure(DecideInput{Request: req, Now: time.Now()}, &params); err != nil {
+		t.Fatal(err)
+	}
+	if got := params.AdmissionRequest; got == nil || got.ReviewOfJobID != 7 || got.Role != "review" {
+		t.Fatalf("admission_request = %+v", got)
+	}
+}

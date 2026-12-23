@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -17,6 +19,29 @@ func ensureUsageColumns(ctx context.Context, db *sql.DB) error {
 	}
 	return nil
 }
+
+// usageIntervalSchemaSQL keeps the measured interval of every claim. requeue and reset erase
+// claimed_at and the measurements from jobs, but the attempt still consumed the pool (#108).
+const usageIntervalSchemaSQL = `
+CREATE TABLE IF NOT EXISTS usage_intervals (
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    claim_nonce TEXT NOT NULL,
+    pool TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NULL,
+    PRIMARY KEY (job_id, claim_nonce)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_intervals_pool ON usage_intervals(pool);
+CREATE TRIGGER IF NOT EXISTS trg_usage_intervals_close
+AFTER UPDATE OF status, claimed_by ON jobs
+FOR EACH ROW
+WHEN OLD.status = 'claimed'
+    AND (NEW.status <> 'claimed' OR NEW.claimed_by <> OLD.claimed_by)
+BEGIN
+    UPDATE usage_intervals SET ended_at = NEW.updated_at
+    WHERE job_id = NEW.id AND ended_at IS NULL;
+END;
+`
 
 func decodeUsageMeasurement(raw string) (*UsageMeasurement, error) {
 	if strings.TrimSpace(raw) == "" {
@@ -73,11 +98,18 @@ func (s *Store) RecordUsageStart(ctx context.Context, job *Job, m *UsageMeasurem
 		if err := verifyHostClaim(ctx, conn, job); err != nil {
 			return err
 		}
-		_, err := conn.ExecContext(ctx,
+		res, err := conn.ExecContext(ctx,
 			`UPDATE jobs SET usage_start = ?, usage_end = '' WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
 			string(raw), job.ID, job.ClaimedBy,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			// An orphan ledger row would distort the attribution of other attempts.
+			return cmp.Or(err, fmt.Errorf("%w: job %d is no longer claimed", ErrConflict, job.ID))
+		}
+		return s.openUsageIntervalTx(ctx, conn, job, cp, string(raw))
 	})
 	if err != nil {
 		return err
@@ -103,11 +135,17 @@ func (s *Store) RecordUsageEnd(ctx context.Context, job *Job, m *UsageMeasuremen
 		if err := verifyHostClaim(ctx, conn, job); err != nil {
 			return err
 		}
-		_, err := conn.ExecContext(ctx,
+		res, err := conn.ExecContext(ctx,
 			`UPDATE jobs SET usage_end = ? WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
 			string(raw), job.ID, job.ClaimedBy,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return cmp.Or(err, fmt.Errorf("%w: job %d is no longer claimed", ErrConflict, job.ID))
+		}
+		return recordUsageIntervalEndTx(ctx, conn, job.ID, cp.ClaimNonce, string(raw))
 	})
 	if err != nil {
 		return err
@@ -170,6 +208,8 @@ func ComputeUsageDelta(start, end *UsageMeasurement) *UsageDelta {
 		Granularity:      granularity,
 		WeeklySkipReason: weeklySkip,
 		ShortSkipReason:  shortSkip,
+		WeeklyUnchanged:  weeklyUsed != nil && *weeklyUsed == 0,
+		ShortUnchanged:   shortUsed != nil && *shortUsed == 0,
 	}
 }
 

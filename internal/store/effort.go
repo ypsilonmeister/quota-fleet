@@ -54,13 +54,13 @@ func ValidateEffort(agent, effort string) error {
 		case "agy":
 			return fmt.Errorf("%w: effort cannot be combined with agent agy (agy selects effort through the model ID, e.g. gemini-4-neon-medium)", ErrInvalidInput)
 		case "":
-			return fmt.Errorf("%w: effort %q requires an agent (%s); the job has no agent", ErrInvalidInput, effort, strings.Join(EffortAgents, "|"))
+			return fmt.Errorf("%w: effort requires an agent (%s); the job has no agent", ErrInvalidInput, strings.Join(EffortAgents, "|"))
 		default:
-			return fmt.Errorf("%w: effort is not supported for agent %q (supported: %s)", ErrInvalidInput, agent, strings.Join(EffortAgents, "|"))
+			return fmt.Errorf("%w: effort is not supported for agent of this job (supported: %s)", ErrInvalidInput, strings.Join(EffortAgents, "|"))
 		}
 	}
 	if !slices.Contains(allowed, effort) {
-		return fmt.Errorf("%w: effort %q is not supported for agent %s (supported: %s)", ErrInvalidInput, effort, agent, strings.Join(allowed, "|"))
+		return fmt.Errorf("%w: effort is not supported for agent %s (supported: %s)", ErrInvalidInput, agent, strings.Join(allowed, "|"))
 	}
 	return nil
 }

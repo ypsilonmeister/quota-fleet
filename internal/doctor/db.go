@@ -26,16 +26,16 @@ var requiredDBTables = []string{
 }
 
 type dbFileState struct {
-	Exists       bool
-	IsRegular    bool
-	PermOK       bool
-	HeaderOK     bool
-	PageSize     int
-	WALPresent   bool
-	WALBytes     int64
-	SHMPresent   bool
-	SHMBytes     int64
-	Checks       []Check
+	Exists     bool
+	IsRegular  bool
+	PermOK     bool
+	HeaderOK   bool
+	PageSize   int
+	WALPresent bool
+	WALBytes   int64
+	SHMPresent bool
+	SHMBytes   int64
+	Checks     []Check
 }
 
 func checkDatabase(ctx context.Context, dbPath string, cfg *config.Config, isLinux bool, opts Options) dbFileState {

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
@@ -222,7 +223,7 @@ func (r explainRead) claimQuota(d *ExplainSubject, j *Job) error {
 				alts = j.AltPools
 			}
 			if pool != "" || len(alts) > 0 {
-				eval, err := r.quotaGate(d, pool, alts, false, gated)
+				eval, err := r.quotaGate(d, pool, alts, false, gated, j.Project)
 				if err != nil {
 					return err
 				}
@@ -250,6 +251,18 @@ func (r explainRead) claimQuota(d *ExplainSubject, j *Job) error {
 	}
 	if cooldown {
 		r.cooldownReason(d, "claim", b, true)
+	}
+	reached, err := r.reachedBudgets(j.Project)
+	if err != nil {
+		return err
+	}
+	target := pool
+	if selected != "" {
+		target = selected
+	}
+	reported := slices.ContainsFunc(d.Blockers, func(x ExplainReason) bool { return x.Code == quota.BlockedByBudget })
+	if block, over := reached[target]; over && !reported {
+		r.budgetReason(&d.Blockers, "claim", "wait_dependency", block)
 	}
 	return nil
 }

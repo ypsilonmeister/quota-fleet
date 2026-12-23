@@ -43,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runJob(args[1:], stdout, stderr)
 	case "gate":
 		return runGate(args[1:], stdout, stderr)
+	case "projects":
+		return runProjects(args[1:], stdout, stderr)
 	case "usage":
 		return runUsage(args[1:], stdout, stderr)
 	case "agents":
@@ -51,6 +53,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runMCP(args[1:], stdout, stderr)
 	case "chain":
 		return runChain(args[1:], stdout, stderr)
+	case "secret":
+		return runSecret(args[1:], stdout, stderr)
 	case "worktree":
 		return runWorktree(args[1:], stdout, stderr)
 	case "plan":
@@ -77,10 +81,12 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet job <create|list|get|cancel|requeue> [options]")
 	fmt.Fprintln(w, "  quota-fleet gate <check|decisions|held|release> [options]")
 	fmt.Fprintln(w, "  quota-fleet usage validate [options]")
+	fmt.Fprintln(w, "  quota-fleet projects [--json] [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet agents [check|events] [options]")
 	fmt.Fprintln(w, "  quota-fleet chain <create|list|show|cancel> [options]")
 	fmt.Fprintln(w, "  quota-fleet worktree <list|show|cleanup|forget> [options]")
 	fmt.Fprintln(w, "  quota-fleet plan --dry-run [options]")
+	fmt.Fprintln(w, "  quota-fleet secret allow|list|revoke (docs/28)")
 	fmt.Fprintln(w, "  quota-fleet mcp")
 	fmt.Fprintln(w, "  quota-fleet mcp config [--format all|claude-code|json|http] [--url http://127.0.0.1:8737] [--binary quota-fleet]")
 	fmt.Fprintln(w, "  quota-fleet config check [--config fleet.yaml]")

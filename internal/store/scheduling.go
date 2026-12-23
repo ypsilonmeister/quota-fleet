@@ -43,8 +43,8 @@ func storedPriority(v string) string {
 // MatchScheduling applies the single-job resend rule: an omitted value is accepted, an
 // explicit value must equal the saved one.
 func MatchScheduling(project, priority string, p CreateJobParams) error {
-	if v := strings.TrimSpace(p.Project); v != "" && v != project {
-		return fmt.Errorf("%w: request_id is already registered with a different project", ErrConflict)
+	if err := MatchProject(project, p); err != nil {
+		return err
 	}
 	if strings.TrimSpace(p.Priority) != "" && storedPriority(p.Priority) != storedPriority(priority) {
 		return fmt.Errorf("%w: request_id is already registered with a different priority", ErrConflict)

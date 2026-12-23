@@ -138,6 +138,10 @@ type githubPR struct {
 	Head   string `json:"headRefOid"`
 	Draft  *bool  `json:"isDraft"`
 	Body   string
+	Title  string
+	// Base and ChangedFiles bound the secret scan (docs/28).
+	Base         string `json:"baseRefOid"`
+	ChangedFiles int    `json:"changedFiles"`
 }
 
 type githubRepository struct {
@@ -168,7 +172,7 @@ func (c *githubPublishClient) readPR(ctx context.Context, token, repo string, pr
 		Owner  string `json:"owner"`
 		Name   string `json:"name"`
 		Number int    `json:"number"`
-	}]{`query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){id pullRequest(number:$number){id number state headRefOid isDraft body}}}`, variables}
+	}]{`query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){id pullRequest(number:$number){id number state headRefOid isDraft body title baseRefOid changedFiles}}}`, variables}
 	for i := 0; i < 3; i++ {
 		var response graphqlResponse[struct{ Repository *githubRepository }]
 		outcome := c.postLimit(ctx, "/graphql", token, request, &response, githubPRReadLimit)

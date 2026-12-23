@@ -107,6 +107,7 @@ func TestToolsListSmoke(t *testing.T) {
 		"cancel_job",
 		"create_chain",
 		"create_job",
+		"decide_chain_approval",
 		"explain_job",
 		"fleet_status",
 		"gate_decisions",

@@ -44,6 +44,7 @@ type claimInput struct {
 	skip      map[int64]struct{}
 
 	blocked              map[string]cooldownBlock
+	budgets              *ProjectBudgets // nil unless project budgets are enforced
 	gated, ungatedEnfoce bool
 }
 
@@ -57,10 +58,16 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	var budgets *ProjectBudgets
+	if s.enforceProjectBudget() {
+		if budgets, err = s.projectBudgets(ctx, conn, s.preconditionNow()); err != nil {
+			return 0, nil, nil, err
+		}
+	}
 	gated := s.requeueGate.Load() != nil
 	in := claimInput{
 		now: now, byID: id, verdicts: verdicts, hosts: hosts, workspace: workspace != nil, skip: skip,
-		blocked: blocked, gated: gated,
+		blocked: blocked, budgets: budgets, gated: gated,
 		// Under enforce a requeued job must pass the Gate (snapshot + cooldowns) before it is
 		// claimed again; without an installed Gate it stays queued (fail-closed, Issue #56 §3.2).
 		ungatedEnfoce: s.ungatedRequeueEnforce(gated),
@@ -94,7 +101,7 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		q += ` AND NOT EXISTS(SELECT 1 FROM job_preconditions c WHERE c.job_id=j.id)`
 	}
 	q += ` ORDER BY j.created_at,j.id`
-	if !scheduling && workspace == nil && len(blocked) == 0 && !gated && !in.ungatedEnfoce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 && !managed {
+	if !scheduling && workspace == nil && len(blocked) == 0 && !gated && !in.ungatedEnfoce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 && !managed && !s.enforceProjectBudget() {
 		q += " LIMIT 1"
 	}
 	queue, err := loadClaimRows(ctx, conn, q, args)
@@ -246,6 +253,13 @@ func (s *Store) claimEligible(ctx context.Context, conn *sql.Conn, row *claimRow
 		return done("retry_after")
 	} else if cooldown {
 		return done("cooldown")
+	}
+	claimPool := pool
+	if e.verdict != nil {
+		claimPool = e.verdict.SelectedPool
+	}
+	if _, over := in.budgets.Reached(row.project)[claimPool]; over {
+		return done("project_budget") // stays queued until the window resets
 	}
 	if in.workspace {
 		job, err := queryJobByID(ctx, conn, row.id)

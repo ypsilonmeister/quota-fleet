@@ -14,6 +14,7 @@ class RegisterChainTest(unittest.TestCase):
     def setUp(self):
         self.steps = json.loads(SCRIPT.with_name("chain_v2_template.json").read_text(encoding="utf-8"))
         self.pr_body = self.steps.pop("pr_body_instructions")
+        self.convergence = self.steps.pop("convergence_instructions")
         self.settings = {name: {"agent": "codex"} for name in self.steps if name != "publish"}
 
     def render(self, *args, expected_code=0, location=("--workdir", "/work")):
@@ -56,10 +57,36 @@ class RegisterChainTest(unittest.TestCase):
         }
         self.assertEqual(self.render().stdout, json.dumps(expected, ensure_ascii=False, indent=2) + "\n")
 
+    def test_approval_options(self):
+        plain = json.loads(self.render().stdout)["steps"]
+        self.assertNotIn("publish_approval", plain)
+        self.assertNotIn("design_approval", plain)
+        steps = json.loads(self.render("--approve-design", "--approve-publish").stdout)["steps"]
+        for gate in ("design_approval", "publish_approval"):
+            self.assertEqual(steps[gate], {"action": "approval"})
+        for name in ("design_fix", "design_review", "fix", "review"):
+            self.assertIn("{{approval.comment}}", steps[name]["instructions"])
+
+    def test_convergence_guard(self):
+        plain = self.render().stdout
+        self.assertEqual(self.render("--convergence-guard", "off").stdout, plain)
+        self.assertNotIn("finding_ids", plain)
+        for mode in ("record", "stop"):
+            for args in ((), ("--state-checks", "--base-sha", "a" * 40)):
+                with self.subTest(mode=mode, args=args):
+                    definition = json.loads(self.render("--convergence-guard", mode, *args).stdout)
+                    self.assertEqual(definition["convergence_guard"], {"mode": mode})
+                    self.assertNotIn("convergence_instructions", definition["steps"])
+                    review = definition["steps"]["review"]["instructions"]
+                    for text in (self.convergence["review"], "{{prev_review.finding_ids}}", "## Finding IDs"):
+                        self.assertIn(text, review)
+
     def test_managed_worktree(self):
         workspace = json.loads(self.render(location=("--managed-worktree",)).stdout)["workspace"]
         self.assertNotIn("workdir", workspace)
         self.assertTrue(workspace["worktree_spec"]["managed"])
+        guarded = self.render("--convergence-guard", "stop", location=("--managed-worktree",))
+        self.assertEqual(json.loads(guarded.stdout)["convergence_guard"], {"mode": "stop"})
         self.render("--managed-worktree", expected_code=2)
         self.render(expected_code=2, location=())
 
@@ -94,6 +121,9 @@ class RegisterChainTest(unittest.TestCase):
             path.write_text(json.dumps(guard), encoding="utf-8")
             definition = json.loads(self.render("--change-guard", str(path)).stdout)
             self.assertEqual(definition["change_guard"], guard)
+            both = json.loads(self.render("--change-guard", str(path), "--convergence-guard", "stop").stdout)
+            self.assertEqual(both["change_guard"], guard)
+            self.assertEqual(both["convergence_guard"], {"mode": "stop"})
             for name, step in definition["steps"].items():
                 if name == "publish":
                     continue

@@ -96,6 +96,9 @@ func validatePlanCandidate(c store.PlanCandidateInput) bool {
 	if len(c.AltPools) > store.MaxPlanAltPools {
 		return false
 	}
+	if c.Project != "" && !config.ValidProjectName(c.Project) {
+		return false
+	}
 	if c.ParentID != nil && *c.ParentID <= 0 {
 		return false
 	}
@@ -198,9 +201,19 @@ func (s *Server) executePlanDryRun(r *http.Request, historyLimit int, candidates
 			}
 			c.AltPools = alts
 
+			project := c.Project
+			if project == "" && parent != nil {
+				project = parent.Project
+			}
+			budgets, err := pr.ReachedBudgets(project)
+			if err != nil {
+				return err
+			}
+
 			in := admission.DecideInput{
-				Policy:           policy,
-				Now:              pr.ObservedAt(),
+				Budgets: budgets,
+				Policy:  policy,
+				Now:     pr.ObservedAt(),
 				Request: admission.Request{
 					Params: store.CreateJobParams{
 						Agent:     strings.TrimSpace(c.Agent),
@@ -211,6 +224,7 @@ func (s *Server) executePlanDryRun(r *http.Request, historyLimit int, candidates
 						Host:      strings.TrimSpace(c.Host),
 						ParentID:  c.ParentID,
 						SessionID: strings.TrimSpace(c.SessionID),
+						Project:   c.Project,
 					},
 					Role:   strings.TrimSpace(c.Role),
 					Weight: strings.TrimSpace(c.Weight),
@@ -296,6 +310,7 @@ func (s *Server) executePlanDryRun(r *http.Request, historyLimit int, candidates
 				StaleAfterSeconds: int64(staleAfter / time.Second),
 				AutoRelease:       auto,
 				MaxClaimed:        s.maxClaimed,
+				ProjectBudgetMode: s.store.ProjectBudgetMode(),
 			},
 			Assumptions: []string{
 				"read_only_single_snapshot",

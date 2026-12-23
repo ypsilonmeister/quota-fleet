@@ -219,6 +219,9 @@
       // sw.js sends this after a notification click focused this tab.
       container.addEventListener("message", function (ev) {
         const data = ev.data;
+        if (data && data.type === "qf-refresh-approvals") {
+          options.refreshApprovals();
+        }
         if (data && data.type === "qf-open-job" &&
             Number.isInteger(data.jobId) && data.jobId > 0) {
           // Without this answer sw.js loads the job URL in the tab instead.

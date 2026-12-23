@@ -27,7 +27,12 @@ scheduling:
 - `project` は `^[a-z0-9][a-z0-9._-]{0,63}$`。自己申告の運用ラベルで、利用者を隔離するセキュリティ境界ではありません。
 - `priority` は `urgent` / `normal`（既定）/ `background`。`urgent` の登録には `register` に加えて `operate` が必要です。
   `job create --direct` は DB を直接扱う運用者の経路なので、スコープを見ません。
-- mode が `off` でも受理して保存します。上限が `off` 以外のとき、設定にない `project` は
+- `project` は利用量の帰属と [プロジェクト別の利用上限](29-project-budget.md)（Issue #110）と共通の 1 つの値です。
+  明示した名前を受理する条件は次のいずれかです。それ以外の新規登録は 400（`unknown project`）です。
+  - `projects` で宣言している
+  - `scheduling.project_limits.max_claimed` に名前がある
+  - `quota.project_budget.mode` が `off` で、`scheduling.project_limits` を設定している（`mode: off` だけでもよい）
+- 受理した値は mode が `off` でも保存します。上限が `off` 以外のとき、設定にない `project` は
   `warnings: ["project_not_configured"]` を返します（登録は成功します）。
 - 子ジョブは `project` を省略すると親の値を引き継ぎます。`priority` は引き継ぎません。
 - held の解放、再キュー、429、reset、担当変更、チェーンの各工程と resume は値を保ちます。

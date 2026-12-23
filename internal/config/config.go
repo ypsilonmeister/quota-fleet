@@ -32,6 +32,7 @@ const (
 	DefaultSignalMaxBytes         = int64(1 << 20) // 1 MiB
 	DefaultQuotaStaleAfter        = 45 * time.Minute
 	DefaultQuotaGateCheckInterval = 1 * time.Minute
+	DefaultQuotaHistoryRetention  = 90 * 24 * time.Hour
 	DefaultAgentsCheckInterval    = 6 * time.Hour
 	DefaultModelsCheckInterval    = 24 * time.Hour
 
@@ -84,6 +85,9 @@ const (
 	ScopeWorker   = "worker"
 	ScopeAgents   = "agents"
 	ScopePublish  = "publish"
+	// ScopeApprove decides chain approval steps. It is never implied by operate and is not
+	// a default scope: agents may hold operate tokens.
+	ScopeApprove = "approve"
 
 	// LegacyTokenName is the audit name assigned to the legacy single api.token.
 	LegacyTokenName = "legacy"
@@ -99,12 +103,12 @@ var DefaultAPIScopes = []string{
 }
 
 // AllAPIScopes lists all valid API token scopes in canonical order.
-var AllAPIScopes = append(append([]string(nil), DefaultAPIScopes...), ScopePublish)
+var AllAPIScopes = append(append([]string(nil), DefaultAPIScopes...), ScopePublish, ScopeApprove)
 
 // ValidAPIScope reports whether s is a supported API token scope name.
 func ValidAPIScope(s string) bool {
 	switch s {
-	case ScopeRead, ScopeRegister, ScopeOperate, ScopeWorker, ScopeAgents, ScopePublish:
+	case ScopeRead, ScopeRegister, ScopeOperate, ScopeWorker, ScopeAgents, ScopePublish, ScopeApprove:
 		return true
 	default:
 		return false
@@ -132,7 +136,10 @@ type Config struct {
 	Chains              ChainsConfig           `yaml:"chains"`
 	StateChecks         StateChecksConfig      `yaml:"state_checks"`
 	Scheduling          SchedulingConfig       `yaml:"scheduling"`
+	SecretScan          SecretScanConfig       `yaml:"secret_scan"`
 	Worktrees           WorktreesConfig        `yaml:"worktrees"`
+	// Projects are the names quota consumption can be attributed to (docs/29).
+	Projects map[string]ProjectConfig `yaml:"projects"`
 }
 
 // Chain run defaults (docs/22).
@@ -406,6 +413,24 @@ type QuotaConfig struct {
 	StaleAfter        string         `yaml:"stale_after"`
 	GateMode          string         `yaml:"gate_mode"`
 	GateCheckInterval string         `yaml:"gate_check_interval"`
+	// ProjectBudget enables the per-project weekly caps (docs/29).
+	ProjectBudget ProjectBudgetConfig `yaml:"project_budget"`
+	History       HistoryConfig       `yaml:"history"`
+}
+
+// HistoryConfig controls the input history kept for replay (docs/29).
+type HistoryConfig struct {
+	// Enabled defaults to true.
+	Enabled   *bool  `yaml:"enabled"`
+	Retention string `yaml:"retention"`
+}
+
+// IsEnabled reports whether the history is recorded.
+func (h HistoryConfig) IsEnabled() bool { return h.Enabled == nil || *h.Enabled }
+
+// EffectiveRetention returns the configured retention or DefaultQuotaHistoryRetention (90 days).
+func (h HistoryConfig) EffectiveRetention() time.Duration {
+	return parseDurationOrDefault(h.Retention, DefaultQuotaHistoryRetention)
 }
 
 // EffectiveUsageFormat returns the configured usage snapshot format, defaulting to "legacy".
@@ -761,6 +786,7 @@ var sessionLogGlobRe = regexp.MustCompile(`^[A-Za-z0-9/._*?~-]+$`)
 type PoolConfig struct {
 	WeeklyHours             float64        `yaml:"weekly_hours"`
 	ReservePercent          float64        `yaml:"reserve_percent"`
+	Schedule                *PoolSchedule  `yaml:"schedule,omitempty"`
 	Cooldown                CooldownConfig `yaml:"cooldown"`
 	Requeue                 RequeueConfig  `yaml:"requeue"`
 	Provider                string         `yaml:"provider"`
@@ -891,6 +917,9 @@ func (c *Config) Validate() error {
 	if err := c.validateStateChecks(); err != nil {
 		errs = append(errs, err)
 	}
+	if err := c.validateSecretScan(); err != nil {
+		errs = append(errs, err)
+	}
 	if err := c.validateRequeue(); err != nil {
 		errs = append(errs, err)
 	}
@@ -993,9 +1022,13 @@ func (c *Config) Validate() error {
 	if err := validatePositiveDuration("quota.gate_check_interval", c.Quota.GateCheckInterval); err != nil {
 		errs = append(errs, err)
 	}
+	if err := validatePositiveDuration("quota.history.retention", c.Quota.History.Retention); err != nil {
+		errs = append(errs, err)
+	}
 	if mode := strings.TrimSpace(c.Quota.GateMode); mode != "" && mode != GateModeOff && mode != GateModeDryRun && mode != GateModeEnforce {
 		errs = append(errs, fmt.Errorf("quota.gate_mode %q is not supported (allowed: %q, %q, %q)", mode, GateModeOff, GateModeDryRun, GateModeEnforce))
 	}
+	errs = append(errs, c.validateProjects()...)
 	if format := strings.TrimSpace(c.Quota.UsageFormat); format != "" && format != UsageFormatLegacy && format != UsageFormatV1 {
 		errs = append(errs, fmt.Errorf("quota.usage_format %q is not supported (allowed: %q, %q)", format, UsageFormatLegacy, UsageFormatV1))
 	}
@@ -1024,6 +1057,9 @@ func (c *Config) Validate() error {
 		}
 		if v := pool.ReservePercent; math.IsNaN(v) || v < 0 || v > 100 {
 			errs = append(errs, fmt.Errorf("pools.%s.reserve_percent must be between 0 and 100 (got %v)", name, v))
+		}
+		if pool.Schedule != nil {
+			errs = append(errs, pool.Schedule.validate("pools."+name+".schedule")...)
 		}
 		if strings.ContainsAny(pool.UsagePlugin, "\x00\r\n") {
 			errs = append(errs, fmt.Errorf("pools.%s.usage_plugin must not contain NUL or newline characters", name))

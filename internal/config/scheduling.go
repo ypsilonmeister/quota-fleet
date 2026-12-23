@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,11 +19,6 @@ const (
 	DefaultPriorityAging = 12 * time.Hour
 	MinPriorityAging     = time.Minute
 )
-
-var projectNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-
-// ValidProjectName reports whether s is an accepted project label.
-func ValidProjectName(s string) bool { return projectNamePattern.MatchString(s) }
 
 // SchedulingConfig is the scheduling section of fleet.yaml. Unlike the rest of the file,
 // unknown keys are rejected so that a typo cannot silently disable a limit.

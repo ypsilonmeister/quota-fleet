@@ -69,7 +69,7 @@ func (s *Store) ClearCooldown(ctx context.Context, pool string) (bool, error) {
 	var cleared bool
 	err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		var err error
-		cleared, err = clearCooldown(ctx, conn, pool, "manual", time.Now(), "")
+		cleared, err = s.clearCooldown(ctx, conn, pool, "manual", time.Now(), "")
 		if err != nil || !cleared {
 			return err
 		}
@@ -78,7 +78,7 @@ func (s *Store) ClearCooldown(ctx context.Context, pool string) (bool, error) {
 	return cleared, err
 }
 
-func clearCooldown(ctx context.Context, conn *sql.Conn, pool, reason string, now time.Time, expected string) (bool, error) {
+func (s *Store) clearCooldown(ctx context.Context, conn *sql.Conn, pool, reason string, now time.Time, expected string) (bool, error) {
 	at := formatTime(now)
 	q := `UPDATE pool_cooldowns SET cleared_at=?, cleared_reason=?, consecutive_hits=0, updated_at=? WHERE pool=? AND cleared_at IS NULL`
 	args := []any{at, reason, at, pool}
@@ -91,7 +91,10 @@ func clearCooldown(ctx context.Context, conn *sql.Conn, pool, reason string, now
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n != 0, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	return true, s.recordCooldownEvent(ctx, conn, pool, "cleared", now, nil, reason)
 }
 
 func (s *Store) cooldownPool(pool, agent, model string) string {
@@ -159,7 +162,7 @@ func (s *Store) RecoverCooldowns(ctx context.Context, snap *quota.Snapshot, opts
 			expected := formatTime(c.TriggeredAt)
 			err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
 				var err error
-				cleared, err = clearCooldown(ctx, conn, c.Pool, "snapshot_recovered", time.Now(), expected)
+				cleared, err = s.clearCooldown(ctx, conn, c.Pool, "snapshot_recovered", time.Now(), expected)
 				if err != nil {
 					return err
 				}
@@ -202,6 +205,9 @@ func (s *Store) recordCooldown(ctx context.Context, conn *sql.Conn, job *Job, pa
 		if hasRetryAfter && parsedUntil.After(c.ActiveUntil) {
 			c.ActiveUntil = parsedUntil
 			_, err = conn.ExecContext(ctx, `UPDATE pool_cooldowns SET active_until=?, last_job_id=?, last_agent=?, last_pattern=?, updated_at=? WHERE pool=?`, formatTime(parsedUntil), job.ID, job.Agent, pattern, at, pool)
+			if err == nil {
+				err = s.recordCooldownEvent(ctx, conn, pool, "extended", now, job.ID, "")
+			}
 			return &c, false, err
 		}
 		_, err = conn.ExecContext(ctx, `UPDATE pool_cooldowns SET last_job_id=?, last_agent=?, last_pattern=?, updated_at=? WHERE pool=?`, job.ID, job.Agent, pattern, at, pool)
@@ -230,6 +236,9 @@ func (s *Store) recordCooldown(ctx context.Context, conn *sql.Conn, job *Job, pa
 	consecutive_hits=excluded.consecutive_hits, last_job_id=excluded.last_job_id, last_agent=excluded.last_agent,
 	last_pattern=excluded.last_pattern, cleared_at=NULL, cleared_reason='', updated_at=excluded.updated_at`,
 		pool, formatTime(until), at, hits, job.ID, job.Agent, pattern, at)
+	if err == nil {
+		err = s.recordCooldownEvent(ctx, conn, pool, "triggered", now, job.ID, "")
+	}
 	if err == nil && s.config.Quota.EffectiveGateMode() == config.GateModeDryRun {
 		_, err = conn.ExecContext(ctx, `INSERT INTO gate_decisions (job_id, mode, requested_pool, decision, blocked_by, reason, decided_at) VALUES (?,'dry-run',?,'would_hold','cooldown',?,?)`, job.ID, pool, c.Reason(), at)
 	}
@@ -306,6 +315,12 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, n
 			used = nil
 		}
 	}
+	var reached *ProjectBudgets
+	if s.enforceProjectBudget() {
+		if reached, err = s.projectBudgets(ctx, conn, s.preconditionNow()); err != nil {
+			return nil, err
+		}
+	}
 	rows, err = conn.QueryContext(ctx, `
 		SELECT jobs.pool, jobs.agent, jobs.model, jobs.status, jobs.project,
 			CASE WHEN jobs.status='waiting' THEN held_jobs.released_at ELSE jobs.claimed_at END
@@ -331,6 +346,9 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, n
 		}
 		if status == "queued" && used != nil && s.projectFull(used, project) {
 			continue
+		}
+		if _, over := reached.Reached(project)[pool]; over && status == "queued" {
+			continue // it cannot be claimed, so it must not hold the probe slot
 		}
 		if status != "queued" {
 			if probeAt == nil {

@@ -266,11 +266,16 @@ func (s *Store) cancelUnlaunchedTx(ctx context.Context, conn *sql.Conn, changes 
 	if err != nil {
 		return nil, err
 	}
-	return out, clearUsage(ctx, conn, job.ID)
+	return out, clearUnlaunchedUsage(ctx, conn, job.ID, ClaimNonce(job.ClaimedBy))
 }
 
-func clearUsage(ctx context.Context, conn *sql.Conn, jobID int64) error {
-	_, err := conn.ExecContext(ctx, `UPDATE jobs SET usage_start = '', usage_end = '' WHERE id = ?`, jobID)
+// clearUnlaunchedUsage drops what was recorded for a claim whose CLI never started. Only that
+// claim's interval goes: earlier attempts of the job did consume the pool.
+func clearUnlaunchedUsage(ctx context.Context, conn *sql.Conn, jobID int64, claimNonce string) error {
+	if _, err := conn.ExecContext(ctx, `UPDATE jobs SET usage_start = '', usage_end = '' WHERE id = ?`, jobID); err != nil {
+		return err
+	}
+	_, err := conn.ExecContext(ctx, `DELETE FROM usage_intervals WHERE job_id = ? AND claim_nonce = ?`, jobID, claimNonce)
 	return err
 }
 
@@ -309,7 +314,7 @@ func (s *Store) finishPreconditionsTx(ctx context.Context, conn *sql.Conn, chang
 		if _, err = s.cancelClaimedTx(ctx, conn, changes, job.ID, job.ClaimedBy, lastError); err != nil {
 			return err
 		}
-		err = clearUsage(ctx, conn, job.ID)
+		err = clearUnlaunchedUsage(ctx, conn, job.ID, ClaimNonce(job.ClaimedBy))
 	case statecheck.ResultUnavailable:
 		err = s.waitPreconditionsTx(ctx, conn, changes, job, p, o, generation, now)
 	default:
@@ -364,7 +369,7 @@ func (s *Store) waitPreconditionsTx(ctx context.Context, conn *sql.Conn, changes
 	}
 	nowStr := formatTime(now)
 	res, err := conn.ExecContext(ctx, `UPDATE jobs SET status = 'queued', claimed_by = '', claimed_at = NULL,
-		completed_at = NULL, launched_model = '', usage_start = '', usage_end = '',
+		completed_at = NULL, launched_model = '',
 		attempts = max(attempts - 1, 0), updated_at = ?
 		WHERE id = ? AND status = 'claimed' AND claimed_by = ?`, nowStr, job.ID, job.ClaimedBy)
 	if err != nil {
@@ -372,6 +377,9 @@ func (s *Store) waitPreconditionsTx(ctx context.Context, conn *sql.Conn, changes
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return errors.Join(err, ErrConflict)
+	}
+	if err := clearUnlaunchedUsage(ctx, conn, job.ID, ClaimNonce(job.ClaimedBy)); err != nil {
+		return err
 	}
 	if err := s.releaseWorkspaceTx(ctx, conn, job.ID, job.ClaimedBy, nowStr); err != nil {
 		return err
@@ -535,7 +543,7 @@ func verifyStepPreconditions(snap *ChainSnapshot, step string, p CreateJobParams
 		v.PR = snap.StateTarget.PR
 	}
 	if a := snap.Artifact; a != nil && a.Status == ChainArtifactCaptured &&
-		((step == ChainStepFix && a.Verdict == ChainBranchChangesNeeded) ||
+		((step == ChainStepFix && a.EffectiveVerdict() == ChainBranchChangesNeeded) ||
 			(step == ChainStepPublish && a.Verdict == ChainBranchOKToMerge)) {
 		v.ReviewedCommit = a.ReviewedCommit
 	}

@@ -23,6 +23,7 @@ import (
 // ChainRunDTO is a chain run.
 type ChainRunDTO struct {
 	store.ChainDecisionStatus
+	Project           string        `json:"project,omitempty"`
 	Outcome           string        `json:"outcome"`
 	CurrentStep       *ChainStepDTO `json:"current_step,omitempty"`
 	ID                string        `json:"id"`
@@ -45,8 +46,9 @@ type ChainRunDTO struct {
 	UpdatedAt         time.Time     `json:"updated_at"`
 	ResumedFromRunID  string        `json:"resumed_from_run_id,omitempty"`
 	ResumedFromSeq    int           `json:"resumed_from_seq,omitempty"`
-	Project           string        `json:"project,omitempty"`
 	Priority          string        `json:"priority,omitempty"`
+	// PendingApproval is set while the run waits for a person (docs/29).
+	PendingApproval *ChainPendingApprovalDTO `json:"pending_approval,omitempty"`
 	// Worktree is the managed worktree of the run (docs/28); only the ID in lists.
 	Worktree *WorktreeRefDTO `json:"worktree,omitempty"`
 }
@@ -55,14 +57,16 @@ func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
 	if r == nil {
 		return nil
 	}
-	var scheduling struct{ Project, Priority string }
-	_ = json.Unmarshal([]byte(r.DefinitionJSON), &scheduling)
 	var worktree *WorktreeRefDTO
 	if r.WorktreeAllocationID != "" {
 		worktree = &WorktreeRefDTO{ID: r.WorktreeAllocationID}
 	}
+	project, priority := "", ""
+	if def, err := chain.DecodeStored(r.DefinitionJSON); err == nil {
+		project, priority = def.Project, def.Priority
+	}
 	return &ChainRunDTO{
-		Project: scheduling.Project, Priority: scheduling.Priority,
+		Project: project, Priority: priority,
 		Worktree: worktree,
 		ID:       r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
 		DefinitionHash: r.DefinitionHash, DefinitionVersion: r.DefinitionVersion,
@@ -179,6 +183,7 @@ type ChainNotificationDTO struct {
 type ChainDetailResponse struct {
 	Warnings      []string               `json:"warnings,omitempty"`
 	RoundLimit    *store.ChainRoundLimit `json:"round_limit,omitempty"`
+	SecretScan    *store.ChainSecretScan `json:"secret_scan,omitempty"`
 	Run           *ChainRunDTO           `json:"run"`
 	Steps         []ChainStepDTO         `json:"steps"`
 	Notifications []ChainNotificationDTO `json:"notifications"`
@@ -187,6 +192,10 @@ type ChainDetailResponse struct {
 	ResumeProvenance *store.ChainResumeProvenance `json:"resume_provenance,omitempty"`
 	// ResumedByRunIDs lists the runs created from this run by a resume.
 	ResumedByRunIDs []string `json:"resumed_by_run_ids,omitempty"`
+	// Approvals is the history of human approvals of this run.
+	Approvals []ChainApprovalDTO `json:"approvals,omitempty"`
+	// ConvergenceChecks are the convergence_guard rule evaluations (Issue #120).
+	ConvergenceChecks []store.ChainConvergenceCheck `json:"convergence_checks,omitempty"`
 }
 
 // ListChainsResponse is returned by GET /chains.
@@ -213,6 +222,8 @@ type ChainStatusDTO struct {
 	DriverStale               bool             `json:"driver_stale"`
 	PendingNotifications      int64            `json:"pending_notifications"`
 	OldestPendingNotification *time.Time       `json:"oldest_pending_notification_at,omitempty"`
+	PendingApprovals          int64            `json:"pending_approvals"`
+	OldestPendingApproval     *time.Time       `json:"oldest_pending_approval_at,omitempty"`
 }
 
 func (s *Server) chainStatus(ctx context.Context) *ChainStatusDTO {
@@ -238,6 +249,9 @@ func (s *Server) chainStatus(ctx context.Context) *ChainStatusDTO {
 	if st, err := s.store.ChainNotificationPendingStats(ctx); err == nil {
 		out.PendingNotifications = st.Pending
 		out.OldestPendingNotification = st.OldestPending
+	}
+	if n, oldest, err := s.store.ChainApprovalStats(ctx); err == nil {
+		out.PendingApprovals, out.OldestPendingApproval = n, oldest
 	}
 	return out
 }
@@ -270,6 +284,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: definition exceeds %d bytes or could not be read", chain.ErrInvalidDefinition, chain.MaxDefinitionBytes))
 		return
 	}
+	scan, ok := s.scanRegistration(w, r, body, &chain.Definition{})
+	if !ok {
+		return
+	}
+	w = scan
 	def, err := chain.ParseDefinition(body, s.chainMaxRoundsCap(), s.cfg.V2StateChecksEnabled())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -324,13 +343,26 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	}
 	if existing, err := s.store.GetChainRunByRequestID(ctx, def.RequestID); err == nil {
 		if existing.ResumedFromRunID != "" || existing.DefinitionHash != defHash || existing.Owner != owner || existing.DefinitionVersion != def.EffectiveVersion() {
-			writeError(w, http.StatusConflict, fmt.Sprintf("%v: chain request_id %s already registered with a different definition or owner", store.ErrConflict, def.RequestID))
+			writeError(w, http.StatusConflict, fmt.Sprintf("%v: this request_id is already registered with a different definition or owner (run %s)", store.ErrConflict, existing.ID))
 			return
 		}
 		s.writeChainDetail(w, r, existing.ID, http.StatusOK, boolPtr(false))
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Before GitHub, a hold or a run: a secret is rejected (docs/28).
+	if scan.blocked {
+		scan.reject()
+		return
+	}
+	scan.pass()
+
+	// A run nobody can approve would only ever wait.
+	if len(chain.ReachableApprovals(def, def.Start)) > 0 && !s.cfg.HasApprover(owner) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: %s", chain.ErrInvalidDefinition, approverUnavailableMessage))
 		return
 	}
 
@@ -346,6 +378,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 
 	if def.ChangeGuard != nil && store.WorkdirOSForHost(s.cfg, def.Workspace.Host) == store.WorkdirOSWindows {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: %s", chain.ErrInvalidDefinition, changeGuardWindowsMessage))
+		return
+	}
+
+	if def.Project != "" && !s.store.ProjectAllowed(def.Project) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: unknown project %q (declare it in projects)", chain.ErrInvalidDefinition, def.Project))
 		return
 	}
 
@@ -392,7 +429,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		in.Workspace = &ws
 		workspaceKey = store.ChainWorkspaceKey(ws.Host, ws.Workdir)
 	}
-	first, reject, err := chain.PlanStep(ctx, s.adm, def, in)
+	first, reject, err := chain.PlanStep(ctx, scan.admission(s.adm), def, in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -445,6 +482,7 @@ func (s *Server) handleListChains(w http.ResponseWriter, r *http.Request) {
 		IncludeCurrentStep: q.Get("include_current_step") == "true",
 		Scope:              q.Get("scope"),
 		Cursor:             q.Get("cursor"),
+		AwaitingApproval:   q.Get("awaiting_approval") == "true",
 	}
 	if v := strings.TrimSpace(q.Get("limit")); v != "" {
 		n, err := strconv.Atoi(v)
@@ -467,6 +505,7 @@ func (s *Server) handleListChains(w http.ResponseWriter, r *http.Request) {
 	for _, run := range page.Runs {
 		dto := toChainRunDTO(run)
 		dto.ChainDecisionStatus = page.Decisions[run.ID]
+		dto.PendingApproval = s.pendingApprovalDTO(run, page.Approvals[run.ID])
 		if view := page.CurrentSteps[run.ID]; view != nil {
 			step := toChainStepDTO(view)
 			dto.CurrentStep = &step
@@ -508,7 +547,22 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 		out.Run.Worktree = &WorktreeRefDTO{ID: a.ID, Path: a.Path, Branch: a.Branch, State: a.State}
 	}
 	out.Run.ChainDecisionStatus = outcome.ChainDecisionStatus
-	out.RoundLimit = outcome.RoundLimit
+	approvals, err := s.store.ListChainApprovals(ctx, run.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read approvals")
+		return
+	}
+	for _, a := range approvals {
+		out.Approvals = append(out.Approvals, ChainApprovalDTO{Gate: a.Gate, Seq: a.Seq, Round: a.Round, State: a.State,
+			Comment: a.Comment, DecidedBy: a.DecidedBy, RequestedAt: a.RequestedAt, DecidedAt: a.DecidedAt})
+	}
+	pending, err := s.store.GetPendingChainApproval(ctx, run)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read approvals")
+		return
+	}
+	out.Run.PendingApproval = s.pendingApprovalDTO(run, pending)
+	out.RoundLimit, out.SecretScan = outcome.RoundLimit, outcome.SecretScan
 	out.ResumedByRunIDs = outcome.ResumedByRunIDs
 	if run.ResumedFromRunID != "" {
 		if pv, err := s.store.GetChainResumeProvenance(ctx, run.ID); err == nil {
@@ -558,6 +612,10 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 			}
 		}
 		out.Steps = append(out.Steps, dto)
+	}
+	if out.ConvergenceChecks, err = s.store.ListChainConvergenceChecks(ctx, run.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read convergence checks")
+		return
 	}
 	info, err := s.store.DescribeHostGate(ctx, jobs)
 	if err != nil {

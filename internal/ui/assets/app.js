@@ -1561,6 +1561,12 @@ function formatTime(iso) {
     if (p === "/ui/agents") {
       return { name: "agents" };
     }
+    if (p === "/ui/approvals") {
+      return { name: "approvals" };
+    }
+    if (p === "/ui/usage") {
+      return { name: "usage" };
+    }
     return { name: "not-found", path: p };
   }
 
@@ -1634,6 +1640,12 @@ function formatTime(iso) {
           break;
         case "agents":
           await renderAgentVersions();
+          break;
+        case "approvals":
+          await renderApprovals();
+          break;
+        case "usage":
+          await renderUsageConsumption();
           break;
         default:
           dom.app.replaceChildren(
@@ -1998,6 +2010,44 @@ function formatTime(iso) {
     dom.app.replaceChildren.apply(dom.app, sections);
   }
 
+  function formatAge(seconds) {
+    const s = Math.max(0, Math.floor(Number(seconds) || 0));
+    const d = Math.floor(s / 86400);
+    const h = Math.floor(s / 3600) % 24;
+    const m = Math.floor(s / 60) % 60;
+    if (d > 0) return d + "d " + h + "h";
+    if (h > 0) return h + "h " + m + "m";
+    if (m > 0) return m + "m";
+    return s + "s";
+  }
+
+  // The creation time and age of a hold.
+  function heldTimeCell(h) {
+    return el("td", { className: "mono small muted" }, [
+      el("div", { text: formatTime(h.created_at) }),
+      el("div", { text: L("held.age", { age: formatAge(h.held_seconds) }) })
+    ]);
+  }
+
+  // What tells holds of the same title apart: parent, supersede key and cancel reason.
+  function heldContextNodes(h) {
+    const nodes = [];
+    if (h.parent_id) {
+      nodes.push(el("div", { className: "small" }, [
+        navLink("/ui/jobs/" + h.parent_id, function () {
+          return t("held.parent", { id: h.parent_id, status: jobStatusLabel(h.parent_status) });
+        })
+      ]));
+    }
+    if (h.supersede_key) {
+      nodes.push(el("div", { className: "small mono", text: L("held.supersedeKey", { key: h.supersede_key }) }));
+    }
+    if (h.cancel_reason) {
+      nodes.push(el("div", { className: "small muted", text: L("held.cancelReason", { reason: h.cancel_reason }) }));
+    }
+    return nodes;
+  }
+
   function buildHeldSummaryTable(items) {
     if (!items || items.length === 0) {
       return el("div", { className: "card empty-state", text: L("dashboard.noHeldJobs") });
@@ -2006,13 +2056,13 @@ function formatTime(iso) {
       const title = (h.payload && h.payload.title) ? h.payload.title : L("common.noTitle");
       return el("tr", null, [
         el("td", { className: "mono" }, [navLink("/ui/gate/held", h.id)]),
-        el("td", { text: title }),
+        el("td", null, [el("div", { text: title })].concat(heldContextNodes(h))),
         el("td", { text: h.pool || "-" }),
         el("td", null, [
           el("div", { text: h.reason || "-" }),
           workspaceConflictNode(h.workspace_conflict)
         ]),
-        el("td", { className: "mono small muted", text: formatTime(h.created_at) })
+        heldTimeCell(h)
       ]);
     });
     return el("div", { className: "table-wrap" }, [
@@ -2765,18 +2815,55 @@ function formatTime(iso) {
       if (run.decision_resumed_run_id) {
         nodes.push(el("p", null, chainRunLink(run.decision_resumed_run_id, L("chain.successor"))));
       }
+        const scan = detail.secret_scan;
+        if (!limit && scan) {
+          nodes.push(el("p", { text: L("chain.secretScan", {
+            repo: scan.repo, pr: scan.pr, blocked: scan.blocked_total
+          }) }));
+          nodes.push(el("ul", null, (scan.findings || []).map((f) => el("li", {
+            className: "mono",
+            text: [f.rule, f.source, f.name + ":" + f.line + ":" + f.column, f.commit, f.fingerprint].filter(Boolean).join(" ")
+          }))));
+          const gaps = (scan.incomplete || []).filter((g) => !g.allowed);
+          if (gaps.length) {
+            nodes.push(el("h3", { text: L("chain.secretGaps") }),
+              el("ul", null, gaps.map((g) => el("li", { className: "mono", text: g.kind + " scan-incomplete " + g.fingerprint }))));
+          }
+          nodes.push(el("p", null, el("code", { text: scan.show_command })));
+          if (run.decision === "pending") {
+            nodes.push(el("p", null, el("code", { text: scan.resume_command })), el("p", { text: scan.resume_guidance }));
+          }
+        }
       if (limit) {
         const noChange = limit.cause === "fix_no_change";
-        nodes.push(el("p", { text: noChange ? L("chain.fixNoChange", {
-          round: limit.fix_round ?? "-", seq: limit.seq,
-          sha: limit.fix_head_sha || "-", source: limit.fix_head_source || "-"
-        }) : L("chain.limit", {
-          step: limit.step || "-", seq: limit.seq, rounds: limit.rounds_completed ?? "-", max: limit.max_rounds
-        }) }));
+        const loop = limit.cause === "non_convergence" ? limit.convergence || {} : null;
+        if (loop) {
+          nodes.push(el("p", { text: L("chain.nonConvergence", { step: limit.step || "-", seq: limit.seq }) }));
+          if (loop.rule === "unresolved_streak") {
+            nodes.push(el("p", { text: L("chain.unresolvedStreak", {
+              ids: (loop.finding_ids || []).join(", "), count: loop.observed, threshold: loop.threshold
+            }) }));
+            if (loop.findings) {
+              nodes.push(el("ul", null, loop.findings.map((f) => el("li", { text: f.id + ": " + f.text }))));
+            }
+          } else if (loop.rule === "tree_repeat") {
+            nodes.push(el("p", { text: L("chain.treeRepeat", {
+              kind: loop.kind || "-", sha: loop.head_sha || "-", tree: loop.tree_sha || "-",
+              commit: loop.match?.commit || "-"
+            }) }));
+          }
+        } else {
+          nodes.push(el("p", { text: noChange ? L("chain.fixNoChange", {
+            round: limit.fix_round ?? "-", seq: limit.seq,
+            sha: limit.fix_head_sha || "-", source: limit.fix_head_source || "-"
+          }) : L("chain.limit", {
+            step: limit.step || "-", seq: limit.seq, rounds: limit.rounds_completed ?? "-", max: limit.max_rounds
+          }) }));
+        }
         if (limit.job_id) {
           nodes.push(el("p", null, navLink("/ui/jobs/" + limit.job_id, L("common.jobLabel", { id: limit.job_id }), "mono")));
         }
-        if (noChange && limit.review_job_id) {
+        if ((noChange || loop) && limit.review_job_id) {
           nodes.push(el("p", null, navLink("/ui/jobs/" + limit.review_job_id, L("chain.reviewBasis", { id: limit.review_job_id }), "mono")));
         }
         nodes.push(el("p", { text: L("chain.verdict", {
@@ -2943,13 +3030,30 @@ function formatTime(iso) {
       return "-";
     }
 
+    function buildUsageOverlapNode(o) {
+      if (!o || !o.overlapped) {
+        return null;
+      }
+      const parts = [el("span", { text: L("usage.overlapLabel") })];
+      (o.job_ids || []).forEach(function (id, i) {
+        parts.push(el("span", { text: i === 0 ? " " : ", " }));
+        parts.push(navLink("/ui/jobs/" + id, "#" + id, "mono"));
+      });
+      const more = o.job_count - (o.job_ids || []).length;
+      if (more > 0) {
+        parts.push(el("span", { text: L("usage.overlapMore", { count: more }) }));
+      }
+      return el("div", { className: "alert alert-warn" }, parts);
+    }
+
     function buildUsageDeltaNode(curJob) {
       const d = curJob.usage_delta;
       if (!d) {
         return "-";
       }
+      const overlap = buildUsageOverlapNode(d.overlap);
       if (d.reason) {
-        return el("span", {
+        const reasonNode = el("span", {
           className: "muted",
           text: function () {
             return t("usage.deltaUnavailable", {
@@ -2958,6 +3062,7 @@ function formatTime(iso) {
             });
           }
         });
+        return overlap ? el("div", null, [reasonNode, overlap]) : reasonNode;
       }
       const hasWeekly = d.weekly_used_pct !== null && d.weekly_used_pct !== undefined;
       const hasShort = d.short_used_pct !== null && d.short_used_pct !== undefined;
@@ -2966,10 +3071,10 @@ function formatTime(iso) {
           className: "mono",
           text: function () {
             const wText = hasWeekly
-              ? (String(d.weekly_used_pct) + "%")
+              ? (d.weekly_unchanged ? t("usage.unchanged") : String(d.weekly_used_pct) + "%")
               : t("usage.windowSkipped", { reason: usageReasonText(d.weekly_skip_reason) });
             const sText = hasShort
-              ? (String(d.short_used_pct) + "%")
+              ? (d.short_unchanged ? t("usage.unchanged") : String(d.short_used_pct) + "%")
               : t("usage.windowSkipped", { reason: usageReasonText(d.short_skip_reason) });
             return t("usage.deltaSummary", {
               weekly: wText,
@@ -2979,6 +3084,9 @@ function formatTime(iso) {
           }
         })
       ];
+      if (overlap) {
+        nodes.push(overlap);
+      }
       if (hasWeekly || hasShort) {
         nodes.push(el("div", { className: "muted small", text: L("usage.windowCaveat") }));
         if (d.granularity === "integer_percent") {
@@ -3808,14 +3916,14 @@ function formatTime(iso) {
             el("div", { text: title }),
             el("div", { className: "small muted mono", text: agentHost }),
             schedulingText(h.payload) ? el("div", { className: "small muted mono", text: schedulingText(h.payload) }) : null
-          ]),
+          ].concat(heldContextNodes(h))),
           el("td", { className: "mono small", text: poolsText }),
           el("td", null, [
             el("div", { text: h.reason || "-" }),
             workspaceConflictNode(h.workspace_conflict)
           ]),
           el("td", { className: "mono small", text: h.snapshot_summary || "-" }),
-          el("td", { className: "mono small muted", text: formatTime(h.created_at) }),
+          heldTimeCell(h),
           el("td", null, actionCellChildren)
         ]);
       });
@@ -4066,6 +4174,206 @@ function formatTime(iso) {
             el("th", { text: L("deliveries.columnUpdatedAt") }),
             el("th", { text: L("deliveries.columnAction") })
           ])
+        ]),
+        el("tbody", null, rows)
+      ])
+    ]);
+  }
+
+  // ==================== 9. Chain approvals (/ui/approvals) ====================
+  // Typed comments by "<run_id>:<seq>", so that a re-render keeps them.
+  const approvalDrafts = new Map();
+  // An older fetch never overwrites the list drawn by a newer one.
+  let approvalsRequested = 0;
+  let approvalsDrawn = 0;
+
+  // Drafts, cards and fetches of one credential must not be submitted under another.
+  function resetApprovals() {
+    approvalDrafts.clear();
+    approvalsDrawn = ++approvalsRequested;
+    if (location.pathname === "/ui/approvals") {
+      dom.app.replaceChildren();
+    }
+  }
+
+  // refresh keeps the current list on screen while the new one is fetched.
+  async function renderApprovals(refresh) {
+    const request = ++approvalsRequested;
+    if (!refresh) {
+      setLoading(L("approvals.title"));
+    }
+    const meta = await apiFetch("/meta");
+    const canApprove = meta.ok && ((meta.data && meta.data.scopes) || []).includes("approve");
+    const runs = [];
+    let cursor = "";
+    do {
+      const res = await apiFetch("/chains?awaiting_approval=true" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+      if (!res.ok) {
+        throw i18nError(errorMessageFromResp(res, "approvals.fetchFailed"));
+      }
+      runs.push.apply(runs, (res.data && res.data.runs) || []);
+      cursor = res.data && res.data.has_more ? res.data.next_cursor : "";
+    } while (cursor && runs.length < 500);
+    if (location.pathname !== "/ui/approvals" || request < approvalsDrawn) {
+      return;
+    }
+    approvalsDrawn = request;
+    const cards = runs.filter((run) => run.pending_approval).map((run) => approvalCard(run, canApprove));
+    dom.app.replaceChildren.apply(dom.app, [
+      el("div", { className: "page-header" }, [el("h1", { text: L("approvals.title") })])
+    ].concat(cards.length ? cards : [el("div", { className: "card empty-state", text: L("approvals.empty") })]));
+  }
+
+  function approvalCard(run, canApprove) {
+    const a = run.pending_approval;
+    const minutes = Math.floor((a.waiting_seconds || 0) / 60);
+    const lines = [
+      el("h2", { text: run.title }),
+      el("p", null, navLink("/ui/chains/" + encodeURIComponent(run.id), run.id, "mono")),
+      el("p", { text: L("approvals.gate", { gate: a.gate, seq: a.seq, round: a.round }) }),
+      el("p", { className: a.stalled ? "alert alert-error" : "muted", text: L(a.stalled ? "approvals.stalled" : "approvals.waiting", { minutes: minutes }) }),
+      el("p", { className: "mono", text: a.pr ? a.repo + "#" + a.pr + " @ " + a.reviewed_commit : ".qf-chain/" + run.id + "/design.md" }),
+      el("p", { text: L("approvals.verdict", { verdict: a.verdict || "" }) })
+    ];
+    if (!a.approver_available) {
+      lines.push(el("p", { className: "alert alert-error", text: L("approvals.noApprover") }));
+    }
+    if (canApprove) {
+      const draftKey = run.id + ":" + a.seq;
+      const comment = el("textarea", { rows: 3, "aria-label": L("approvals.comment"), placeholder: L("approvals.comment"),
+        value: approvalDrafts.get(draftKey) || "", onInput: () => approvalDrafts.set(draftKey, comment.value) });
+      const buttons = [];
+      const decide = async function (decision) {
+        if (decision === "reject" && !comment.value.trim()) {
+          showBanner("error", L("approvals.commentRequired"));
+          return;
+        }
+        if (decision === "reject" && !a.rework_available && !window.confirm(t("approvals.rejectStops"))) {
+          return;
+        }
+        buttons.forEach((b) => { b.disabled = true; });
+        try {
+          const res = await apiFetch("/chains/" + encodeURIComponent(run.id) + "/approval", {
+            method: "POST",
+            body: JSON.stringify({ seq: a.seq, decision: decision, comment: comment.value })
+          });
+          if (!res.ok) {
+            showBanner("error", errorMessageFromResp(res, "approvals.decideFailed"));
+            buttons.forEach((b) => { b.disabled = false; });
+            return;
+          }
+          approvalDrafts.delete(draftKey);
+          await renderApprovals(true);
+        } catch (_err) {
+          showBanner("error", L("approvals.decideFailed"));
+          buttons.forEach((b) => { b.disabled = false; });
+        }
+      };
+      buttons.push(el("button", { type: "button", className: "btn btn-primary btn-sm", text: L("approvals.approve"), onClick: () => decide("approve") }));
+      buttons.push(el("button", { type: "button", className: "btn btn-sm", text: L("approvals.reject"), onClick: () => decide("reject") }));
+      if (!a.rework_available) {
+        lines.push(el("p", { className: "alert alert-error", text: L("approvals.rejectStops") }));
+      }
+      lines.push(comment, el("div", { className: "btn-row" }, buttons));
+    } else {
+      lines.push(el("p", { className: "muted", text: L("approvals.needScope") }));
+    }
+    return el("div", { className: "card" }, lines);
+  }
+
+  // ==================== Usage consumption (/ui/usage) ====================
+  async function renderUsageConsumption() {
+    setLoading(L("consumption.title"));
+    const res = await apiFetch("/usage/consumption");
+    if (!res.ok) {
+      throw i18nError(errorMessageFromResp(res, "consumption.fetchFailed"));
+    }
+    const report = res.data || {};
+    const groups = report.groups || [];
+
+    const sections = [
+      el("div", { className: "page-header" }, [el("h1", { text: L("consumption.title") })]),
+      el("p", {
+        className: "muted small",
+        text: L("consumption.scanned", { scanned: report.scanned_done_jobs || 0, measured: report.measured_jobs || 0 })
+      }),
+      el("p", { className: "muted small", text: L("consumption.note") }),
+      el("p", { className: "muted small", text: L("usage.windowCaveat") })
+    ];
+    if (groups.length === 0) {
+      sections.push(el("div", { className: "card empty-state", text: L("consumption.empty") }));
+    }
+
+    const byPool = new Map();
+    for (const g of groups) {
+      if (!byPool.has(g.key.pool)) byPool.set(g.key.pool, []);
+      byPool.get(g.key.pool).push(g);
+    }
+    for (const [pool, rows] of byPool) {
+      sections.push(el("section", { className: "section" }, [
+        el("h2", { className: "section-title mono", text: pool || "-" }),
+        buildConsumptionTable(rows)
+      ]));
+    }
+    dom.app.replaceChildren.apply(dom.app, sections);
+  }
+
+  function buildConsumptionTable(groups) {
+    function statsCell(w) {
+      return el("td", {
+        className: "mono small",
+        text: function () {
+          if (w.status !== "ok") {
+            return t("consumption.insufficient", { count: w.sample_count });
+          }
+          return w.median + "% (" + w.min + "–" + w.max + "%)";
+        }
+      });
+    }
+    function countCell(w) {
+      const skipped = Object.keys(w.skipped || {}).sort().map(function (reason) {
+        return reason + " " + w.skipped[reason];
+      }).join(", ");
+      return el("td", {
+        className: "mono small",
+        text: function () {
+          const base = t("consumption.counts", { samples: w.sample_count, unchanged: w.unchanged_count });
+          return skipped ? base + " / " + t("consumption.skipped", { reasons: skipped }) : base;
+        }
+      });
+    }
+    const rows = groups.map(function (g) {
+      const x = g.excluded || {};
+      return el("tr", null, [
+        el("td", { text: g.key.step ? g.key.step : L("consumption.noStep") }),
+        el("td", { className: "mono small", text: g.key.agent || "-" }),
+        el("td", { className: "mono small", text: g.key.model || "-" }),
+        el("td", { className: "mono small", text: g.key.effort || "-" }),
+        statsCell(g.weekly),
+        countCell(g.weekly),
+        statsCell(g.short),
+        countCell(g.short),
+        el("td", {
+          className: "small",
+          text: L("consumption.excluded", {
+            retried: x.retried || 0,
+            notComparable: x.not_comparable || 0,
+            overlapped: x.overlapped || 0
+          })
+        })
+      ]);
+    });
+    const headers = [
+      L("consumption.columnStep"), L("consumption.columnAgent"), L("consumption.columnModel"),
+      L("consumption.columnEffort"), L("consumption.columnWeekly"), L("consumption.columnWeeklyCounts"),
+      L("consumption.columnShort"), L("consumption.columnShortCounts"), L("consumption.columnExcluded")
+    ];
+    return el("div", { className: "table-wrap" }, [
+      el("table", null, [
+        el("thead", null, [
+          el("tr", null, headers.map(function (label) {
+            return el("th", { text: label });
+          }))
         ]),
         el("tbody", null, rows)
       ])
@@ -4381,7 +4689,13 @@ function formatTime(iso) {
     // Read when about to display: the toggle may change while the worker is activating.
     isEnabled: function () { return notifyController.isEnabled(); },
     focus: function () { window.focus(); },
-    openJob: function (jobID) { navigate("/ui/jobs/" + jobID); }
+    openJob: function (jobID) { navigate("/ui/jobs/" + jobID); },
+    refreshApprovals: function () {
+      if (location.pathname !== "/ui/approvals" || !hasCredentialsConfigured()) return;
+      renderApprovals(true).catch(function () {
+        showBanner("error", L("approvals.fetchFailed"));
+      });
+    }
   });
 
   // The latest view of the notification toggle (docs/14); the Web Push view is added to
@@ -4492,6 +4806,9 @@ function formatTime(iso) {
     dom.authError.hidden = true;
     // The open stream belongs to the previous credentials.
     notifyController.stop();
+    if (noAuth ? !isNoAuthMode() : tokenValue !== getStoredToken()) {
+      resetApprovals();
+    }
     if (noAuth) {
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.setItem(AUTH_MODE_KEY, "none");
