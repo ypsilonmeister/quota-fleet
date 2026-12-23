@@ -77,7 +77,7 @@ func ValidateSupersede(p CreateJobParams) error {
 // must be the registered one.
 func MatchSupersedeKey(existing string, p CreateJobParams) error {
 	if existing != strings.TrimSpace(p.SupersedeKey) {
-		return fmt.Errorf("%w: request_id %s is registered with a different supersede_key", ErrConflict, p.RequestID)
+		return fmt.Errorf("%w: this request_id is registered with a different supersede_key", ErrConflict)
 	}
 	return nil
 }
@@ -143,8 +143,8 @@ func checkHeldBeforeCreate(ctx context.Context, conn *sql.Conn, p CreateJobParam
 		return err
 	}
 	if held.Payload.SupersedeKey != "" && held.Status != HeldStatusReleased {
-		return fmt.Errorf("%w: held job %s for request_id=%s is %s; release or cancel the hold",
-			ErrConflict, held.ID, held.RequestID, held.Status)
+		return fmt.Errorf("%w: held job %s for this request_id is %s; release or cancel the hold",
+			ErrConflict, held.ID, held.Status)
 	}
 	return nil
 }

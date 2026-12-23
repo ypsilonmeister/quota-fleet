@@ -150,7 +150,8 @@ var InspectColumns = map[string]map[string]string{
 		"default": "job_id expires_at created_at updated_at",
 		"match":   "claim_token holder",
 	}),
-	"meta": columnClasses(map[string]string{"match": "key value", "never": "updated_at"}),
+	"usage_intervals": columnClasses(map[string]string{"never": "job_id claim_nonce pool started_at ended_at"}),
+	"meta":            columnClasses(map[string]string{"match": "key value", "never": "updated_at"}),
 
 	// Paths, the repository and the endpoint of managed worktrees are not collected.
 	"worktree_allocations": columnClasses(map[string]string{"never": "id host endpoint_json root path repo_path branch " +
@@ -165,6 +166,10 @@ var InspectColumns = map[string]map[string]string{
 	"reconciler_dedup":       columnClasses(map[string]string{"never": "dedup_key first_seen_at last_reported_at count"}),
 	"push_subscriptions":     columnClasses(map[string]string{"never": "endpoint p256dh auth created_at user_agent token_id"}),
 	"push_deleted_endpoints": columnClasses(map[string]string{"never": "endpoint_hash deleted_at"}),
+	"secret_allowances":      columnClasses(map[string]string{"never": "fingerprint rule reason created_by created_at revoked_at"}),
+	"chain_secret_scans": columnClasses(map[string]string{"never": "run_id seq mode result incomplete_json base_sha " +
+		"head_sha blocked_total allowed_total scanned_at"}),
+	"chain_secret_findings": columnClasses(map[string]string{"never": "run_id seq ordinal rule source name commit_sha line col fingerprint"}),
 	"job_preconditions": columnClasses(map[string]string{"never": "job_id checks_json registrant uses_github state " +
 		"claim_token code reason generation failures observed_at next_attempt_at waiting_since waiting_generation " +
 		"checking_since reported_key"}),

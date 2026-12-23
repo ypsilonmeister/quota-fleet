@@ -179,3 +179,23 @@ func TestAPISupersedeReassignConflict(t *testing.T) {
 	}
 	assertAgentChangeCount(t, db, 0)
 }
+
+// #114 and #23 together: the secret scan covers supersede_key, and a rejected request
+// supersedes nothing.
+func TestAPISupersedeKeyIsSecretScanned(t *testing.T) {
+	e := newScanEnv(t, "", "")
+	value := dummyKey("key")
+	if status, body := e.post(t, "/jobs", "tok-alice", supersedeBody("old", "k")); status != http.StatusCreated {
+		t.Fatalf("old: %d %s", status, body)
+	}
+	before := e.rows(t)
+	status, body := e.post(t, "/jobs", "tok-alice", supersedeBody("new", value))
+	if status != http.StatusBadRequest || !strings.Contains(body, `"code":"secret_detected"`) ||
+		!strings.Contains(body, "supersede_key") || strings.Contains(body, value) {
+		t.Fatalf("%d %s", status, body)
+	}
+	if after := e.rows(t); after != before {
+		t.Errorf("rows changed: %v -> %v", before, after)
+	}
+	e.absent(t, value)
+}

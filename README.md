@@ -762,6 +762,7 @@ the missing control plane around them.
 - `docs/28-inspect-bundle.md` — `quota-fleet inspect` post-run inspection bundle
 - `docs/28-change-guard.md` — `change_guard`: allowed/forbidden paths and change-size limits checked against a saved base commit
 - `docs/23-usage-snapshot.md` — Schema v1 usage snapshot contract, validation CLI, and atomic deployment
+- `docs/28-secret-scan.md` — secret scan at registration and before publish (on by default: `secret_scan.mode`)
 - `docs/28-managed-worktrees.md` — fleet-allocated git worktrees (`worktree_spec.managed`) and their cleanup (off by default)
 
 ## License

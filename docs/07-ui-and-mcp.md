@@ -75,6 +75,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 - `multi_compared_to_actual` は上記の比較対象のうち健全な pace 候補が複数あった判定数。 `multi_different_from_actual` はその中で pace の提案と実選択が異なった件数。
 - `weekly_floored` と `short_floored` は、候補のうち少なくとも 1 プールが週次のしきい値（2%、有効な reserve が高ければその値）または 5 時間窓の 5% に達した判定数。同じ判定が両方に入ることがある。窓別の情報がない初期ログで floor に達した判定数は `unspecified_floor`。
 - `pools` の `eligible` は健全な pace 候補として現れた判定数。 `actual` と `shadow` は比較対象での実選択と shadow 選択の件数。 `multi_actual` と `multi_shadow` は、複数の健全な pace 候補があった比較対象に絞った選択件数。
+- `profiles` は時間割（`schedule`）を持つプールだけの内訳で、キーは `プール名/プロファイル名`（該当なしは `none`）。`eligible` はそのプロファイルで候補に現れた判定数、`weekly_floored` はそのうち当該プールが週次しきい値に達した数、`floor_changed` はそのうち静的な `reserve_percent` での結果と異なった数。母集団は全 `shadow_samples`（dry-run と enforce の両方）。該当がなければ `profiles` は省略する。
 
 ## 2. MCP（AI 向けの口）
 

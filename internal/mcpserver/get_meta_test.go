@@ -354,19 +354,19 @@ func TestGetMetaRealAPIFidelityAndCases(t *testing.T) {
 	}
 
 	srv := api.NewServer(st, api.Options{
-		InstanceID:       "mcp-meta-fidelity",
-		Hosts:            []string{"host-a"},
-		Agents:           []string{"claude", "codex"},
-		Pools:            cfg.Pools,
-		Config:           cfg,
+		InstanceID:        "mcp-meta-fidelity",
+		Hosts:             []string{"host-a"},
+		Agents:            []string{"claude", "codex"},
+		Pools:             cfg.Pools,
+		Config:            cfg,
 		GateMode:          config.GateModeEnforce,
 		SelectorMode:      config.SelectorModeRecord,
 		EvaluatorMode:     config.EvaluatorModeTypedOnly,
 		ReviewGateEnabled: true,
-		QuotaUsageFile:   usagePath,
-		QuotaUsageFormat: config.UsageFormatV1,
-		QuotaStaleAfter:  30 * time.Minute,
-		Logger:           log.New(io.Discard, "", 0),
+		QuotaUsageFile:    usagePath,
+		QuotaUsageFormat:  config.UsageFormatV1,
+		QuotaStaleAfter:   30 * time.Minute,
+		Logger:            log.New(io.Discard, "", 0),
 		Tokens: []config.APITokenConfig{
 			{Name: "viewer", Token: "tok-read", Scopes: []string{config.ScopeRead}},
 		},

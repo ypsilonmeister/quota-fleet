@@ -13,6 +13,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/admission"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/secretscan"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -37,12 +38,19 @@ type ChainDriverOptions struct {
 	StallAfter time.Duration
 	Now        func() time.Time
 	Logger     *log.Logger
+	// SecretScanner scans pull requests before publish (docs/28). Nil builds one from Config.
+	SecretScanner *secretscan.Scanner
 }
 
 // ChainDriver advances running chain runs from a periodic sweep (docs/22 §6). It is
 // deterministic code: it reads DB rows only (never worker files), decides with
 // chain.Decide, and writes each transition with Store.AdvanceChain in one transaction.
 type ChainDriver struct {
+	// The secret scan: its matcher, clock and merge limit (tests replace the last two).
+	scanner        *secretscan.Scanner
+	scanNow        func() time.Time
+	scanMergeLimit int
+
 	store          *store.Store
 	config         *config.Config
 	github         *githubPublishClient
@@ -84,6 +92,9 @@ func NewChainDriver(opts ChainDriverOptions) *ChainDriver {
 		chains = opts.Config.Chains
 	}
 	return &ChainDriver{
+		scanner:        opts.SecretScanner,
+		scanNow:        time.Now,
+		scanMergeLimit: scanMaxMergeFindings,
 		fixHeadSettle:  chains.EffectiveFixHeadSettle(),
 		fixHeadTimeout: chains.EffectiveFixHeadTimeout(),
 		store:          opts.Store,
@@ -280,7 +291,11 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 			ws := chain.ResolveWorkspace(def, alloc)
 			in.Workspace = &ws
 		}
-		w, reject, err := chain.PlanStep(ctx, d.adm, def, in)
+		adm := d.adm
+		if d.withholdDefinition(ctx, def) {
+			adm = adm.Withholding()
+		}
+		w, reject, err := chain.PlanStep(ctx, adm, def, in)
 		if err != nil {
 			return err
 		}
@@ -445,6 +460,7 @@ func chainNotificationMessage(n *store.ChainNotification) string {
 	var p struct {
 		Outcome       string                 `json:"outcome"`
 		RoundLimit    *store.ChainRoundLimit `json:"round_limit"`
+		SecretScan    *store.ChainSecretScan `json:"secret_scan"`
 		RunningJobID  *int64                 `json:"running_job_id"`
 		PublishMayRun bool                   `json:"publish_may_run"`
 		Title         string                 `json:"title"`
@@ -460,6 +476,9 @@ func chainNotificationMessage(n *store.ChainNotification) string {
 			p.Outcome = store.ChainOutcome(store.ChainRunStopped, p.StopReason)
 		}
 		if p.Outcome == "decision_required" {
+			if p.SecretScan != nil {
+				return secretStopMessage(n.RunID, p.Title, p.SecretScan)
+			}
 			if p.RoundLimit == nil {
 				return fmt.Sprintf("chain run %s (%q) 停止時点で判断待ち（詳細は不明）。現在の状態は quota-fleet chain show %s で確認してください。", n.RunID, p.Title, n.RunID)
 			}
@@ -492,6 +511,30 @@ func chainNotificationMessage(n *store.ChainNotification) string {
 		return fmt.Sprintf("chain run %s (%q) completed", n.RunID, p.Title)
 	}
 	return fmt.Sprintf("chain run %s: %s", n.RunID, n.Kind)
+}
+
+// secretStopMessage locates what stopped a publish without any matched text.
+func secretStopMessage(runID, title string, scan *store.ChainSecretScan) string {
+	const shown = 10
+	var m strings.Builder
+	fmt.Fprintf(&m, "chain run %s (%q) 停止時点で判断待ち。publish 前の機密文字列スキャン（%s#%d、base %s、head %s）。",
+		runID, title, scan.Repo, scan.PR, scan.BaseSHA, scan.HeadSHA)
+	if scan.BlockedTotal > 0 {
+		fmt.Fprintf(&m, "\n未許可の検出 %d 件", scan.BlockedTotal)
+		for _, f := range scan.Findings[:min(len(scan.Findings), shown)] {
+			fmt.Fprintf(&m, "\n- %s: %s %s:%d:%d %s（fingerprint %s）", f.Rule, f.Source, f.Name, f.Line, f.Column, f.Commit, f.Fingerprint)
+		}
+		if scan.BlockedTotal > shown {
+			m.WriteString("\n（残りは chain show で確認してください）")
+		}
+	}
+	for _, g := range scan.Incomplete {
+		if !g.Allowed {
+			fmt.Fprintf(&m, "\n検査できなかった範囲 %s（rule scan-incomplete、fingerprint %s）", g.Kind, g.Fingerprint)
+		}
+	}
+	fmt.Fprintf(&m, "\n現在の判断状態を確認: %s\n再開: %s\n%s", scan.ShowCommand, scan.ResumeCommand, scan.ResumeGuidance)
+	return m.String()
 }
 
 func writeNonConvergence(message *strings.Builder, limit *store.ChainRoundLimit, title string) {

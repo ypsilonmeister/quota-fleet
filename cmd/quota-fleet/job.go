@@ -206,6 +206,16 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	// keeps returning that job (review r1). The lookup uses the key store.CreateJob uses,
 	// the request_id as sent (review r2); a lookup error is reported, not skipped.
 	localCfg, _ := config.Load(cfgPath)
+	// docs/28: the same scan as POST /jobs, with the same resend rule.
+	if err := checkDirectSecrets(ctx, st, localCfg, params, stderr); err != nil {
+		if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
+			if !errors.Is(gerr, store.ErrNotFound) {
+				err = gerr
+			}
+			fmt.Fprintf(stderr, "job create failed: %v\n", err)
+			return 1
+		}
+	}
 	if err := store.ValidateWorkdir(store.WorkdirOSForHost(localCfg, host), workdir); err != nil {
 		if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
 			if !errors.Is(gerr, store.ErrNotFound) {
@@ -495,7 +505,15 @@ func runJobGet(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "job get failed: %v\n", err)
 		return 1
 	}
+	var overlap *store.UsageOverlap
+	if store.ComputeUsageDelta(job.UsageStart, job.UsageEnd) != nil {
+		if overlap, err = st.UsageOverlap(ctx, job); err != nil {
+			fmt.Fprintf(stderr, "job get failed: %v\n", err)
+			return 1
+		}
+	}
 	printJobDetails(stdout, job)
+	printUsageOverlap(stdout, overlap)
 	printWorkspaceBlocker(stdout, blocker)
 	return 0
 }
@@ -777,6 +795,21 @@ func printJobDetails(w io.Writer, j *store.Job) {
 	fmt.Fprintf(w, "updated_at:  %s\n", j.UpdatedAt.Format(time.RFC3339))
 }
 
+func printUsageOverlap(w io.Writer, o *store.UsageOverlap) {
+	if o == nil || !o.Overlapped {
+		return
+	}
+	ids := make([]string, len(o.JobIDs))
+	for i, id := range o.JobIDs {
+		ids[i] = "#" + strconv.FormatInt(id, 10)
+	}
+	line := strings.Join(ids, ", ")
+	if more := o.JobCount - len(o.JobIDs); more > 0 {
+		line += fmt.Sprintf(" (+%d more)", more)
+	}
+	fmt.Fprintf(w, "usage_overlap: %s\n", line)
+}
+
 func formatUsageMeasurementLine(m *store.UsageMeasurement) string {
 	parts := []string{
 		"pool=" + m.Pool,
@@ -831,6 +864,12 @@ func formatUsageDeltaLine(d *store.UsageDelta) string {
 	}
 	if d.Granularity != "" {
 		parts = append(parts, "granularity="+d.Granularity)
+	}
+	if d.WeeklyUnchanged {
+		parts = append(parts, "weekly_unchanged=true")
+	}
+	if d.ShortUnchanged {
+		parts = append(parts, "short_unchanged=true")
 	}
 	line := strings.Join(parts, " ")
 	if d.Granularity == "integer_percent" && (d.WeeklyUsedPct != nil || d.ShortUsedPct != nil) {

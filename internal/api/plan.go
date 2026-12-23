@@ -199,8 +199,8 @@ func (s *Server) executePlanDryRun(r *http.Request, historyLimit int, candidates
 			c.AltPools = alts
 
 			in := admission.DecideInput{
-				Policy:           policy,
-				Now:              pr.ObservedAt(),
+				Policy: policy,
+				Now:    pr.ObservedAt(),
 				Request: admission.Request{
 					Params: store.CreateJobParams{
 						Agent:     strings.TrimSpace(c.Agent),

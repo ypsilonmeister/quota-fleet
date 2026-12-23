@@ -131,6 +131,7 @@ type Config struct {
 	Selector            SelectorConfig         `yaml:"selector"`
 	Chains              ChainsConfig           `yaml:"chains"`
 	StateChecks         StateChecksConfig      `yaml:"state_checks"`
+	SecretScan          SecretScanConfig       `yaml:"secret_scan"`
 	Worktrees           WorktreesConfig        `yaml:"worktrees"`
 }
 
@@ -760,6 +761,7 @@ var sessionLogGlobRe = regexp.MustCompile(`^[A-Za-z0-9/._*?~-]+$`)
 type PoolConfig struct {
 	WeeklyHours             float64        `yaml:"weekly_hours"`
 	ReservePercent          float64        `yaml:"reserve_percent"`
+	Schedule                *PoolSchedule  `yaml:"schedule,omitempty"`
 	Cooldown                CooldownConfig `yaml:"cooldown"`
 	Requeue                 RequeueConfig  `yaml:"requeue"`
 	Provider                string         `yaml:"provider"`
@@ -885,6 +887,9 @@ func (c *Config) Validate() error {
 		errs = append(errs, err)
 	}
 	if err := c.validateStateChecks(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.validateSecretScan(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := c.validateRequeue(); err != nil {
@@ -1020,6 +1025,9 @@ func (c *Config) Validate() error {
 		}
 		if v := pool.ReservePercent; math.IsNaN(v) || v < 0 || v > 100 {
 			errs = append(errs, fmt.Errorf("pools.%s.reserve_percent must be between 0 and 100 (got %v)", name, v))
+		}
+		if pool.Schedule != nil {
+			errs = append(errs, pool.Schedule.validate("pools."+name+".schedule")...)
 		}
 		if strings.ContainsAny(pool.UsagePlugin, "\x00\r\n") {
 			errs = append(errs, fmt.Errorf("pools.%s.usage_plugin must not contain NUL or newline characters", name))

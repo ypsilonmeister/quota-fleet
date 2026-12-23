@@ -456,7 +456,8 @@ func (g *GateChecker) tryReleaseHeld(
 		return res, err
 	}
 	if out.SupersededReason != "" {
-		g.logger.Printf("gate release: held %s cancelled, %s", held.ID, out.SupersededReason)
+		// The reason quotes the request_id and key, which stay out of the log (docs/28).
+		g.logger.Printf("gate release: held %s cancelled, superseded by a newer registration", held.ID)
 		return &ReleaseResult{
 			Held:         out.Held,
 			Released:     false,

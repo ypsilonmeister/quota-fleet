@@ -26,6 +26,13 @@ All other `POST` routes in quota-fleet require `register`, `worker`, or `operate
 - Effort host CLI probes are skipped; candidates with non-empty `effort` include `effort_host_probe_skipped` in `candidates[].uncertainties`.
 - Static model launch lineage checks (`adapter.CheckModelLaunch(cfg, job)`) do execute, matching `POST /jobs`.
 
+## Pace of scheduled pools
+
+For a pool with a reserve `schedule` (see [03-quota-gate](03-quota-gate.md)),
+`facts.pools[].pace` adds `profile` (`none` when nothing matches) and
+`reserve_percent`, which is present even when it is `0`. Both are omitted for
+pools without a schedule.
+
 ## Cooldown Semantics: `facts.pools` vs `candidates`
 
 - **`facts.pools` and `facts.items` (`explainRead`)** evaluate with `PreserveCooldown: true`, reflecting persisted cooldown rows that remain active at `observed_at` (`cleared_at IS NULL` and `observed_at < active_until`) until a live path persists recovery. If the current usage snapshot satisfies `quota.SnapshotRecovered` for an active cooldown, the pool reports `cooldown.recovery_pending: true` and top-level `uncertainties` includes `cooldown_recovery_pending`. Expired uncleared cooldown rows are ignored and do not emit `cooldown_recovery_pending`.
@@ -40,7 +47,7 @@ All other `POST` routes in quota-fleet require `register`, `worker`, or `operate
 - **`execution_seconds`**: `end - claimed_at`, where `end` is `jobs.completed_at` (set once by `completeTx`, never overwritten by `MarkDelivered`), falling back for pre-migration rows only to a valid `usage_end.MeasuredAt` matching the claim nonce. `jobs.updated_at` is never used.
 - **`queue_wait_seconds`**: `claimed_at - queued_at`, where `queued_at` is the earliest `signal_outbox` row for the job with `event='queued' AND src IN ('create', 'promote')`. This covers both direct `queued` jobs (including children whose parent was already `done`) and promoted waiting children.
 - **Sample threshold**: `>= 3` returns `status: "ok"` with `min`/`p25`/`median`/`p75`/`max`; `1..2` returns `insufficient_history` with `null` stats; `0` returns `unmeasurable`.
-- **`usage_consumption` (#108)**: uses `store.ComputeUsageDelta`, respects per-window skip reasons, and conservatively excludes any job whose wide interval `[min(claimed_at, usage_start), max(completed_at, usage_end)]` overlaps another job on the same pool. Status is `ok` only when at least 3 non-overlapping comparable samples exist for a window.
+- **`usage_consumption` (#108)**: uses the same overlap detection and sample selection as `GET /usage/consumption` ([docs/29](29-usage-consumption.md)). A job is left out if it was retried or its delta is not comparable (both counted in `non_comparable_count`), or if it overlaps another job on the same pool (`overlap_excluded_count`). Windows whose remaining value did not change are not samples. Status is `ok` only when at least 3 comparable samples exist for a window.
 
 ## Input Validation & Errors
 

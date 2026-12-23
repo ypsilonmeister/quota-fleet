@@ -353,7 +353,8 @@ func (b *builder) configFile() map[string]any {
 	for _, name := range slices.Sorted(maps.Keys(pools)) {
 		if p, ok := cfg.Pools[name]; ok {
 			poolViews[b.mask(name)] = map[string]any{"reserve_percent": p.ReservePercent, "short_window": p.ShortWindow,
-				"unmeasured": p.Unmeasured, "weekly_hours": p.WeeklyHours}
+				"unmeasured": p.Unmeasured, "weekly_hours": p.WeeklyHours,
+				"scheduled": p.Schedule != nil}
 		}
 	}
 	q, ev := cfg.Quota, cfg.Evaluator

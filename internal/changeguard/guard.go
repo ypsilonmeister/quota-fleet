@@ -40,7 +40,8 @@ func Parse(raw []byte) (*Guard, error) {
 	return g, nil
 }
 
-// UnmarshalJSON applies the rules of Parse wherever a Guard is decoded.
+// UnmarshalJSON applies the rules of Parse wherever a Guard is decoded. Its errors quote no
+// part of the input but the defined keys, so a secret sent by mistake is not echoed.
 func (g *Guard) UnmarshalJSON(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
@@ -56,12 +57,17 @@ func (g *Guard) UnmarshalJSON(raw []byte) error {
 		}
 		key, _ := t.(string)
 		if seen[key] {
-			return fmt.Errorf("%w: duplicate key %q", ErrInvalid, key)
+			return fmt.Errorf("%w: duplicate key", ErrInvalid)
 		}
 		seen[key] = true
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
 			return fmt.Errorf("%w: not valid JSON", ErrInvalid)
+		}
+		switch key {
+		case "allowed_paths", "forbidden_paths", "max_files_changed", "max_diff_lines":
+		default:
+			return fmt.Errorf("%w: unknown key (allowed: allowed_paths, forbidden_paths, max_files_changed, max_diff_lines)", ErrInvalid)
 		}
 		if string(bytes.TrimSpace(v)) == "null" {
 			return fmt.Errorf("%w: %s must not be null", ErrInvalid, key)
@@ -75,8 +81,6 @@ func (g *Guard) UnmarshalJSON(raw []byte) error {
 			out.MaxFilesChanged, err = parseLimit(key, v)
 		case "max_diff_lines":
 			out.MaxDiffLines, err = parseLimit(key, v)
-		default:
-			return fmt.Errorf("%w: unknown key %q", ErrInvalid, key)
 		}
 		if err != nil {
 			return err
@@ -112,12 +116,12 @@ func parsePatterns(key string, raw []byte, total *int) ([]string, error) {
 		return nil, fmt.Errorf("%w: %s needs 1 to %d patterns", ErrInvalid, key, maxPatterns)
 	}
 	out := make([]string, 0, len(items))
-	for _, p := range items {
+	for i, p := range items {
 		if p == nil {
 			return nil, fmt.Errorf("%w: %s must be an array of strings", ErrInvalid, key)
 		}
 		if err := validatePattern(*p); err != nil {
-			return nil, fmt.Errorf("%w: %s %q: %v", ErrInvalid, key, *p, err)
+			return nil, fmt.Errorf("%w: %s[%d]: %v", ErrInvalid, key, i, err)
 		}
 		*total += len(*p)
 		out = append(out, *p)

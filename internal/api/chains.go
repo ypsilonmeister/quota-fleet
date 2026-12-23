@@ -173,6 +173,7 @@ type ChainNotificationDTO struct {
 // ChainDetailResponse is returned by GET /chains/{id} and POST /chains.
 type ChainDetailResponse struct {
 	RoundLimit    *store.ChainRoundLimit `json:"round_limit,omitempty"`
+	SecretScan    *store.ChainSecretScan `json:"secret_scan,omitempty"`
 	Run           *ChainRunDTO           `json:"run"`
 	Steps         []ChainStepDTO         `json:"steps"`
 	Notifications []ChainNotificationDTO `json:"notifications"`
@@ -266,6 +267,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: definition exceeds %d bytes or could not be read", chain.ErrInvalidDefinition, chain.MaxDefinitionBytes))
 		return
 	}
+	scan, ok := s.scanRegistration(w, r, body, &chain.Definition{})
+	if !ok {
+		return
+	}
+	w = scan
 	def, err := chain.ParseDefinition(body, s.chainMaxRoundsCap(), s.cfg.V2StateChecksEnabled())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -316,7 +322,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	}
 	if existing, err := s.store.GetChainRunByRequestID(ctx, def.RequestID); err == nil {
 		if existing.ResumedFromRunID != "" || existing.DefinitionHash != defHash || existing.Owner != owner || existing.DefinitionVersion != def.EffectiveVersion() {
-			writeError(w, http.StatusConflict, fmt.Sprintf("%v: chain request_id %s already registered with a different definition or owner", store.ErrConflict, def.RequestID))
+			writeError(w, http.StatusConflict, fmt.Sprintf("%v: this request_id is already registered with a different definition or owner (run %s)", store.ErrConflict, existing.ID))
 			return
 		}
 		s.writeChainDetail(w, r, existing.ID, http.StatusOK, boolPtr(false))
@@ -325,6 +331,13 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	// Before GitHub, a hold or a run: a secret is rejected (docs/28).
+	if scan.blocked {
+		scan.reject()
+		return
+	}
+	scan.pass()
 
 	// Issue #34: every step runs in workspace.workdir, so it is checked once here, before
 	// any run, hold or job is created. It comes after the request_id lookup so a resend of
@@ -384,7 +397,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		in.Workspace = &ws
 		workspaceKey = store.ChainWorkspaceKey(ws.Host, ws.Workdir)
 	}
-	first, reject, err := chain.PlanStep(ctx, s.adm, def, in)
+	first, reject, err := chain.PlanStep(ctx, scan.admission(s.adm), def, in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -497,7 +510,7 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 		out.Run.Worktree = &WorktreeRefDTO{ID: a.ID, Path: a.Path, Branch: a.Branch, State: a.State}
 	}
 	out.Run.ChainDecisionStatus = outcome.ChainDecisionStatus
-	out.RoundLimit = outcome.RoundLimit
+	out.RoundLimit, out.SecretScan = outcome.RoundLimit, outcome.SecretScan
 	out.ResumedByRunIDs = outcome.ResumedByRunIDs
 	if run.ResumedFromRunID != "" {
 		if pv, err := s.store.GetChainResumeProvenance(ctx, run.ID); err == nil {

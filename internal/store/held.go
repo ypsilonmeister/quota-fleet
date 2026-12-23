@@ -81,7 +81,7 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 			if err := matchRegisteredSupersedeKey(ctx, conn, job.RequestID, payload); err != nil {
 				return err
 			}
-			return fmt.Errorf("%w: request_id=%s", ErrJobAlreadyExists, reqID)
+			return fmt.Errorf("%w: this request_id (job #%d)", ErrJobAlreadyExists, job.ID)
 		} else if !errors.Is(err, ErrNotFound) {
 			return err
 		}
@@ -98,10 +98,10 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 				created = false
 				return nil
 			case HeldStatusReleased:
-				return fmt.Errorf("%w: request_id=%s already released", ErrJobAlreadyExists, reqID)
+				return fmt.Errorf("%w: this request_id (held job %s already released)", ErrJobAlreadyExists, existing.ID)
 			default:
 				result = existing
-				return fmt.Errorf("%w: held job %s for request_id=%s is %s", ErrConflict, existing.ID, reqID, existing.Status)
+				return fmt.Errorf("%w: held job %s for this request_id is %s", ErrConflict, existing.ID, existing.Status)
 			}
 		}
 		if !errors.Is(err, ErrNotFound) {

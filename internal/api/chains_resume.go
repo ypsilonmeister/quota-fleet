@@ -16,6 +16,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/jsonsafe"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -83,10 +84,15 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		writeResumeError(w, http.StatusBadRequest, "invalid_request", "could not read the request body", nil)
 		return
 	}
+	scan, ok := s.scanRegistration(w, r, body, &req)
+	if !ok {
+		return
+	}
+	w = scan
 	dec := json.NewDecoder(strings.NewReader(string(body)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeResumeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("invalid JSON body: %v", err), nil)
+		writeResumeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+jsonsafe.Describe(err, body, &ChainResumeRequest{}), nil)
 		return
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -149,7 +155,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	// Idempotent resend: answered before any external verification.
 	if existing, err := s.store.GetChainRunByRequestID(ctx, req.RequestID); err == nil {
 		if existing.ResumedFromRunID != srcRun.ID || existing.ResumeRequestHash != reqHash || existing.Owner != p.name {
-			writeResumeError(w, http.StatusConflict, "request_id_conflict", fmt.Sprintf("request_id %s is already used by another request", req.RequestID), nil)
+			writeResumeError(w, http.StatusConflict, "request_id_conflict", fmt.Sprintf("this request_id is already used by another request (run %s)", existing.ID), nil)
 			return
 		}
 		s.writeChainDetail(w, r, existing.ID, http.StatusOK, boolPtr(false))
@@ -158,6 +164,12 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	if scan.blocked {
+		scan.reject()
+		return
+	}
+	scan.pass()
 
 	// Read before the checkpoint and the checkout: the commit rejects the resume when chain
 	// work happened in this workspace after this point.
@@ -314,7 +326,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	case store.ChainStepDesignFix:
 		in.PrevRound = plan.Checkpoint.Round
 	}
-	first, reject, err := chain.PlanStep(ctx, s.adm, def, in)
+	first, reject, err := chain.PlanStep(ctx, scan.admission(s.adm), def, in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
