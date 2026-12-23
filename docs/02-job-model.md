@@ -70,6 +70,15 @@ A job or chain run with `worktree_spec.managed: true` gets a fleet-allocated
 git worktree ([docs/28](28-managed-worktrees.md)). Its workspace hold uses the
 allocation's branch, and external API workers cannot claim it.
 
+### Change guard
+
+A job may declare `change_guard` to bound the paths and the size of its changes.
+Serve saves the checkout's HEAD before the first launch and, when the agent exits,
+compares the commits, index, worktree and untracked files with it. A violation or
+an inspection that cannot run fails the job, and a guarded job cannot move to
+`done` without a pass of its current claim. It is a check at completion, not a
+sandbox. See [docs/28-change-guard.md](28-change-guard.md).
+
 ## Chains
 
 - A job may name a `parent_id`. Children wait until the parent completes.

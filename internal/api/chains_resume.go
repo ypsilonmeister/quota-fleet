@@ -204,6 +204,10 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		s.writePlanError(w, err)
 		return
 	}
+	guardBase, ok := s.resumeGuardBase(ctx, w, def, src.Run.ID)
+	if !ok {
+		return
+	}
 	// The grant is checked against the current token scopes and App installation.
 	if refusal := s.publishRefusal(p.name); refusal != "" {
 		writeResumeError(w, http.StatusForbidden, "forbidden", refusal, nil)
@@ -261,6 +265,12 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !s.verifyResumeWorkdirRepo(ctx, w, fa, def, plan.EntryStep) {
+		return
+	}
+
+	// plan.EntryStep is final here: a reverify above may have moved a fix to review.
+	if guardBase != nil && plan.EntryStep == store.ChainStepReview &&
+		!s.verifyResumeChangeGuard(ctx, w, fa, def, guardBase, location.Branch, pr.Head) {
 		return
 	}
 

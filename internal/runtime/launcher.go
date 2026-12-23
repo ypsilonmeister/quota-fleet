@@ -177,26 +177,15 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			if ctx.Err() != nil {
 				return launched
 			}
-			repair := errors.Is(err, adapter.ErrPreparationRepair)
-			if retry && (repair || errors.Is(err, adapter.ErrPreparationUnconfirmed)) {
-				// Windows worktrees and owner fix-up require inspection after an
-				// interrupted command. Linux worktrees use a worker-side lock.
-				repair = repair || l.store.PreparationNeedsInspection(job)
-				if _, retryErr := l.store.RetryPreparation(ctx, job, repair, adapter.PreparationReason(err)); retryErr != nil {
-					l.logger.Printf("launcher hold job #%d: %v", job.ID, retryErr)
-				}
-				if l.probeHost != nil {
-					l.probeHost(job.Host)
-				}
-				continue
+			l.preparationFailed(ctx, job, err)
+			continue
+		}
+		// docs/28-change-guard.md: the base is fixed before any agent can run.
+		if err := l.ensureChangeBase(ctx, job); err != nil {
+			if ctx.Err() != nil {
+				return launched
 			}
-
-			reason := fmt.Sprintf("prepare workdir failed: %v", err)
-			if _, ferr := l.store.Fail(ctx, job.ID, job.ClaimedBy, reason); ferr != nil {
-				l.logger.Printf("launcher fail job #%d after prepare error: %v", job.ID, ferr)
-			} else {
-				l.logger.Printf("launcher failed job #%d: %s", job.ID, reason)
-			}
+			l.changeBaseFailed(ctx, job, err)
 			continue
 		}
 
@@ -322,6 +311,35 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 		if note := info.Meta[adapter.LaunchMetaSandboxNote]; note != "" {
 			l.logger.Printf("WARNING: launcher job #%d (agent=%s host=%s): %s", job.ID, job.Agent, job.Host, note)
 		}
+	}
+}
+
+// preparationFailed retries an unconfirmed preparation when prepare_retry allows it and
+// fails the job otherwise.
+func (l *Launcher) preparationFailed(ctx context.Context, job *store.Job, err error) {
+	repair := errors.Is(err, adapter.ErrPreparationRepair)
+	// A managed worktree is retried regardless of prepare_retry (docs/28).
+	retry := l.store.PrepareRetryEnabled() || job.WorktreeAllocationID != ""
+	if retry && (repair || errors.Is(err, adapter.ErrPreparationUnconfirmed)) {
+		// Windows worktrees and owner fix-up require inspection after an
+		// interrupted command. Linux worktrees use a worker-side lock.
+		repair = repair || l.store.PreparationNeedsInspection(job)
+		if _, retryErr := l.store.RetryPreparation(ctx, job, repair, adapter.PreparationReason(err)); retryErr != nil {
+			l.logger.Printf("launcher hold job #%d: %v", job.ID, retryErr)
+		}
+		if l.probeHost != nil {
+			l.probeHost(job.Host)
+		}
+		return
+	}
+	l.failUnlaunched(ctx, job, fmt.Sprintf("prepare workdir failed: %v", err))
+}
+
+func (l *Launcher) failUnlaunched(ctx context.Context, job *store.Job, reason string) {
+	if _, err := l.store.Fail(ctx, job.ID, job.ClaimedBy, reason); err != nil {
+		l.logger.Printf("launcher fail job #%d before launch: %v", job.ID, err)
+	} else {
+		l.logger.Printf("launcher failed job #%d: %s", job.ID, reason)
 	}
 }
 

@@ -69,6 +69,7 @@ type JobDTO struct {
 
 	// StateCheckEvidence is set only on GET /jobs/{id} for an allowed token (docs/25).
 	StateCheckEvidence []json.RawMessage `json:"state_check_evidence,omitempty"`
+	ChangeGuard        *changeGuardDTO   `json:"change_guard,omitempty"`
 	// Precondition summarises the launch preconditions on GET /jobs/{id} (docs/28); the
 	// evidence is set only for an allowed token.
 	Precondition         *preconditionDTO  `json:"precondition,omitempty"`
@@ -200,6 +201,8 @@ func cloneWorktreeSpec(spec *store.WorktreeSpec) *store.WorktreeSpec {
 type CreateJobRequest struct {
 	// StateChecks are optional GitHub state conditions (docs/25), parsed strictly.
 	StateChecks json.RawMessage `json:"state_checks,omitempty"`
+	// ChangeGuard bounds what the job may change (docs/28-change-guard.md).
+	ChangeGuard json.RawMessage `json:"change_guard,omitempty"`
 	// Preconditions are optional launch conditions (docs/28), parsed strictly.
 	Preconditions json.RawMessage `json:"preconditions,omitempty"`
 

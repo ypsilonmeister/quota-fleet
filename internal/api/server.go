@@ -597,6 +597,10 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		}
 		admReq.Params.Preconditions, admReq.Params.PreconditionBy = preconditions, createdBy
 	}
+	if admReq.Params.ChangeGuard, err = parseJobChangeGuard(body, req.ChangeGuard); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if strings.TrimSpace(req.RequestID) != "" {
 		repos, err := s.existingStateRepos(r.Context(), req.RequestID, strings.TrimSpace(req.RequestID))
 		if err != nil {
@@ -614,7 +618,12 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	// a resend that main answers from an existing row keeps the idempotent result of docs/02
 	// (review r1/r2), even when that row was registered before the rule existed.
 	var deferredWorkdirErr error
-	if werr := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, req.Host), req.Workdir); werr != nil {
+	hostOS := store.WorkdirOSForHost(s.cfg, req.Host)
+	werr := store.ValidateWorkdir(hostOS, req.Workdir)
+	if werr == nil && admReq.Params.ChangeGuard != nil && hostOS == store.WorkdirOSWindows {
+		werr = errors.New(changeGuardWindowsMessage)
+	}
+	if werr != nil {
 		match, err := s.existingRequestMatch(r.Context(), req.RequestID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -909,6 +918,10 @@ func (s *Server) writeCreatedJob(w http.ResponseWriter, ctx context.Context, job
 	}
 	dto := toJobDTO(job)
 	dto.WorkspaceConflict = blocker
+	if err := s.addChangeGuard(ctx, dto, job.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -1297,6 +1310,10 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.addPrecondition(r, dto, job.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.addChangeGuard(r.Context(), dto, job.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

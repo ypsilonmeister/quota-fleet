@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/changeguard"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
@@ -103,6 +104,8 @@ type Definition struct {
 	Steps              Steps     `json:"steps"`
 	// StateTarget is optional (docs/25); omitted it leaves the canonical form unchanged.
 	StateTarget *StateTarget `json:"state_target,omitempty"`
+	// ChangeGuard bounds every job step (docs/28-change-guard.md).
+	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
 }
 
 // Step returns the template for a step name.
@@ -149,6 +152,7 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 		StopFix json.RawMessage            `json:"stop_on_unchanged_fix"`
 		Repo    json.RawMessage            `json:"publish_repo"`
 		Steps   map[string]json.RawMessage `json:"steps"`
+		Guard   json.RawMessage            `json:"change_guard"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, ErrInvalidDefinition
@@ -192,7 +196,11 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 	}
 	// The struct decoder merges repeated objects, while a map keeps only
 	// the last value. Check the original keys before trusting the action.
-	if stateful || preconditioned || d.Version == 2 {
+	// The struct decoder accepts null for a pointer, so the guard is checked here.
+	if len(wire.Guard) != 0 && d.ChangeGuard == nil {
+		return nil, fmt.Errorf("%w: change_guard must be an object", ErrInvalidDefinition)
+	}
+	if stateful || preconditioned || d.Version == 2 || len(wire.Guard) != 0 {
 		if err := statecheck.RejectDuplicateKeys(raw); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
 		}
@@ -715,6 +723,7 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		StateCheckBy:       checkBy,
 		Preconditions:      preconditions,
 		PreconditionBy:     preconditionBy,
+		ChangeGuard:        d.ChangeGuard,
 	}, nil
 }
 
