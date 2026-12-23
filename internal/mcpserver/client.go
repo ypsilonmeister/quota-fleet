@@ -1060,6 +1060,7 @@ type CreateJobInput struct {
 	SessionID          string        `json:"session_id,omitempty" jsonschema:"Session identifier"`
 	Effort             string        `json:"effort,omitempty" jsonschema:"Optional reasoning effort: low, medium, high, xhigh or max (claude), plus ultra and persistent (codex). Supported for agents codex and claude only; rejected for agy (effort is part of its model ID) and for other agents. Omit for the agent default."`
 	OnRateLimit        string        `json:"on_rate_limit,omitempty" jsonschema:"Optional rate-limit policy: requeue or fail. fail never requeues this job after a 429/usage limit; requeue opts it in (also for a chain publish step). Omit for the fleet.yaml default (quota.requeue)."`
+	Project            string        `json:"project,omitempty" jsonschema:"Project the quota consumption is attributed to; must be declared in projects. Omit to inherit the parent job's project. Per-project weekly caps apply only to jobs with a project."`
 	SupersedeKey       string        `json:"supersede_key,omitempty" jsonschema:"Optional key, e.g. owner/repo#42/publish. Registering it cancels the older held, queued and waiting registrations with the same key; claimed jobs are not touched. Use one key for the same role across rounds."`
 }
 

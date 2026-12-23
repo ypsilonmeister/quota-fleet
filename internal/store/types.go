@@ -131,6 +131,8 @@ type Job struct {
 	// Effort is the per-job reasoning effort (docs/21). Empty means the agent's default.
 	Effort string
 
+	// Project is what the job's quota consumption is attributed to (docs/29).
+	Project string
 	// AdmissionRequest is nil for jobs registered without admission or before it was
 	// recorded (docs/29).
 	AdmissionRequest *AdmissionRequest `json:"-"`
@@ -278,6 +280,8 @@ type CreateJobParams struct {
 	// ChangeGuard bounds what the job may change (docs/28-change-guard.md).
 	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
 
+	// Project is what the job's quota consumption is attributed to (docs/29).
+	Project string `json:"project,omitempty"`
 	// SupersedeKey cancels the older unstarted registrations of the same key (docs/20).
 	SupersedeKey string `json:"supersede_key,omitempty"`
 	// SupersedeOwnOnly limits that to registrations of CreatedBy. The API sets it for a

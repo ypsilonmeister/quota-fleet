@@ -23,6 +23,7 @@ import (
 // ChainRunDTO is a chain run.
 type ChainRunDTO struct {
 	store.ChainDecisionStatus
+	Project           string        `json:"project,omitempty"`
 	Outcome           string        `json:"outcome"`
 	CurrentStep       *ChainStepDTO `json:"current_step,omitempty"`
 	ID                string        `json:"id"`
@@ -59,7 +60,12 @@ func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
 	if r.WorktreeAllocationID != "" {
 		worktree = &WorktreeRefDTO{ID: r.WorktreeAllocationID}
 	}
+	project := ""
+	if def, err := chain.DecodeStored(r.DefinitionJSON); err == nil {
+		project = def.Project
+	}
 	return &ChainRunDTO{
+		Project:  project,
 		Worktree: worktree,
 		ID:       r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
 		DefinitionHash: r.DefinitionHash, DefinitionVersion: r.DefinitionVersion,
@@ -366,6 +372,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 
 	if def.ChangeGuard != nil && store.WorkdirOSForHost(s.cfg, def.Workspace.Host) == store.WorkdirOSWindows {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: %s", chain.ErrInvalidDefinition, changeGuardWindowsMessage))
+		return
+	}
+
+	if _, declared := s.store.Projects()[def.Project]; def.Project != "" && !declared {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: unknown project %q (declare it in projects)", chain.ErrInvalidDefinition, def.Project))
 		return
 	}
 

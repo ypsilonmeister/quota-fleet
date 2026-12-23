@@ -362,7 +362,7 @@ func (r explainRead) release(d *ExplainSubject, h *HeldJob) error {
 		addExplain(&d.Unknowns, "release", "held_auto_release_unknown", "unknown", e)
 	}
 
-	eval, err := r.quotaGate(d, h.Pool, h.AltPools, true, enabled)
+	eval, err := r.quotaGate(d, h.Pool, h.AltPools, true, enabled, h.Payload.Project)
 	if err != nil {
 		return err
 	}

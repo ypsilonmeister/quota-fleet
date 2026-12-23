@@ -55,6 +55,7 @@ def main():
                         help="stop (or only record) a review/fix loop that does not converge")
     parser.add_argument("--change-guard", type=Path, metavar="FILE",
                         help="JSON object bounding what the chain may change (docs/28-change-guard.md)")
+    parser.add_argument("--project", help="project for quota attribution and caps (docs/29)")
     parser.add_argument("--approve-design", action="store_true", help="a person approves the design before implement (docs/29)")
     parser.add_argument("--approve-publish", action="store_true", help="a person approves the reviewed head before publish (docs/29)")
     parser.add_argument("--render-only", action="store_true")
@@ -177,6 +178,8 @@ def main():
         definition["workspace"]["worktree_spec"]["managed"] = True
     if args.state_checks:
         definition["state_target"] = {"repo": repo, "branch": args.branch}
+    if args.project:
+        definition["project"] = args.project
     if args.change_guard:
         try:
             guard = json.loads(args.change_guard.read_text(encoding="utf-8"))

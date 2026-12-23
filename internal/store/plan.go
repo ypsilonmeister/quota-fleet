@@ -44,6 +44,7 @@ type PlanMode struct {
 	StaleAfterSeconds int64  `json:"stale_after_seconds"`
 	AutoRelease       string `json:"auto_release"`
 	MaxClaimed        int    `json:"max_claimed"`
+	ProjectBudgetMode string `json:"project_budget_mode"`
 }
 
 // PlanFacts contains observed state and deterministic blockers from the single read snapshot.
@@ -218,6 +219,7 @@ type PlanCandidateInput struct {
 	Host      string   `json:"host"`
 	ParentID  *int64   `json:"parent_id"`
 	SessionID string   `json:"session_id"`
+	Project   string   `json:"project,omitempty"`
 }
 
 type PlanCandidateResult struct {
@@ -425,6 +427,15 @@ func (r *PlanReader) Cooldowns(evalOpts *quota.EvalOptions) error {
 }
 
 // ActivePoolLoads computes active pool loads strictly from planTx using the fixed observedAt and modes.
+// ReachedBudgets reads the budget blocks of project from the plan's read transaction.
+func (r *PlanReader) ReachedBudgets(project string) (map[string]quota.BudgetState, error) {
+	if project == "" || r.store.ProjectBudgetMode() == config.ProjectBudgetOff {
+		return nil, nil
+	}
+	b, err := r.store.projectBudgets(r.ctx, r.tx, r.observedAt)
+	return b.Reached(project), err
+}
+
 func (r *PlanReader) ActivePoolLoads(excludeJobID int64) (map[string]int, error) {
 	return r.store.activePoolLoadsTx(r.ctx, r.tx, r.observedAt, r.hostGateMode, r.prepareRetry, excludeJobID)
 }

@@ -32,7 +32,7 @@ var InspectColumns = map[string]map[string]string{
 		"evaluation": "result_text last_error",
 		"parsed":     "usage_start usage_end",
 		"match":      "claimed_by session_id workdir worktree_spec session_account session_endpoint",
-		"never":      "created_by admission_request",
+		"never":      "created_by project admission_request",
 	}),
 	"held_jobs": columnClasses(map[string]string{
 		"default": "id status pool alt_pools released_job_id released_pool released_at cancelled_at created_at updated_at " +
@@ -159,7 +159,7 @@ var InspectColumns = map[string]map[string]string{
 		"default": "job_id expires_at created_at updated_at",
 		"match":   "claim_token holder",
 	}),
-	"usage_intervals": columnClasses(map[string]string{"never": "job_id claim_nonce pool started_at ended_at"}),
+	"usage_intervals": columnClasses(map[string]string{"never": "job_id claim_nonce pool started_at ended_at project start_json end_json"}),
 	"meta":            columnClasses(map[string]string{"match": "key value", "never": "updated_at"}),
 
 	// Paths, the repository and the endpoint of managed worktrees are not collected.

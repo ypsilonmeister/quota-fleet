@@ -302,8 +302,14 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, n
 	if err != nil || len(probes) == 0 {
 		return blocked, err
 	}
+	var reached *ProjectBudgets
+	if s.enforceProjectBudget() {
+		if reached, err = s.projectBudgets(ctx, conn, s.preconditionNow()); err != nil {
+			return nil, err
+		}
+	}
 	rows, err = conn.QueryContext(ctx, `
-		SELECT jobs.pool, jobs.agent, jobs.model, jobs.status,
+		SELECT jobs.pool, jobs.agent, jobs.model, jobs.status, jobs.project,
 			CASE WHEN jobs.status='waiting' THEN held_jobs.released_at ELSE jobs.claimed_at END
 		FROM jobs
 		LEFT JOIN held_jobs ON ? AND jobs.status='waiting'
@@ -315,15 +321,18 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, n
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var pool, agent, model, status string
+		var pool, agent, model, status, project string
 		var probeAt *string
-		if err := rows.Scan(&pool, &agent, &model, &status, &probeAt); err != nil {
+		if err := rows.Scan(&pool, &agent, &model, &status, &project, &probeAt); err != nil {
 			return nil, err
 		}
 		pool = s.cooldownPool(pool, agent, model)
 		c, ok := probes[pool]
 		if !ok {
 			continue
+		}
+		if _, over := reached.Reached(project)[pool]; over && status == "queued" {
+			continue // it cannot be claimed, so it must not hold the probe slot
 		}
 		if status != "queued" {
 			if probeAt == nil {
@@ -350,6 +359,12 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 	if err != nil {
 		return 0, nil, err
 	}
+	var budgets *ProjectBudgets
+	if s.enforceProjectBudget() {
+		if budgets, err = s.projectBudgets(ctx, conn, s.preconditionNow()); err != nil {
+			return 0, nil, err
+		}
+	}
 	gated := s.requeueGate.Load() != nil
 	// Under enforce a requeued job must pass the Gate (snapshot + cooldowns) before it is
 	// claimed again; without an installed Gate it stays queued (fail-closed, Issue #56 §3.2).
@@ -368,7 +383,8 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 	}
 	q := `SELECT j.id, j.pool, j.agent, j.model, j.rate_limit_retries, j.retry_after, j.updated_at, j.host,
 		coalesce(p.failures,0), coalesce(p.repair,0), coalesce(p.retry_at,0), j.worktree_allocation_id <> '',
-		coalesce((SELECT state FROM worktree_allocations w WHERE w.id = j.worktree_allocation_id), '')
+		coalesce((SELECT state FROM worktree_allocations w WHERE w.id = j.worktree_allocation_id), ''),
+		j.project
 		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
 		WHERE j.status='queued' AND (?=0 OR j.id=?)`
 	args := []any{id, id}
@@ -382,7 +398,7 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		q += ` AND NOT EXISTS(SELECT 1 FROM job_preconditions c WHERE c.job_id=j.id)`
 	}
 	q += ` ORDER BY j.created_at,j.id`
-	if workspace == nil && len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 && !managed {
+	if workspace == nil && len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 && !managed && !s.enforceProjectBudget() {
 		q += " LIMIT 1"
 	}
 	rows, err := conn.QueryContext(ctx, q, args...)
@@ -394,11 +410,11 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 	for rows.Next() {
 		var pool, agent, model, host string
 		var prep prepState
-		var allocState string
+		var allocState, project string
 		var retries int
 		var retryAfter *string
 		var updatedAt string
-		if err := rows.Scan(&id, &pool, &agent, &model, &retries, &retryAfter, &updatedAt, &host, &prep.failures, &prep.repair, &prep.retryAt, &prep.managed, &allocState); err != nil {
+		if err := rows.Scan(&id, &pool, &agent, &model, &retries, &retryAfter, &updatedAt, &host, &prep.failures, &prep.repair, &prep.retryAt, &prep.managed, &allocState, &project); err != nil {
 			return 0, nil, err
 		}
 		if _, ok := skip[id]; ok && !byID {
@@ -455,6 +471,13 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 			}
 		} else if retry, _, cooldown := claimPoolConstraints(pool, "", waitingRetry, blocked); retry || cooldown {
 			continue
+		}
+		claimPool := pool
+		if verdict != nil {
+			claimPool = verdict.SelectedPool
+		}
+		if _, over := budgets.Reached(project)[claimPool]; over {
+			continue // stays queued until the window resets (docs/29)
 		}
 		if workspace != nil {
 			job, err := queryJobByID(ctx, conn, id)

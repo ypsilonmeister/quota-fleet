@@ -137,6 +137,8 @@ type Config struct {
 	StateChecks         StateChecksConfig      `yaml:"state_checks"`
 	SecretScan          SecretScanConfig       `yaml:"secret_scan"`
 	Worktrees           WorktreesConfig        `yaml:"worktrees"`
+	// Projects are the names quota consumption can be attributed to (docs/29).
+	Projects map[string]ProjectConfig `yaml:"projects"`
 }
 
 // Chain run defaults (docs/22).
@@ -410,7 +412,9 @@ type QuotaConfig struct {
 	StaleAfter        string         `yaml:"stale_after"`
 	GateMode          string         `yaml:"gate_mode"`
 	GateCheckInterval string         `yaml:"gate_check_interval"`
-	History           HistoryConfig  `yaml:"history"`
+	// ProjectBudget enables the per-project weekly caps (docs/29).
+	ProjectBudget ProjectBudgetConfig `yaml:"project_budget"`
+	History       HistoryConfig       `yaml:"history"`
 }
 
 // HistoryConfig controls the input history kept for replay (docs/29).
@@ -1020,6 +1024,7 @@ func (c *Config) Validate() error {
 	if mode := strings.TrimSpace(c.Quota.GateMode); mode != "" && mode != GateModeOff && mode != GateModeDryRun && mode != GateModeEnforce {
 		errs = append(errs, fmt.Errorf("quota.gate_mode %q is not supported (allowed: %q, %q, %q)", mode, GateModeOff, GateModeDryRun, GateModeEnforce))
 	}
+	errs = append(errs, c.validateProjects()...)
 	if format := strings.TrimSpace(c.Quota.UsageFormat); format != "" && format != UsageFormatLegacy && format != UsageFormatV1 {
 		errs = append(errs, fmt.Errorf("quota.usage_format %q is not supported (allowed: %q, %q)", format, UsageFormatLegacy, UsageFormatV1))
 	}

@@ -382,6 +382,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /chains/{id}/cancel", s.handleCancelChain)
 	// operate, or the token that registered the run, plus register+publish (Issue #104).
 	mux.HandleFunc("POST /chains/{id}/resume", s.handleResumeChain)
+	mux.HandleFunc("GET /projects", s.requireScope(config.ScopeRead, s.handleProjects))
 	// approve scope and not the owner (checked in the handler, docs/29).
 	mux.HandleFunc("POST /chains/{id}/approval", s.handleDecideChainApproval)
 	mux.HandleFunc("GET /status", s.requireScope(config.ScopeRead, s.handleStatus))
@@ -606,6 +607,24 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// docs/29: an omitted project is inherited from the parent before anything reads it.
+	// A missing parent is left to the existing error path.
+	explicitProject := req.Project != ""
+	if explicitProject {
+		if !config.ValidProjectName(req.Project) {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: invalid project %q", store.ErrInvalidInput, req.Project))
+			return
+		}
+		admReq.Params.Project = req.Project
+	} else if req.ParentID != nil {
+		parent, err := s.store.GetJob(r.Context(), *req.ParentID)
+		if err == nil {
+			admReq.Params.Project = parent.Project
+		} else if !errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
 	// docs/25: authorization of the declared and of the already registered repositories
 	// comes before any request_id lookup returns a row.
 	stateChecks, err := parseJobStateChecks(body, req.StateChecks)
@@ -673,6 +692,11 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	werr := store.ValidateWorkdir(hostOS, req.Workdir)
 	if werr == nil && admReq.Params.ChangeGuard != nil && hostOS == store.WorkdirOSWindows {
 		werr = errors.New(changeGuardWindowsMessage)
+	}
+	// Like the workdir rule, an undeclared project rejects new registrations only, so a
+	// resend after the project was removed from fleet.yaml keeps its result.
+	if _, declared := s.store.Projects()[req.Project]; werr == nil && explicitProject && !declared {
+		werr = fmt.Errorf("%w: unknown project %q (declare it in projects)", store.ErrInvalidInput, req.Project)
 	}
 	// A deferred secret rejection stays: it is not to be replaced by this error.
 	if werr != nil && deferred == nil {

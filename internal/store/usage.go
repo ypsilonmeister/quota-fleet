@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -103,23 +105,11 @@ func (s *Store) RecordUsageStart(ctx context.Context, job *Job, m *UsageMeasurem
 		if err != nil {
 			return err
 		}
-		// No row: the claim is gone, and nothing would ever close the interval.
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return err
+			// An orphan ledger row would distort the attribution of other attempts.
+			return cmp.Or(err, fmt.Errorf("%w: job %d is no longer claimed", ErrConflict, job.ID))
 		}
-		pool := cp.Pool
-		if pool == "" {
-			pool = s.cooldownPool(job.Pool, job.Agent, job.Model)
-		}
-		started := minNonZeroTime(job.ClaimedAt, ptrTime(cp.MeasuredAt))
-		if started.IsZero() {
-			started = time.Now()
-		}
-		_, err = conn.ExecContext(ctx, `INSERT INTO usage_intervals (job_id, claim_nonce, pool, started_at)
-			VALUES (?, ?, ?, ?) ON CONFLICT (job_id, claim_nonce) DO UPDATE SET
-			pool = excluded.pool, started_at = excluded.started_at, ended_at = NULL`,
-			job.ID, cp.ClaimNonce, pool, formatTime(started))
-		return err
+		return s.openUsageIntervalTx(ctx, conn, job, cp, string(raw))
 	})
 	if err != nil {
 		return err
@@ -145,11 +135,17 @@ func (s *Store) RecordUsageEnd(ctx context.Context, job *Job, m *UsageMeasuremen
 		if err := verifyHostClaim(ctx, conn, job); err != nil {
 			return err
 		}
-		_, err := conn.ExecContext(ctx,
+		res, err := conn.ExecContext(ctx,
 			`UPDATE jobs SET usage_end = ? WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
 			string(raw), job.ID, job.ClaimedBy,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return cmp.Or(err, fmt.Errorf("%w: job %d is no longer claimed", ErrConflict, job.ID))
+		}
+		return recordUsageIntervalEndTx(ctx, conn, job.ID, cp.ClaimNonce, string(raw))
 	})
 	if err != nil {
 		return err

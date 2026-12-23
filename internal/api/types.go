@@ -10,6 +10,9 @@ import (
 
 // JobDTO is the JSON representation of a job returned by the HTTP API.
 type JobDTO struct {
+	// Project is what the job's quota consumption is attributed to (docs/29).
+	Project string `json:"project,omitempty"`
+
 	WorkspaceConflict *store.WorkspaceBlocker `json:"workspace_conflict,omitempty"`
 
 	HostGate           *store.HostGateJob  `json:"host_gate,omitempty"`
@@ -119,6 +122,7 @@ func toJobDTO(j *store.Job) *JobDTO {
 		CreatedAt:          j.CreatedAt,
 		UpdatedAt:          j.UpdatedAt,
 		Model:              j.Model,
+		Project:            j.Project,
 		Pool:               j.Pool,
 		SessionID:          j.SessionID,
 		SessionSource:      j.SessionSource,
@@ -231,6 +235,8 @@ type CreateJobRequest struct {
 	Effort string `json:"effort"`
 	// OnRateLimit is the optional per-job rate-limit policy (Issue #56): requeue | fail.
 	OnRateLimit string `json:"on_rate_limit"`
+	// Project attributes consumption (docs/29); omitted it is inherited from the parent.
+	Project string `json:"project,omitempty"`
 	// SupersedeKey cancels the older unstarted registrations of the same key (docs/20).
 	SupersedeKey string `json:"supersede_key,omitempty"`
 }

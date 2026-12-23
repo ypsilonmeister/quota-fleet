@@ -138,12 +138,16 @@ type Usage struct {
 	ctx               context.Context
 	load              func() (*quota.Snapshot, error)
 	done              bool
+	project           string
 	snap              *quota.Snapshot
 	err               error
 }
 
 // NewUsage returns a lazily loaded snapshot holder for one request.
 func (a *Admission) NewUsage() *Usage { return &Usage{load: a.LoadSnapshot, ctx: context.Background()} }
+
+// SetProject names the project whose budgets the evaluation applies.
+func (u *Usage) SetProject(project string) { u.project = project }
 
 // ExcludeJobFromGatePaceLoad omits a job already inserted before its dry-run Gate evaluation.
 func (u *Usage) ExcludeJobFromGatePaceLoad(jobID int64) {
@@ -170,6 +174,23 @@ func (a *Admission) LoadSnapshot() (*quota.Snapshot, error) {
 	return quota.LoadUsageFileWithFormat(a.usageFile, a.usageFormat)
 }
 
+// budgetMode is quota.project_budget.mode.
+func (a *Admission) budgetMode() string {
+	if a.store == nil {
+		return config.ProjectBudgetOff
+	}
+	return a.store.ProjectBudgetMode()
+}
+
+// reachedBudgets returns the pools in which project reached its cap.
+func (a *Admission) reachedBudgets(ctx context.Context, project string) (map[string]quota.BudgetState, error) {
+	if a.store == nil || project == "" || a.budgetMode() == config.ProjectBudgetOff {
+		return nil, nil
+	}
+	budgets, err := a.store.ProjectBudgets(ctx, a.now())
+	return budgets.Reached(project), err
+}
+
 // Policy returns the immutable admission policy snapshot.
 func (a *Admission) Policy() Policy {
 	return Policy{
@@ -179,7 +200,17 @@ func (a *Admission) Policy() Policy {
 		StaleAfter:   a.staleAfter,
 		Pace:         a.pace,
 		Pools:        a.pools,
+
+		ProjectBudgetMode: a.budgetMode(),
+		Projects:          a.projects(),
 	}
+}
+
+func (a *Admission) projects() map[string]config.ProjectConfig {
+	if a.store == nil {
+		return nil
+	}
+	return a.store.Projects()
 }
 
 // ResolvePool returns the explicit pool or the pool whose applies_to matches agent/model.
@@ -286,6 +317,11 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 			a.logger.Printf("selector cooldown state: %v", err)
 		}
 		in.Cooldowns = evalOpts.Cooldowns
+		budgets, err := a.reachedBudgets(ctx, params.Project)
+		if err != nil && a.logger != nil {
+			a.logger.Printf("selector project budget state: %v", err)
+		}
+		in.Budgets = budgets
 	}
 
 	parentFollowed := strings.TrimSpace(req.Role) == selector.RoleFix && req.Params.ParentID != nil && agent == "" && model == "" && in.Parent != nil && in.Parent.Agent != ""
@@ -323,8 +359,8 @@ func (a *Admission) EvaluateGate(primaryPool string, altPools []string, usage *U
 }
 
 // EvaluateAgentChange re-evaluates the new target and excludes the queued job from pace load.
-func (a *Admission) EvaluateAgentChange(ctx context.Context, primary string, alts []string, held bool, jobID int64) (quota.GateEvaluation, error) {
-	usage := &Usage{load: a.LoadSnapshot, ctx: ctx, paceExcludedJobID: jobID}
+func (a *Admission) EvaluateAgentChange(ctx context.Context, primary string, alts []string, held bool, jobID int64, project string) (quota.GateEvaluation, error) {
+	usage := &Usage{load: a.LoadSnapshot, ctx: ctx, paceExcludedJobID: jobID, project: project}
 	return a.evaluateGate(primary, alts, usage, held, true)
 }
 
@@ -359,6 +395,18 @@ func (a *Admission) evaluateGate(primaryPool string, altPools []string, usage *U
 		Reassign:  reassign,
 	}
 
+	budgets, err := a.reachedBudgets(usage.ctx, usage.project)
+	if err != nil {
+		if a.budgetMode() == config.ProjectBudgetEnforce {
+			stateUnavailable.Reason = "project_budget_state_unavailable"
+			return stateUnavailable, err
+		}
+		if a.logger != nil {
+			a.logger.Printf("gate project budget shadow: %v", err)
+		}
+	}
+	in.Budgets = budgets
+
 	if !held && a.usageFormat == config.UsageFormatV1 && len(a.findUndefinedPools(primaryPool, altPools)) > 0 {
 		eval, _ := EvaluateGatePure(in, primaryPool, altPools)
 		return eval, nil
@@ -368,7 +416,10 @@ func (a *Admission) evaluateGate(primaryPool string, altPools []string, usage *U
 		return eval, nil
 	}
 	// During reassignment a blocked unmeasured primary can fall back to a measured pool.
-	if cfg := a.pools[primaryPool]; primaryPool != "" && cfg.Unmeasured &&
+	// Only enforce leaves the shortcuts: shadow must not change which inputs are read.
+	_, overBudget := budgets[primaryPool]
+	overBudget = overBudget && a.budgetMode() == config.ProjectBudgetEnforce
+	if cfg := a.pools[primaryPool]; primaryPool != "" && cfg.Unmeasured && !overBudget &&
 		(!reassign || opts.Cooldowns[primaryPool].Pool == "") &&
 		quota.EvaluatePool(primaryPool, nil, opts).Status == quota.PoolUnmeasured {
 		eval, _ := EvaluateGatePure(in, primaryPool, altPools)
@@ -488,6 +539,7 @@ func (a *Admission) Prepare(ctx context.Context, req Request, usage *Usage) (sto
 // create with a would-* record; enforce → reject undefined pools (v1), hold when
 // ShouldHoldOnEnforce, otherwise create on the selected pool.
 func (a *Admission) Gate(params store.CreateJobParams, altPools []string, usage *Usage) Decision {
+	usage.SetProject(params.Project)
 	d := Decision{Kind: KindCreate, Params: params}
 	reqPool := strings.TrimSpace(params.Pool)
 	hasAlt := false
