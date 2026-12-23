@@ -47,6 +47,8 @@ type ChainRunDTO struct {
 	ResumedFromSeq    int           `json:"resumed_from_seq,omitempty"`
 	Project           string        `json:"project,omitempty"`
 	Priority          string        `json:"priority,omitempty"`
+	// Worktree is the managed worktree of the run (docs/28); only the ID in lists.
+	Worktree *WorktreeRefDTO `json:"worktree,omitempty"`
 }
 
 func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
@@ -55,9 +57,14 @@ func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
 	}
 	var scheduling struct{ Project, Priority string }
 	_ = json.Unmarshal([]byte(r.DefinitionJSON), &scheduling)
+	var worktree *WorktreeRefDTO
+	if r.WorktreeAllocationID != "" {
+		worktree = &WorktreeRefDTO{ID: r.WorktreeAllocationID}
+	}
 	return &ChainRunDTO{
 		Project: scheduling.Project, Priority: scheduling.Priority,
-		ID: r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
+		Worktree: worktree,
+		ID:       r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
 		DefinitionHash: r.DefinitionHash, DefinitionVersion: r.DefinitionVersion,
 		Status: string(r.Status), Outcome: store.ChainOutcome(r.Status, r.StopReason), CurrentSeq: r.CurrentSeq, Revision: r.Revision, Round: r.Round,
 		MaxRounds: r.MaxRounds, MaxSteps: r.MaxSteps, StopReason: r.StopReason, StopDetail: r.StopDetail,
@@ -330,9 +337,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	// Issue #34: every step runs in workspace.workdir, so it is checked once here, before
 	// any run, hold or job is created. It comes after the request_id lookup so a resend of
 	// an existing run keeps its 200 / 409 result (docs/22, review r1).
-	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
-		return
+	if !def.Managed() {
+		if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
+			return
+		}
 	}
 
 	if def.ChangeGuard != nil && store.WorkdirOSForHost(s.cfg, def.Workspace.Host) == store.WorkdirOSWindows {
@@ -365,7 +374,25 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stub := &store.ChainRun{ID: runID, Scope: def.Scope, Owner: owner}
-	first, reject, err := chain.PlanStep(ctx, s.adm, def, chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0})
+	in := chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0}
+	// The ID, path and branch are decided before the first step is expanded; nothing is
+	// written until CreateChainRun (docs/28).
+	var alloc *store.WorktreeAllocation
+	workspaceKey := store.ChainWorkspaceKey(def.Workspace.Host, def.Workspace.Workdir)
+	if def.Managed() {
+		stateBranch := ""
+		if def.StateTarget != nil {
+			stateBranch = def.StateTarget.Branch
+		}
+		if alloc, err = s.store.PlanWorktree(def.Workspace.Host, def.Workspace.WorktreeSpec, stateBranch); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		ws := chain.ResolveWorkspace(def, alloc)
+		in.Workspace = &ws
+		workspaceKey = store.ChainWorkspaceKey(ws.Host, ws.Workdir)
+	}
+	first, reject, err := chain.PlanStep(ctx, s.adm, def, in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -383,7 +410,8 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		DefinitionHash:    defHash,
 		DefinitionVersion: def.EffectiveVersion(),
 		PublishRepoID:     repoID,
-		WorkspaceKey:      store.ChainWorkspaceKey(def.Workspace.Host, def.Workspace.Workdir),
+		WorkspaceKey:      workspaceKey,
+		Worktree:          alloc,
 		MaxRounds:         def.MaxRounds,
 		MaxSteps:          def.StepBudget(),
 		RunID:             runID,
@@ -472,6 +500,12 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 	out := ChainDetailResponse{Run: toChainRunDTO(run), Steps: []ChainStepDTO{}, Notifications: []ChainNotificationDTO{}, Created: created}
 	if warning := s.store.ProjectWarning(toChainRunDTO(run).Project); created != nil && warning != "" {
 		out.Warnings = []string{warning}
+	}
+	if a, err := s.store.ChainWorktree(ctx, run); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if a != nil {
+		out.Run.Worktree = &WorktreeRefDTO{ID: a.ID, Path: a.Path, Branch: a.Branch, State: a.State}
 	}
 	out.Run.ChainDecisionStatus = outcome.ChainDecisionStatus
 	out.RoundLimit = outcome.RoundLimit

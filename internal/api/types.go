@@ -66,6 +66,9 @@ type JobDTO struct {
 	UsageEnd   *UsageMeasurementDTO `json:"usage_end,omitempty"`
 	UsageDelta *store.UsageDelta    `json:"usage_delta,omitempty"`
 
+	// Worktree is the managed worktree of the job (docs/28).
+	Worktree *WorktreeRefDTO `json:"worktree,omitempty"`
+
 	// StateCheckEvidence is set only on GET /jobs/{id} for an allowed token (docs/25).
 	StateCheckEvidence []json.RawMessage `json:"state_check_evidence,omitempty"`
 	ChangeGuard        *changeGuardDTO   `json:"change_guard,omitempty"`
@@ -121,6 +124,9 @@ func toJobDTO(j *store.Job) *JobDTO {
 		SessionSource:      j.SessionSource,
 		SessionFallback:    j.SessionFallback,
 		CreatedBy:          j.CreatedBy,
+	}
+	if j.WorktreeAllocationID != "" {
+		dto.Worktree = &WorktreeRefDTO{ID: j.WorktreeAllocationID, Path: j.Workdir, Branch: j.AllocationBranch, State: j.AllocationState}
 	}
 	if len(j.AltPools) > 0 {
 		dto.AltPools = append([]string(nil), j.AltPools...)

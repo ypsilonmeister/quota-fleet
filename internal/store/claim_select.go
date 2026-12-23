@@ -17,8 +17,8 @@ var ErrProjectCapacity = errors.New("project_capacity")
 type claimRow struct {
 	id                       int64
 	pool, agent, model, host string
-	failures                 int
-	repair                   bool
+	prep                     prepState
+	allocState               string
 	retries                  int
 	retryAfter               *string
 	updatedAt                string
@@ -73,8 +73,14 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE status='queued' AND retry_after IS NOT NULL)`).Scan(&waiting); err != nil {
 		return 0, nil, nil, err
 	}
+	// A backed off or unavailable managed job at the head must not shadow younger jobs.
+	var managed bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE status='queued' AND worktree_allocation_id <> '')`).Scan(&managed); err != nil {
+		return 0, nil, nil, err
+	}
 	q := `SELECT j.id, j.pool, j.agent, j.model, j.rate_limit_retries, j.retry_after, j.updated_at, j.host,
-		coalesce(p.failures,0), coalesce(p.repair,0), j.project, j.priority, j.created_at
+		coalesce(p.failures,0), coalesce(p.repair,0), coalesce(p.retry_at,0), j.worktree_allocation_id <> '',
+		coalesce((SELECT state FROM worktree_allocations w WHERE w.id = j.worktree_allocation_id), ''), j.project, j.priority, j.created_at
 		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
 		WHERE j.status='queued' AND (?=0 OR j.id=?)`
 	args := []any{id, id}
@@ -88,7 +94,7 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		q += ` AND NOT EXISTS(SELECT 1 FROM job_preconditions c WHERE c.job_id=j.id)`
 	}
 	q += ` ORDER BY j.created_at,j.id`
-	if !scheduling && workspace == nil && len(blocked) == 0 && !gated && !in.ungatedEnfoce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 {
+	if !scheduling && workspace == nil && len(blocked) == 0 && !gated && !in.ungatedEnfoce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 && !managed {
 		q += " LIMIT 1"
 	}
 	queue, err := loadClaimRows(ctx, conn, q, args)
@@ -163,7 +169,7 @@ func loadClaimRows(ctx context.Context, conn *sql.Conn, q string, args []any) ([
 		r := &claimRow{}
 		var created string
 		if err := rows.Scan(&r.id, &r.pool, &r.agent, &r.model, &r.retries, &r.retryAfter, &r.updatedAt, &r.host,
-			&r.failures, &r.repair, &r.project, &r.priority, &created); err != nil {
+			&r.prep.failures, &r.prep.repair, &r.prep.retryAt, &r.prep.managed, &r.allocState, &r.project, &r.priority, &created); err != nil {
 			return nil, err
 		}
 		if t, err := parseTime(created); err == nil {
@@ -189,11 +195,15 @@ func (s *Store) claimEligible(ctx context.Context, conn *sql.Conn, row *claimRow
 	if _, ok := in.skip[row.id]; ok && in.byID == 0 {
 		return done("staging_skip")
 	}
-	if reason, _ := s.hostGateReason(in.hosts[row.host], row.failures, row.repair, in.now, false); reason != "" {
+	if reason, _ := s.hostGateReason(in.hosts[row.host], row.prep, in.now, false); reason != "" {
 		if in.byID != 0 {
 			return nil, fmt.Errorf("%w: %s", ErrHostGateBlocked, reason)
 		}
 		return done("host:" + reason)
+	}
+	// Only the launcher can use a managed worktree, and only one that is not being removed.
+	if row.prep.managed && ((!in.workspace && in.byID == 0) || (row.allocState != WorktreeReserved && row.allocState != WorktreePresent)) {
+		return done("worktree")
 	}
 	pool := s.cooldownPool(row.pool, row.agent, row.model)
 	waitingRetry := false
