@@ -44,7 +44,7 @@ authorization boundary.
 
 ## How consumption is measured
 
-The start and end measurements of the usage plugin are kept per attempt (`usage_attempts`),
+The start and end measurements of the usage plugin are kept per attempt (`usage_intervals`, shared with `docs/29-usage-consumption.md`),
 including retried attempts, whatever the mode. Per account, the drop between two neighbouring
 measurements is shared by the attempts that ran in that interval, in proportion to the overlap.
 

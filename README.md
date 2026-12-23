@@ -218,6 +218,9 @@ is still open).
 > - **Change guard** ([docs/28-change-guard](docs/28-change-guard.md); on `main`,
 >   not in v0.4.0; applies only when a job or chain declares it): limits changed
 >   paths and size. It is a check at completion, not a sandbox.
+> - **Superseding unstarted jobs** ([docs/20](docs/20-held-supersede.md); on
+>   `main`, not in v0.4.0; applies only when a job sets `supersede_key`): a new
+>   registration cancels older held, queued and waiting ones with the same key.
 > - **Plan dry run** ([docs/27](docs/27-plan-dry-run.md); on `main`, not in
 >   v0.4.0): `quota-fleet plan --dry-run`, a read-only snapshot that does not
 >   predict future quota consumption.
@@ -237,9 +240,6 @@ is still open).
 > - Chain Driver follow-ups: UI view for chain runs and Web Push for chain
 >   notifications ([docs/22](docs/22-chain-runs.md)). (Session resume and
 >   MCP chain operations have since shipped.)
-> - Superseding held jobs (docs/20): not implemented on `main`.
->   [PR #24](https://github.com/ypsilonmeister/quota-fleet/pull/24) was closed
->   without merging.
 > - Burn-down research jobs ([docs/03](docs/03-quota-gate.md)): design only.
 
 </details>
@@ -608,6 +608,13 @@ one target, and `--bundle` writes it to a local directory or archive. Nothing is
 uploaded. Masking of secrets is not complete: read every file before sharing a bundle.
 See [docs/28-inspect-bundle.md](docs/28-inspect-bundle.md).
 
+## Replay input history
+
+`serve` records usage snapshot and cooldown changes, plus each job's request as it was before
+the Selector and the Gate, so that policies can later be replayed (`simulate` is not
+implemented yet). The history is **on by default** and kept for 90 days; turn it off with
+`quota.history.enabled: false`. See [docs/29-simulate.md](docs/29-simulate.md).
+
 ## SQLite backup and recovery
 
 On Linux, take an online snapshot while `serve` is running:
@@ -751,7 +758,7 @@ the missing control plane around them.
 - `docs/17-i18n.md` — web UI internationalization (dictionary, how to add strings)
 - `docs/18-review-gate.md` — review gate (Gemini Decision API verdict endpoint) and how to roll it out
 - `docs/19-selector.md` — Selector implementation (modes, selection table, records)
-- `docs/20-held-supersede.md` — held-job supersede design, **not implemented** on `main` (the file exists only on the branch of [PR #24](https://github.com/ypsilonmeister/quota-fleet/pull/24), which was closed without merging)
+- `docs/20-held-supersede.md` — `supersede_key`: cancel older unstarted jobs and holds of the same role
 - `docs/21-job-effort.md` — per-job reasoning effort (`effort`: codex / claude)
 - `docs/22-chain-runs.md` — self-driving chain runs
 - `docs/24-host-gate.md` — Host Gate: per-host availability and claim limits
@@ -760,8 +767,10 @@ the missing control plane around them.
 - `docs/27-plan-dry-run.md` — read-only fleet snapshot (`plan --dry-run`)
 - `docs/28-launch-preconditions.md` — checks just before a job starts (`preconditions`)
 - `docs/28-inspect-bundle.md` — `quota-fleet inspect` post-run inspection bundle
+- `docs/29-simulate.md` — replay input history (`quota.history`) for the planned `quota-fleet simulate`
 - `docs/28-change-guard.md` — `change_guard`: allowed/forbidden paths and change-size limits checked against a saved base commit
 - `docs/23-usage-snapshot.md` — Schema v1 usage snapshot contract, validation CLI, and atomic deployment
+- `docs/28-secret-scan.md` — secret scan at registration and before publish (on by default: `secret_scan.mode`)
 - `docs/29-project-budget.md` — per-project weekly quota caps (`projects`, `quota.project_budget`), `GET /projects` and `quota-fleet projects`
 - `docs/28-managed-worktrees.md` — fleet-allocated git worktrees (`worktree_spec.managed`) and their cleanup (off by default)
 

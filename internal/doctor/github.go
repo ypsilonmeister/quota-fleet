@@ -316,9 +316,9 @@ func checkOneGitHubApp(ctx context.Context, spec githubAppSpec, cfg *config.Conf
 			Message:    "read-only GitHub App installation has write permissions granted",
 			Hint:       "Downgrade state_checks GitHub App permissions to read-only",
 			Detail: map[string]any{
-				"installation_id":           spec.installationID,
+				"installation_id":            spec.installationID,
 				"overprivileged_permissions": overprivPerms,
-				"permissions":               permSummary,
+				"permissions":                permSummary,
 			},
 		})
 	default:

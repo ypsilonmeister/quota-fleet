@@ -112,6 +112,19 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 			return fmt.Errorf("%w: held job %s changed during gate evaluation", ErrConflict, held.ID)
 		}
 		now := time.Now().UTC()
+		// Before the cooldown check: a superseded hold is never released (docs/20).
+		old, newer, err := heldSupersederTx(ctx, conn, held.ID)
+		if err != nil {
+			return err
+		}
+		if newer != nil {
+			if err := supersedeTx(ctx, conn, changes, newer, old); err != nil {
+				return err
+			}
+			out.SupersededReason = supersededReason(newer)
+			out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
+			return err
+		}
 		blocked, err := s.blockedCooldownPools(ctx, conn, now, true)
 		if err != nil {
 			return err
@@ -221,6 +234,10 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 		}
 		out.PermanentErr = err
 		out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
+		return err
+	}
+
+	if _, err := conn.ExecContext(ctx, `UPDATE supersede_registrations SET job_id = ? WHERE held_id = ?`, job.ID, held.ID); err != nil {
 		return err
 	}
 

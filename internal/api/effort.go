@@ -41,7 +41,7 @@ func (s *Server) checkEffortLaunch(ctx context.Context, p store.CreateJobParams)
 		return 0, nil
 	}
 	invalid := func(err error) (int, error) {
-		return http.StatusBadRequest, fmt.Errorf("%w: host %q: %s", store.ErrInvalidInput, host, strings.TrimPrefix(err.Error(), "adapter: "))
+		return http.StatusBadRequest, fmt.Errorf("%w: the requested host: %s", store.ErrInvalidInput, strings.TrimPrefix(err.Error(), "adapter: "))
 	}
 	drv, err := adapter.ResolveDriver(s.cfg, hc, p.Agent)
 	if err != nil {
@@ -66,7 +66,7 @@ func (s *Server) checkEffortLaunch(ctx context.Context, p store.CreateJobParams)
 		if errors.Is(err, adapter.ErrEffortUnsupported) {
 			return invalid(err)
 		}
-		return http.StatusServiceUnavailable, fmt.Errorf("cannot confirm effort support on host %q: %s", host, strings.TrimPrefix(err.Error(), "adapter: "))
+		return http.StatusServiceUnavailable, fmt.Errorf("cannot confirm effort support on the requested host: %s", strings.TrimPrefix(err.Error(), "adapter: "))
 	}
 	return 0, nil
 }

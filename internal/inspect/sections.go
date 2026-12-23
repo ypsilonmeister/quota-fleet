@@ -353,7 +353,8 @@ func (b *builder) configFile() map[string]any {
 	for _, name := range slices.Sorted(maps.Keys(pools)) {
 		if p, ok := cfg.Pools[name]; ok {
 			poolViews[b.mask(name)] = map[string]any{"reserve_percent": p.ReservePercent, "short_window": p.ShortWindow,
-				"unmeasured": p.Unmeasured, "weekly_hours": p.WeeklyHours}
+				"unmeasured": p.Unmeasured, "weekly_hours": p.WeeklyHours,
+				"scheduled": p.Schedule != nil}
 		}
 	}
 	q, ev := cfg.Quota, cfg.Evaluator
@@ -463,7 +464,7 @@ func (b *builder) chain() {
 		for _, table := range []string{"chain_runs", "chain_steps", "chain_publish", "chain_publish_targets",
 			"chain_state_targets", "chain_state_heads", "chain_fix_heads", "chain_fix_trees", "chain_convergence_checks",
 			"chain_decision_resolutions",
-			"chain_notifications"} {
+			"chain_notifications", "chain_approvals"} {
 			out[table] = b.records(table, nil)
 		}
 		provenance := []map[string]any{}
@@ -531,6 +532,7 @@ func (b *builder) chain() {
 		{"chain_convergence_checks", "seq", "evidence_json", "evaluation"},
 		{"chain_resume_provenance", "run_id", "operator_reason", "notes"},
 		{"chain_notifications", "revision", "last_error", "notes"},
+		{"chain_approvals", "seq", "comment", "notes"},
 	} {
 		for i, row := range b.data.Tables[t.table] {
 			value := row.Text(t.column)

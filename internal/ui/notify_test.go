@@ -175,6 +175,20 @@ async function main() {
     assert.strictEqual(w.log.opened.length, 1);
   }
 
+  // An open approvals tab is focused and told to fetch the list again.
+  {
+    const tab = client("/ui/approvals", { deaf: true });
+    const w = load([client("/ui/jobs", { focused: true }), tab]);
+    await w.click({ path: "/ui/approvals" });
+    assert.strictEqual(tab.focuses, 1);
+    assert.deepStrictEqual(tab.messages, [{ type: "qf-refresh-approvals" }]);
+    assert.deepStrictEqual(tab.navigated, [], "a reload would lose the typed comment");
+    assert.deepStrictEqual(w.log.opened, []);
+    const none = load([client("/ui/jobs")]);
+    await none.click({ path: "/ui/approvals" });
+    assert.deepStrictEqual(none.log.opened, [ORIGIN + "/ui/approvals"]);
+  }
+
   // Tab choice: already on the job, then focused, then visible, then any UI tab.
   const preference = [
     client("/ui/jobs/7"),

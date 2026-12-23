@@ -87,6 +87,12 @@ func (s *Store) ReassignHeldJob(ctx context.Context, expected *HeldJob, change A
 		if held.Status != HeldStatusHeld || held.Version != expected.Version {
 			return fmt.Errorf("%w: held job %s is %s or changed during evaluation", ErrConflict, held.ID, held.Status)
 		}
+		// The next release cancels it; this request changes nothing (docs/20).
+		if _, newer, err := heldSupersederTx(ctx, conn, held.ID); err != nil {
+			return err
+		} else if newer != nil {
+			return fmt.Errorf("%w: held job %s is %s", ErrConflict, held.ID, supersededReason(newer))
+		}
 		if job, err := queryJobByRequestID(ctx, conn, held.RequestID); err == nil {
 			out.ExistingJobID = job.ID
 			return fmt.Errorf("%w: job %d already exists for held request", ErrConflict, job.ID)

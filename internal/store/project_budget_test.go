@@ -110,7 +110,7 @@ func TestUsageAttemptLedger(t *testing.T) {
 	row := func(jobID int64) (n int, ended, endJSON, updated string) {
 		t.Helper()
 		err := st.readDB.QueryRowContext(ctx, `SELECT count(*), coalesce(max(ended_at),''), coalesce(max(end_json),''),
-			(SELECT updated_at FROM jobs WHERE id = ?) FROM usage_attempts WHERE job_id = ?`, jobID, jobID).Scan(&n, &ended, &endJSON, &updated)
+			(SELECT updated_at FROM jobs WHERE id = ?) FROM usage_intervals WHERE job_id = ?`, jobID, jobID).Scan(&n, &ended, &endJSON, &updated)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ func TestUsageAttemptLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	var open int
-	if err := st.readDB.QueryRowContext(ctx, `SELECT count(*) FROM usage_attempts WHERE ended_at = ''`).Scan(&open); err != nil || open != 0 {
+	if err := st.readDB.QueryRowContext(ctx, `SELECT count(*) FROM usage_intervals WHERE ended_at IS NULL`).Scan(&open); err != nil || open != 0 {
 		t.Fatalf("open = %d %v", open, err)
 	}
 }
@@ -232,6 +232,44 @@ func TestExplainProjectBudget(t *testing.T) {
 		}
 		if n != 1 {
 			t.Errorf("%+v: project_budget evidence = %d, blockers %+v", target, n, res.Blockers)
+		}
+	}
+}
+
+// A database written by #108 alone has usage_intervals without the budget columns.
+func TestProjectBudgetColumnsAddedToUsageIntervals(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	st := openBudgetStore(t, path, config.ProjectBudgetEnforce)
+	job := budgetJob(t, st, "old", "fleet")
+	claimed, _, err := st.ClaimByID(ctx, job.ID, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordUsageStart(ctx, claimed, measurement(time.Now().UTC(), 90)); err != nil {
+		t.Fatal(err)
+	}
+	for _, col := range projectBudgetColumns {
+		if _, err := st.writeDB.ExecContext(ctx, `ALTER TABLE usage_intervals DROP COLUMN `+col); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = openBudgetStore(t, path, config.ProjectBudgetEnforce)
+	var rows int
+	if err := st.readDB.QueryRowContext(ctx, `SELECT count(*) FROM usage_intervals WHERE start_json = ''`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("old rows = %d %v", rows, err)
+	}
+	// Without measurements the old row is charged to nobody.
+	pools, err := st.PoolUsages(ctx, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pool, u := range pools {
+		if len(u.Projects) != 0 {
+			t.Fatalf("%s: %+v", pool, u.Projects)
 		}
 	}
 }

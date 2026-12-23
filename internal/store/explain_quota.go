@@ -191,7 +191,7 @@ func (r explainRead) reachedBudgets(project string) (map[string]quota.BudgetStat
 }
 
 func (r explainRead) budgetReason(dst *[]ExplainReason, stage, action string, b quota.BudgetState) {
-	e := r.poolEvidence(b.Pool, "usage_attempts", nil)
+	e := r.poolEvidence(b.Pool, "usage_intervals", nil)
 	used, limit := int(b.Used), int(b.Cap)
 	e.Used, e.Limit, e.NotBefore = &used, &limit, explainTime(b.ResetAt)
 	addExplain(dst, stage, quota.BlockedByBudget, action, e)

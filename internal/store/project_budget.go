@@ -12,40 +12,26 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
 )
 
-// Per-project budgets (docs/29). usage_attempts keeps the boundary measurements of every
-// attempt; jobs.usage_start/usage_end only keep the latest one. The trigger closes an attempt
-// that leaves its claim without an end measurement, copying the Go time of that UPDATE.
-const projectBudgetSchemaSQL = `
-CREATE TABLE IF NOT EXISTS usage_attempts (
-    job_id      INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-    claim_nonce TEXT    NOT NULL,
-    project     TEXT    NOT NULL DEFAULT '',
-    pool        TEXT    NOT NULL,
-    started_at  TEXT    NOT NULL,
-    ended_at    TEXT    NOT NULL DEFAULT '',
-    start_json  TEXT    NOT NULL,
-    end_json    TEXT    NOT NULL DEFAULT '',
-    PRIMARY KEY (job_id, claim_nonce)
-);
-CREATE INDEX IF NOT EXISTS idx_usage_attempts_pool ON usage_attempts(pool, ended_at);
-
-CREATE TRIGGER IF NOT EXISTS trg_usage_attempts_close
-AFTER UPDATE OF status, claimed_by ON jobs
-WHEN OLD.status = 'claimed' AND (NEW.status <> 'claimed' OR NEW.claimed_by <> OLD.claimed_by)
-BEGIN
-    UPDATE usage_attempts SET ended_at = NEW.updated_at WHERE job_id = OLD.id AND ended_at = '';
-END;
-`
+// Per-project budgets (docs/29) read the same usage_intervals rows as the consumption
+// statistics (#108), one per claim. They add the project and the boundary measurements, which
+// jobs.usage_start/usage_end only keep for the latest attempt. Rows written before these
+// columns existed have no start_json and are not attributed.
+var projectBudgetColumns = []string{"project", "start_json", "end_json"}
 
 // usageLookback bounds the rows read: one weekly window plus a day.
 const usageLookback = 8 * 24 * time.Hour
 
+// ensureProjectBudgetSchema runs after usage_intervals is created.
 func ensureProjectBudgetSchema(ctx context.Context, db *sql.DB) error {
 	if err := ensureJobsColumn(ctx, db, "project", `ALTER TABLE jobs ADD COLUMN project TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
-	_, err := db.ExecContext(ctx, projectBudgetSchemaSQL)
-	return err
+	for _, col := range projectBudgetColumns {
+		if err := ensureTableColumn(ctx, db, "usage_intervals", col, `ALTER TABLE usage_intervals ADD COLUMN `+col+` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MatchProject is the idempotency rule for a resend. A resend that names no project matches;
@@ -65,32 +51,31 @@ func matchJobProject(ctx context.Context, q queryRower, jobID int64, p CreateJob
 	return MatchProject(project, p)
 }
 
-func (s *Store) openUsageAttemptTx(ctx context.Context, conn *sql.Conn, job *Job, m *UsageMeasurement, raw string) error {
-	pool := s.cooldownPool(job.Pool, job.Agent, job.Model)
-	if m.Pool != "" {
-		pool = m.Pool
+// openUsageIntervalTx records the start of a claim. started_at is the earlier of the claim and
+// the start measurement, as the overlap detection needs; budgets use the measurement's time.
+func (s *Store) openUsageIntervalTx(ctx context.Context, conn *sql.Conn, job *Job, m *UsageMeasurement, raw string) error {
+	pool := m.Pool
+	if pool == "" {
+		pool = s.cooldownPool(job.Pool, job.Agent, job.Model)
 	}
-	startedAt := m.MeasuredAt
+	startedAt := minNonZeroTime(job.ClaimedAt, ptrTime(m.MeasuredAt))
 	if startedAt.IsZero() {
 		startedAt = s.preconditionNow()
 	}
 	_, err := conn.ExecContext(ctx, `
-		INSERT INTO usage_attempts (job_id, claim_nonce, project, pool, started_at, start_json)
+		INSERT INTO usage_intervals (job_id, claim_nonce, project, pool, started_at, start_json)
 		SELECT id, ?, project, ?, ?, ? FROM jobs WHERE id = ?
-		ON CONFLICT(job_id, claim_nonce) DO UPDATE SET project = excluded.project, pool = excluded.pool,
-			started_at = excluded.started_at, start_json = excluded.start_json, ended_at = '', end_json = ''
+		ON CONFLICT (job_id, claim_nonce) DO UPDATE SET project = excluded.project, pool = excluded.pool,
+			started_at = excluded.started_at, start_json = excluded.start_json, ended_at = NULL, end_json = ''
 	`, m.ClaimNonce, pool, formatTime(startedAt), raw, job.ID)
 	return err
 }
 
-// closeUsageAttemptTx may match no row: a job claimed before the upgrade has none.
-func (s *Store) closeUsageAttemptTx(ctx context.Context, conn *sql.Conn, job *Job, m *UsageMeasurement, raw string) error {
-	endedAt := m.MeasuredAt
-	if endedAt.IsZero() {
-		endedAt = s.preconditionNow()
-	}
-	_, err := conn.ExecContext(ctx, `UPDATE usage_attempts SET ended_at = ?, end_json = ? WHERE job_id = ? AND claim_nonce = ?`,
-		formatTime(endedAt), raw, job.ID, m.ClaimNonce)
+// recordUsageIntervalEndTx keeps the end measurement. ended_at stays for the trigger: the claim
+// holds the pool until it is left. It may match no row: a job claimed before the upgrade has none.
+func recordUsageIntervalEndTx(ctx context.Context, conn *sql.Conn, jobID int64, claimNonce, raw string) error {
+	_, err := conn.ExecContext(ctx, `UPDATE usage_intervals SET end_json = ? WHERE job_id = ? AND claim_nonce = ?`,
+		raw, jobID, claimNonce)
 	return err
 }
 
@@ -167,7 +152,7 @@ func (s *Store) projectBudgets(ctx context.Context, db hostGateReader, now time.
 
 // PoolUsages computes the consumption of every pool with a recent attempt or a budget.
 func (s *Store) PoolUsages(ctx context.Context, now time.Time) (map[string]quota.PoolUsage, error) {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT DISTINCT pool FROM usage_attempts WHERE ended_at = '' OR ended_at >= ?`,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT DISTINCT pool FROM usage_intervals WHERE start_json <> '' AND (ended_at IS NULL OR ended_at >= ?)`,
 		formatTime(now.Add(-usageLookback)))
 	if err != nil {
 		return nil, err
@@ -205,8 +190,9 @@ func (s *Store) PoolUsages(ctx context.Context, now time.Time) (map[string]quota
 }
 
 func usageAttempts(ctx context.Context, db hostGateReader, pool string, now time.Time) ([]quota.UsageAttempt, error) {
-	rows, err := db.QueryContext(ctx, `SELECT job_id, project, started_at, ended_at, start_json, end_json
-		FROM usage_attempts WHERE pool = ? AND (ended_at = '' OR ended_at >= ?) ORDER BY job_id, claim_nonce`,
+	rows, err := db.QueryContext(ctx, `SELECT job_id, project, started_at, COALESCE(ended_at, ''), start_json, end_json
+		FROM usage_intervals WHERE pool = ? AND start_json <> '' AND (ended_at IS NULL OR ended_at >= ?)
+		ORDER BY job_id, claim_nonce`,
 		pool, formatTime(now.Add(-usageLookback)))
 	if err != nil {
 		return nil, err
@@ -227,14 +213,20 @@ func usageAttempts(ctx context.Context, db hostGateReader, pool string, now time
 				return nil, err
 			}
 		}
-		a.Start, a.End = usageSample(start), usageSample(end)
+		a.Start, a.End = budgetSample(start), budgetSample(end)
+		if a.Start != nil && !a.Start.MeasuredAt.IsZero() {
+			a.StartedAt = a.Start.MeasuredAt
+		}
+		if a.End != nil && !a.End.MeasuredAt.IsZero() {
+			a.EndedAt = a.End.MeasuredAt
+		}
 		out = append(out, a)
 	}
 	return out, rows.Err()
 }
 
-// usageSample decodes a stored measurement; an unreadable one counts as missing.
-func usageSample(raw string) *quota.UsageSample {
+// budgetSample decodes a stored measurement; an unreadable one counts as missing.
+func budgetSample(raw string) *quota.UsageSample {
 	var m UsageMeasurement
 	if raw == "" || json.Unmarshal([]byte(raw), &m) != nil {
 		return nil

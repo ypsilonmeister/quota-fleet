@@ -138,6 +138,7 @@ func (f *fixture) fillAll(t *testing.T) {
 	f.fill(t, "chain_resume_provenance", map[string]any{"run_id": runID, "reused_artifacts_json": `[{"sha256":"aa","size":1,"unknown_key":"UNKNOWN_KEY"}]`})
 	f.fill(t, "chain_decision_resolutions", map[string]any{"stopped_run_id": runID})
 	f.fill(t, "chain_notifications", map[string]any{"run_id": runID})
+	f.fill(t, "chain_approvals", map[string]any{"run_id": runID})
 	f.fill(t, "workspace_holds", job)
 	f.fill(t, "leases", job)
 }
@@ -233,6 +234,28 @@ agent_log_tail:
 }
 
 const logPath = "jobs/7/attempts/abc123/stdout.txt"
+
+func TestConfigHidesPoolSchedule(t *testing.T) {
+	f := newFixture(t)
+	reserve := 20.0
+	f.cfg.Pools = map[string]config.PoolConfig{"codex": {Schedule: &config.PoolSchedule{Timezone: "Asia/Tokyo",
+		Profiles: []config.ScheduleProfile{{Name: "private-name", Days: []string{"thu"}, Start: "09:17", End: "18:43", ReservePercent: &reserve}}}}}
+	f.simpleJob(t, "codex", "log")
+	f.exec(t, `UPDATE jobs SET pool = 'codex', selection_reason = 'codex(profile=day reserve=20)' WHERE id = 7`)
+	p := f.build(t, "7")
+	cfg := string(p.Entry("config.json").Data)
+	if !strings.Contains(cfg, `"scheduled": true`) {
+		t.Errorf("config = %s", cfg)
+	}
+	for _, private := range []string{"Asia/Tokyo", "private-name", "thu", "09:17", "18:43"} {
+		if strings.Contains(cfg, private) {
+			t.Errorf("config exposes %s: %s", private, cfg)
+		}
+	}
+	if !strings.Contains(string(p.Entry("selection.json").Data), "profile=day reserve=20") {
+		t.Error("selection reason lost the profile")
+	}
+}
 
 func TestSecretsAndFormats(t *testing.T) {
 	f := newFixture(t)

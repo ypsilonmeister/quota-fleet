@@ -32,7 +32,7 @@ var InspectColumns = map[string]map[string]string{
 		"evaluation": "result_text last_error",
 		"parsed":     "usage_start usage_end",
 		"match":      "claimed_by session_id workdir worktree_spec session_account session_endpoint",
-		"never":      "created_by project",
+		"never":      "created_by project admission_request",
 	}),
 	"held_jobs": columnClasses(map[string]string{
 		"default": "id status pool alt_pools released_job_id released_pool released_at cancelled_at created_at updated_at " +
@@ -71,6 +71,10 @@ var InspectColumns = map[string]map[string]string{
 		"default": "pool active_until triggered_at consecutive_hits last_job_id last_agent cleared_at updated_at",
 		"notes":   "last_pattern cleared_reason",
 	}),
+	"usage_snapshot_history": columnClasses(map[string]string{"never": "id first_seen_at last_seen_at poll_seconds " +
+		"format status error_code content_hash snapshot_json"}),
+	"cooldown_events": columnClasses(map[string]string{"never": "id pool event at active_until triggered_at " +
+		"consecutive_hits job_id reason_code"}),
 	"decision_log":     columnClasses(map[string]string{"default": "id created_at job_id review_job_id verdict score model"}),
 	"job_state_checks": columnClasses(map[string]string{"default": "job_id", "parsed": "checks_json", "never": "registrant"}),
 	"state_check_runs": columnClasses(map[string]string{
@@ -136,6 +140,11 @@ var InspectColumns = map[string]map[string]string{
 	"chain_decision_resolutions": columnClasses(map[string]string{
 		"default": "stopped_run_id resolved_by_run_id checkpoint_run_id recorded_at",
 	}),
+	"chain_approvals": columnClasses(map[string]string{
+		"default": "run_id seq gate state verdict_hash reviewed_commit requested_at decided_at",
+		"notes":   "comment",
+		"never":   "decided_by",
+	}),
 	"chain_notifications": columnClasses(map[string]string{
 		"default": "run_id revision kind attempts next_attempt_at sent_at created_at",
 		"notes":   "last_error",
@@ -150,7 +159,8 @@ var InspectColumns = map[string]map[string]string{
 		"default": "job_id expires_at created_at updated_at",
 		"match":   "claim_token holder",
 	}),
-	"meta": columnClasses(map[string]string{"match": "key value", "never": "updated_at"}),
+	"usage_intervals": columnClasses(map[string]string{"never": "job_id claim_nonce pool started_at ended_at project start_json end_json"}),
+	"meta":            columnClasses(map[string]string{"match": "key value", "never": "updated_at"}),
 
 	// Paths, the repository and the endpoint of managed worktrees are not collected.
 	"worktree_allocations": columnClasses(map[string]string{"never": "id host endpoint_json root path repo_path branch " +
@@ -165,15 +175,21 @@ var InspectColumns = map[string]map[string]string{
 	"reconciler_dedup":       columnClasses(map[string]string{"never": "dedup_key first_seen_at last_reported_at count"}),
 	"push_subscriptions":     columnClasses(map[string]string{"never": "endpoint p256dh auth created_at user_agent token_id"}),
 	"push_deleted_endpoints": columnClasses(map[string]string{"never": "endpoint_hash deleted_at"}),
+	"secret_allowances":      columnClasses(map[string]string{"never": "fingerprint rule reason created_by created_at revoked_at"}),
+	"chain_secret_scans": columnClasses(map[string]string{"never": "run_id seq mode result incomplete_json base_sha " +
+		"head_sha blocked_total allowed_total scanned_at"}),
+	"chain_secret_findings": columnClasses(map[string]string{"never": "run_id seq ordinal rule source name commit_sha line col fingerprint"}),
 	"job_preconditions": columnClasses(map[string]string{"never": "job_id checks_json registrant uses_github state " +
 		"claim_token code reason generation failures observed_at next_attempt_at waiting_since waiting_generation " +
 		"checking_since reported_key"}),
 	"job_precondition_evidence": columnClasses(map[string]string{"never": "job_id generation evidence_json"}),
-	"usage_attempts":            columnClasses(map[string]string{"never": "job_id claim_nonce project pool started_at ended_at start_json end_json"}),
 	"job_change_guards":         columnClasses(map[string]string{"never": "job_id guard_json base_sha repo_root recorded_at"}),
 	"chain_change_bases": columnClasses(map[string]string{"never": "run_id base_sha repo_root source_job_id " +
 		"inherited_from_run_id recorded_at"}),
 	"change_guard_results": columnClasses(map[string]string{"never": "job_id claim_token passed evidence_json checked_at"}),
+	"supersede_registrations": columnClasses(map[string]string{"never": "seq request_id supersede_key owner own_only " +
+		"job_id held_id superseded_by_seq created_at"}),
+	"supersede_events": columnClasses(map[string]string{"never": "newer_seq older_seq job_id held_id created_at"}),
 }
 
 func columnClasses(groups map[string]string) map[string]string {
@@ -550,7 +566,7 @@ func (q *inspectTx) chain(id string) error {
 	}
 	for _, table := range []string{"chain_steps", "chain_artifacts", "chain_publish", "chain_publish_targets",
 		"chain_state_targets", "chain_state_heads", "chain_fix_heads", "chain_fix_trees", "chain_convergence_checks",
-		"chain_notifications"} {
+		"chain_notifications", "chain_approvals"} {
 		if _, err := q.query(table, []string{"run_id"}, id); err != nil {
 			return err
 		}

@@ -103,3 +103,18 @@ func TestPrintJobDetailsUsageMeasurement(t *testing.T) {
 		}
 	})
 }
+
+func TestPrintUsageUnchangedAndOverlap(t *testing.T) {
+	zero, one := 0.0, 1.0
+	line := formatUsageDeltaLine(&store.UsageDelta{WeeklyUsedPct: &zero, ShortUsedPct: &one, WeeklyUnchanged: true})
+	for _, want := range []string{"weekly_used=0% short_used=1%", "weekly_unchanged=true"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("line missing %q: %s", want, line)
+		}
+	}
+	var buf bytes.Buffer
+	printUsageOverlap(&buf, &store.UsageOverlap{Overlapped: true, JobIDs: []int64{2981, 2984}, JobCount: 2})
+	if got := buf.String(); got != "usage_overlap: #2981, #2984\n" {
+		t.Errorf("got %q", got)
+	}
+}
