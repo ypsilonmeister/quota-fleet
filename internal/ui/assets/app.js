@@ -4068,8 +4068,18 @@ function formatTime(iso) {
   }
 
   // ==================== 9. Chain approvals (/ui/approvals) ====================
-  async function renderApprovals() {
-    setLoading(L("approvals.title"));
+  // Typed comments by "<run_id>:<seq>", so that a re-render keeps them.
+  const approvalDrafts = new Map();
+  // An older fetch never overwrites the list drawn by a newer one.
+  let approvalsRequested = 0;
+  let approvalsDrawn = 0;
+
+  // refresh keeps the current list on screen while the new one is fetched.
+  async function renderApprovals(refresh) {
+    const request = ++approvalsRequested;
+    if (!refresh) {
+      setLoading(L("approvals.title"));
+    }
     const meta = await apiFetch("/meta");
     const canApprove = meta.ok && ((meta.data && meta.data.scopes) || []).includes("approve");
     const runs = [];
@@ -4082,9 +4092,10 @@ function formatTime(iso) {
       runs.push.apply(runs, (res.data && res.data.runs) || []);
       cursor = res.data && res.data.has_more ? res.data.next_cursor : "";
     } while (cursor && runs.length < 500);
-    if (location.pathname !== "/ui/approvals") {
+    if (location.pathname !== "/ui/approvals" || request < approvalsDrawn) {
       return;
     }
+    approvalsDrawn = request;
     const cards = runs.filter((run) => run.pending_approval).map((run) => approvalCard(run, canApprove));
     dom.app.replaceChildren.apply(dom.app, [
       el("div", { className: "page-header" }, [el("h1", { text: L("approvals.title") })])
@@ -4106,7 +4117,9 @@ function formatTime(iso) {
       lines.push(el("p", { className: "alert alert-error", text: L("approvals.noApprover") }));
     }
     if (canApprove) {
-      const comment = el("textarea", { rows: 3, "aria-label": L("approvals.comment"), placeholder: L("approvals.comment") });
+      const draftKey = run.id + ":" + a.seq;
+      const comment = el("textarea", { rows: 3, "aria-label": L("approvals.comment"), placeholder: L("approvals.comment"),
+        value: approvalDrafts.get(draftKey) || "", onInput: () => approvalDrafts.set(draftKey, comment.value) });
       const buttons = [];
       const decide = async function (decision) {
         if (decision === "reject" && !comment.value.trim()) {
@@ -4127,7 +4140,8 @@ function formatTime(iso) {
             buttons.forEach((b) => { b.disabled = false; });
             return;
           }
-          await renderApprovals();
+          approvalDrafts.delete(draftKey);
+          await renderApprovals(true);
         } catch (_err) {
           showBanner("error", L("approvals.decideFailed"));
           buttons.forEach((b) => { b.disabled = false; });
@@ -4454,7 +4468,13 @@ function formatTime(iso) {
     // Read when about to display: the toggle may change while the worker is activating.
     isEnabled: function () { return notifyController.isEnabled(); },
     focus: function () { window.focus(); },
-    openJob: function (jobID) { navigate("/ui/jobs/" + jobID); }
+    openJob: function (jobID) { navigate("/ui/jobs/" + jobID); },
+    refreshApprovals: function () {
+      if (location.pathname !== "/ui/approvals" || !hasCredentialsConfigured()) return;
+      renderApprovals(true).catch(function () {
+        showBanner("error", L("approvals.fetchFailed"));
+      });
+    }
   });
 
   // The latest view of the notification toggle (docs/14); the Web Push view is added to

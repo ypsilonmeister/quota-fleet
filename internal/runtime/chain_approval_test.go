@@ -295,9 +295,8 @@ func TestChainApprovalAPIAndResume(t *testing.T) {
 	approver := []config.APITokenConfig{{Name: "human", Token: "approver-token", Scopes: []string{config.ScopeRead, config.ScopeApprove}}}
 	e.extraTokens = approver
 	e.serve()
-	post := func(body any) (int, string) {
+	postRaw := func(b []byte) (int, string) {
 		t.Helper()
-		b, _ := json.Marshal(body)
 		req, _ := http.NewRequest(http.MethodPost, e.url+"/chains/"+r.ID+"/approval", bytes.NewReader(b))
 		req.Header.Set("Authorization", "Bearer approver-token")
 		resp, err := http.DefaultClient.Do(req)
@@ -308,6 +307,21 @@ func TestChainApprovalAPIAndResume(t *testing.T) {
 		var out bytes.Buffer
 		_, _ = out.ReadFrom(resp.Body)
 		return resp.StatusCode, out.String()
+	}
+	post := func(body any) (int, string) {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		return postRaw(b)
+	}
+	// Bytes the decoder would turn into U+FFFD are refused and the approval stays open.
+	for _, comment := range []string{"\xff", `\ud800`, `\udc00x`, `\\\udfff`} {
+		status, out := postRaw([]byte(`{"seq":2,"decision":"reject","comment":"` + comment + `"}`))
+		if status != http.StatusBadRequest {
+			t.Fatalf("comment %q: %d %s", comment, status, out)
+		}
+	}
+	if s := e.snapshot(r.ID); s.Approval.State != store.ChainApprovalPending {
+		t.Fatalf("approval = %+v", s.Approval)
 	}
 	for _, bad := range []map[string]any{
 		{"decision": "approve"}, {"seq": 2, "decision": "reject"}, {"seq": 2, "decision": "approve", "extra": 1},

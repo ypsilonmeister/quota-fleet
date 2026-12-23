@@ -36,6 +36,7 @@ var knownCodes = words(
 	"publish_precondition_failed publish_rejected publish_resume_disallowed publish_target_changed",
 	"publish_target_mismatch publish_target_unavailable",
 	"chain_stopped chain_stalled chain_completed chain_publish_cancel_outcome chain_cancelled",
+	"rejected approval_rejected chain_approval_requested",
 )
 
 var codeColumns = words(

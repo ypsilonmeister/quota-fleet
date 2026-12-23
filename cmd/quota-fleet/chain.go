@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -234,6 +235,11 @@ func runChainDecide(decision string, args []string, stdout, stderr io.Writer) in
 	}
 	if decision == "reject" && strings.TrimSpace(*comment) == "" {
 		fmt.Fprintln(stderr, "chain reject failed: --comment is required")
+		return 1
+	}
+	// json.Marshal would silently replace them (e.g. a non UTF-8 terminal).
+	if !utf8.ValidString(*comment) {
+		fmt.Fprintf(stderr, "chain %s failed: --comment must be valid UTF-8\n", decision)
 		return 1
 	}
 	body, _ := json.Marshal(map[string]any{"seq": *seq, "decision": decision, "comment": *comment})

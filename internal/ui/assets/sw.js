@@ -191,7 +191,9 @@ async function openApprovals() {
   const target = windows.find(function (client) { return client.url === url; });
   if (target) {
     try {
-      await target.focus();
+      const focused = (await target.focus()) || target;
+      // The page is not refreshed by job events, so it would still show the old list.
+      focused.postMessage({ type: "qf-refresh-approvals" });
       return;
     } catch (_err) {
       // Fall through to a new window.

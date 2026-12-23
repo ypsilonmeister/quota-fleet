@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -75,6 +78,19 @@ type ChainApprovalResponse struct {
 	AlreadyDecided bool         `json:"already_decided"`
 }
 
+// jsonEscapeRe walks escapes left to right: a surrogate pair, one surrogate, any other.
+var jsonEscapeRe = regexp.MustCompile(`\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|u[dD][89a-fA-F][0-9a-fA-F]{2}|.)`)
+
+func hasLoneSurrogate(body []byte) bool {
+	const loneLength = len(`\ud800`)
+	for _, m := range jsonEscapeRe.FindAll(body, -1) {
+		if len(m) == loneLength {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleDecideChainApproval(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, ok := authPrincipalFromContext(ctx)
@@ -87,7 +103,17 @@ func (s *Server) handleDecideChainApproval(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req ChainApprovalRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON body: %v", err))
+		return
+	}
+	// The decoder would replace these with U+FFFD and record an unreadable comment.
+	if !utf8.Valid(body) || hasLoneSurrogate(body) {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: the body must be valid UTF-8 without unpaired surrogates")
+		return
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON body: %v", err))
