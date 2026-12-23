@@ -94,9 +94,20 @@ var InspectColumns = map[string]map[string]string{
 		"never":   "request_id",
 	}),
 	"chain_artifacts": columnClasses(map[string]string{
-		"default":    "job_id run_id seq status verdict reviewed_commit raw_sha256 captured_at repo pr",
+		"default":    "job_id run_id seq status verdict reviewed_commit raw_sha256 captured_at repo pr finding_ids_json",
 		"evaluation": "reason",
 		"parsed":     "unresolved_findings_json",
+	}),
+	// finding_ids_json holds validated IDs only (r<round>-<number>).
+	"chain_fix_trees": columnClasses(map[string]string{
+		"default": "run_id seq job_id state result kind generation confirm_sha confirmed head_sha tree_sha ref_sha " +
+			"pr_head_sha matched_run_id matched_seq matched_commit done_seen_at attempts next_attempt_at finalized_at",
+		"notes": "detail",
+	}),
+	// The evidence quotes review findings.
+	"chain_convergence_checks": columnClasses(map[string]string{
+		"default":    "run_id seq rule mode result action observed threshold created_at",
+		"evaluation": "evidence_json",
 	}),
 	"chain_publish": columnClasses(map[string]string{
 		"default": "run_id seq repo pr review_seq verdict_hash expected_sha state started_at deadline finished_at " +
@@ -538,7 +549,8 @@ func (q *inspectTx) chain(id string) error {
 		return ErrInspectTargetNotFound
 	}
 	for _, table := range []string{"chain_steps", "chain_artifacts", "chain_publish", "chain_publish_targets",
-		"chain_state_targets", "chain_state_heads", "chain_fix_heads", "chain_notifications"} {
+		"chain_state_targets", "chain_state_heads", "chain_fix_heads", "chain_fix_trees", "chain_convergence_checks",
+		"chain_notifications"} {
 		if _, err := q.query(table, []string{"run_id"}, id); err != nil {
 			return err
 		}

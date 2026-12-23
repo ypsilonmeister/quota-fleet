@@ -28,18 +28,18 @@ var verdictKeys = []string{"schema", "run_id", "seq", "nonce", "verdict", "revie
 // ParseVerdict validates a verdict file against the step it must belong to and returns
 // the artifact row (status captured or invalid). raw_sha256 is always the hash of raw.
 func ParseVerdict(raw []byte, runID string, seq int, nonce string) store.ChainArtifact {
-	return parseArtifact(raw, runID, seq, nonce, "", 0, false, false, false)
+	return parseArtifact(raw, runID, seq, nonce, "", 0, false, false, false, false)
 }
 
 func ParsePublishArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int, target bool) store.ChainArtifact {
-	return parseArtifact(raw, runID, seq, nonce, repo, pr, target, false, false)
+	return parseArtifact(raw, runID, seq, nonce, repo, pr, target, false, false, false)
 }
 
 func ParseDesignVerdict(raw []byte, runID string, seq int, nonce string) store.ChainArtifact {
-	return parseArtifact(raw, runID, seq, nonce, "", 0, false, true, false)
+	return parseArtifact(raw, runID, seq, nonce, "", 0, false, true, false, false)
 }
 
-func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int, target, design, headReport bool) store.ChainArtifact {
+func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int, target, design, headReport, findingIDs bool) store.ChainArtifact {
 	sum := sha256.Sum256(raw)
 	a := store.ChainArtifact{RunID: runID, Seq: seq, RawSHA256: hex.EncodeToString(sum[:])}
 	invalid := func(format string, args ...any) store.ChainArtifact {
@@ -68,6 +68,9 @@ func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int
 	allowed := keys
 	if !target {
 		allowed = append(append([]string(nil), keys...), "unresolved_findings")
+	}
+	if findingIDs {
+		allowed = append(allowed, "finding_ids")
 	}
 	fields, err := decodeStrictObject(raw, allowed)
 	if err != nil {
@@ -155,7 +158,16 @@ func parseArtifact(raw []byte, runID string, seq int, nonce, repo string, pr int
 	a.Verdict = verdict
 	a.ReviewedCommit = commit
 	a.UnresolvedFindings = parseFindings(fields["unresolved_findings"], verdict)
+	if findingIDs {
+		a.FindingIDs = parseFindingIDs(fields["finding_ids"])
+	}
 	return a
+}
+
+// ParseGuardedPublishVerdict is ParsePublishArtifact for a review of a run with a
+// convergence_guard: the optional finding_ids key is accepted.
+func ParseGuardedPublishVerdict(raw []byte, runID string, seq int, nonce, repo string, pr int) store.ChainArtifact {
+	return parseArtifact(raw, runID, seq, nonce, repo, pr, false, false, false, true)
 }
 
 // A malformed optional list does not invalidate an otherwise valid verdict.
@@ -223,5 +235,5 @@ func decodeStrictObject(raw []byte, keys []string) (map[string]json.RawMessage, 
 // ParseHeadReport reads a v2 stateful implement or fix artifact. A fix supplies
 // the frozen PR number so its report cannot replace the original target.
 func ParseHeadReport(raw []byte, runID string, seq int, nonce string, pr int) store.ChainArtifact {
-	return parseArtifact(raw, runID, seq, nonce, "", pr, true, false, true)
+	return parseArtifact(raw, runID, seq, nonce, "", pr, true, false, true, false)
 }
