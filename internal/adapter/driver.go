@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -1350,41 +1349,7 @@ func shellEnvValue(v string) string {
 // normalizeRemotePath cleans a POSIX, tilde-prefixed, or Windows path for prefix/containment checks.
 // Windows drive paths (e.g. `H:\a`) and UNC paths (`\\server\share`) are normalized to lowercase
 // forward-slash form with traversal clamped to the drive/UNC root.
-func normalizeRemotePath(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return ""
-	}
-	p = strings.ReplaceAll(p, `\`, `/`)
-	if p == "~" {
-		return "~"
-	}
-	if strings.HasPrefix(p, "~/") {
-		cleaned := path.Clean("/" + p[2:])
-		if cleaned == "/" {
-			return "~"
-		}
-		return "~" + cleaned
-	}
-	if len(p) >= 2 && isASCIILetter(p[0]) && p[1] == ':' {
-		drive := strings.ToLower(p[:2])
-		rest := p[2:]
-		if rest == "" || rest == "/" {
-			return drive + "/"
-		}
-		cleaned := path.Clean("/" + rest)
-		return drive + strings.ToLower(cleaned)
-	}
-	if strings.HasPrefix(p, "//") {
-		rest := strings.TrimLeft(p, "/")
-		if rest == "" {
-			return "//"
-		}
-		cleaned := path.Clean("/" + rest)
-		return "/" + strings.ToLower(cleaned)
-	}
-	return path.Clean(p)
-}
+func normalizeRemotePath(p string) string { return config.NormalizeRemotePath(p) }
 
 func isASCIILetter(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -1408,27 +1373,5 @@ func isSubpath(target, root string) bool {
 
 // isPathDenied reports whether target equals or lies inside any configured deny path.
 func isPathDenied(target string, denyPaths []string) bool {
-	nt := normalizeRemotePath(target)
-	if nt == "" {
-		return false
-	}
-	for _, dp := range denyPaths {
-		nd := normalizeRemotePath(dp)
-		if nd == "" {
-			continue
-		}
-		if nt == nd {
-			return true
-		}
-		if strings.HasSuffix(nd, "/") {
-			if strings.HasPrefix(nt, nd) {
-				return true
-			}
-			continue
-		}
-		if strings.HasPrefix(nt, nd+"/") {
-			return true
-		}
-	}
-	return false
+	return config.PathDenied(target, denyPaths)
 }

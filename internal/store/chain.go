@@ -155,7 +155,7 @@ const chainRunColumns = `
 	id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 	status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
 	next_check_at, check_failures, created_at, updated_at, publish_repo_id,
-	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key
+	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key, worktree_allocation_id
 `
 
 const chainStepColumns = `
@@ -174,7 +174,7 @@ func scanChainRun(s rowScanner) (*ChainRun, error) {
 	if err := s.Scan(&r.ID, &r.RequestID, &r.Owner, &r.Title, &r.Scope, &r.DefinitionJSON, &r.DefinitionHash,
 		&r.DefinitionVersion, &status, &r.CurrentSeq, &r.Revision, &r.Round, &r.MaxRounds, &r.MaxSteps,
 		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt, &r.PublishRepoID,
-		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey, &r.StateTargetKey); err != nil {
+		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey, &r.StateTargetKey, &r.WorktreeAllocationID); err != nil {
 		return nil, err
 	}
 	r.Status = ChainRunStatus(status)
@@ -695,6 +695,9 @@ func (s *Store) insertChainStepTx(
 		heldArg any
 	)
 	if w.Hold {
+		if err := conn.QueryRowContext(ctx, `SELECT worktree_allocation_id FROM chain_runs WHERE id = ?`, run.ID).Scan(&p.WorktreeAllocationID); err != nil {
+			return 0, "", err
+		}
 		altJSON, err := encodeAltPools(w.HoldAltPools)
 		if err != nil {
 			return 0, "", fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, err)
@@ -710,6 +713,11 @@ func (s *Store) insertChainStepTx(
 		}, altJSON, string(payloadBytes), run.ID, seq)
 		if err != nil {
 			return 0, "", err
+		}
+		if p.WorktreeAllocationID != "" {
+			if _, err := conn.ExecContext(ctx, `UPDATE held_jobs SET worktree_allocation_id = ? WHERE id = ?`, p.WorktreeAllocationID, heldID); err != nil {
+				return 0, "", err
+			}
 		}
 		heldArg = heldID
 	} else {
@@ -814,9 +822,27 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			return err
 		}
 		nowStr := formatTime(time.Now().UTC())
+		// The allocation row, the run and its first step commit together (docs/28).
+		first := p.First
+		allocID := ""
+		if p.Worktree != nil {
+			alloc := *p.Worktree
+			if err := s.insertAllocationTx(ctx, conn, &alloc); err != nil {
+				return err
+			}
+			allocID = alloc.ID
+		} else {
+			bound := first.Params
+			bound.WorktreeAllocationID = ""
+			if err := s.bindExplicitWorkdirTx(ctx, conn, &bound); err != nil {
+				return err
+			}
+			allocID = bound.WorktreeAllocationID
+		}
+		first.Params.WorktreeAllocationID = allocID
 		run := &ChainRun{ID: runID, Owner: p.Owner, DefinitionVersion: p.DefinitionVersion, DefinitionJSON: p.DefinitionJSON, StateTargetKey: key}
 		if key != "" {
-			if err := verifyStepStateChecks(&ChainSnapshot{Run: run}, p.FirstStep, p.First.Params); err != nil {
+			if err := verifyStepStateChecks(&ChainSnapshot{Run: run}, p.FirstStep, first.Params); err != nil {
 				return err
 			}
 		}
@@ -833,7 +859,12 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			p.DefinitionHash, p.DefinitionVersion, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID, p.WorkspaceKey, key); err != nil {
 			return classifyChainStateTargetConflict(err)
 		}
-		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, 0, nil, nil, ChainBranchStart, p.First, nowStr); err != nil {
+		if allocID != "" {
+			if _, err := conn.ExecContext(ctx, `UPDATE chain_runs SET worktree_allocation_id = ? WHERE id = ?`, allocID, runID); err != nil {
+				return err
+			}
+		}
+		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, 0, nil, nil, ChainBranchStart, first, nowStr); err != nil {
 			return err
 		}
 		if err := s.fault(ChainFaultCreateAfterStep); err != nil {
