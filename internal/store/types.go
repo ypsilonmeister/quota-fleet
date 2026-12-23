@@ -273,6 +273,12 @@ type CreateJobParams struct {
 
 	// ChangeGuard bounds what the job may change (docs/28-change-guard.md).
 	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
+
+	// SupersedeKey cancels the older unstarted registrations of the same key (docs/20).
+	SupersedeKey string `json:"supersede_key,omitempty"`
+	// SupersedeOwnOnly limits that to registrations of CreatedBy. The API sets it for a
+	// token without operate; it is kept only in the registration row.
+	SupersedeOwnOnly bool `json:"-"`
 }
 
 // CompleteResult holds the outcome of Complete.

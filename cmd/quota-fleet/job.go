@@ -57,7 +57,7 @@ func runJob(args []string, stdout, stderr io.Writer) int {
 
 func printJobUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  quota-fleet job create --title <title> [--agent ...] [--host ...] [--workdir ...] [--instructions ...] [--acceptance ...] [--request-id ...] [--parent <id>] [--target-ref ...] [--model ...] [--pool ...] [--draft] [--url URL] [--config fleet.yaml] [--direct [--db path]]")
+	fmt.Fprintln(w, "  quota-fleet job create --title <title> [--agent ...] [--host ...] [--workdir ...] [--instructions ...] [--acceptance ...] [--request-id ...] [--parent <id>] [--target-ref ...] [--model ...] [--pool ...] [--draft] [--supersede-key key] [--url URL] [--config fleet.yaml] [--direct [--db path]]")
 	fmt.Fprintln(w, "  quota-fleet job list --status <status> [--limit N] [--cursor ID] [--db path] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job explain <id> | --held-id <held_id> [--json] [--url URL] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job get <id> [--db path] [--config fleet.yaml]")
@@ -113,6 +113,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		draft        bool
 		direct       bool
 		apiURL       string
+		supersedeKey string
 	)
 
 	fs.StringVar(&cfgPath, "config", resolveDefaultConfigPath(), "path to fleet.yaml")
@@ -132,6 +133,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&model, "model", "", "model name")
 	fs.StringVar(&pool, "pool", "", "quota pool name")
 	fs.BoolVar(&draft, "draft", false, "create job in draft status")
+	fs.StringVar(&supersedeKey, "supersede-key", "", "cancel older unstarted registrations with the same key (docs/20)")
 
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -167,6 +169,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		AcceptanceCriteria: acceptance,
 		Model:              model,
 		Pool:               pool,
+		SupersedeKey:       supersedeKey,
 	}
 	if parentID > 0 {
 		p := parentID
@@ -245,7 +248,7 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		Agent: params.Agent, Host: params.Host, Workdir: params.Workdir,
 		TargetRef: params.TargetRef, Instructions: params.Instructions,
 		AcceptanceCriteria: params.AcceptanceCriteria, ParentID: params.ParentID,
-		Model: params.Model, Pool: params.Pool,
+		Model: params.Model, Pool: params.Pool, SupersedeKey: params.SupersedeKey,
 	})
 	if err != nil {
 		return err

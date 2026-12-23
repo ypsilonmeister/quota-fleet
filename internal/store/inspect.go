@@ -178,6 +178,9 @@ var InspectColumns = map[string]map[string]string{
 	"chain_change_bases": columnClasses(map[string]string{"never": "run_id base_sha repo_root source_job_id " +
 		"inherited_from_run_id recorded_at"}),
 	"change_guard_results": columnClasses(map[string]string{"never": "job_id claim_token passed evidence_json checked_at"}),
+	"supersede_registrations": columnClasses(map[string]string{"never": "seq request_id supersede_key owner own_only " +
+		"job_id held_id superseded_by_seq created_at"}),
+	"supersede_events": columnClasses(map[string]string{"never": "newer_seq older_seq job_id held_id created_at"}),
 }
 
 func columnClasses(groups map[string]string) map[string]string {

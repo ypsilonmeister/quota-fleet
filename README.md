@@ -218,6 +218,9 @@ is still open).
 > - **Change guard** ([docs/28-change-guard](docs/28-change-guard.md); on `main`,
 >   not in v0.4.0; applies only when a job or chain declares it): limits changed
 >   paths and size. It is a check at completion, not a sandbox.
+> - **Superseding unstarted jobs** ([docs/20](docs/20-held-supersede.md); on
+>   `main`, not in v0.4.0; applies only when a job sets `supersede_key`): a new
+>   registration cancels older held, queued and waiting ones with the same key.
 > - **Plan dry run** ([docs/27](docs/27-plan-dry-run.md); on `main`, not in
 >   v0.4.0): `quota-fleet plan --dry-run`, a read-only snapshot that does not
 >   predict future quota consumption.
@@ -237,9 +240,6 @@ is still open).
 > - Chain Driver follow-ups: UI view for chain runs and Web Push for chain
 >   notifications ([docs/22](docs/22-chain-runs.md)). (Session resume and
 >   MCP chain operations have since shipped.)
-> - Superseding held jobs (docs/20): not implemented on `main`.
->   [PR #24](https://github.com/ypsilonmeister/quota-fleet/pull/24) was closed
->   without merging.
 > - Burn-down research jobs ([docs/03](docs/03-quota-gate.md)): design only.
 
 </details>
@@ -751,7 +751,7 @@ the missing control plane around them.
 - `docs/17-i18n.md` — web UI internationalization (dictionary, how to add strings)
 - `docs/18-review-gate.md` — review gate (Gemini Decision API verdict endpoint) and how to roll it out
 - `docs/19-selector.md` — Selector implementation (modes, selection table, records)
-- `docs/20-held-supersede.md` — held-job supersede design, **not implemented** on `main` (the file exists only on the branch of [PR #24](https://github.com/ypsilonmeister/quota-fleet/pull/24), which was closed without merging)
+- `docs/20-held-supersede.md` — `supersede_key`: cancel older unstarted jobs and holds of the same role
 - `docs/21-job-effort.md` — per-job reasoning effort (`effort`: codex / claude)
 - `docs/22-chain-runs.md` — self-driving chain runs
 - `docs/24-host-gate.md` — Host Gate: per-host availability and claim limits

@@ -176,6 +176,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate change guards: %w", err)
 	}
+	if _, err := writeDB.ExecContext(ctx, supersedeSchemaSQL); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate supersede registrations: %w", err)
+	}
 	if err := ensureHeldJobsColumns(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate held_jobs: %w", err)
@@ -396,6 +400,10 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 	if err := ValidateOnRateLimit(p.OnRateLimit); err != nil {
 		return nil, false, err
 	}
+	if err := ValidateSupersede(p); err != nil {
+		return nil, false, err
+	}
+	p.SupersedeKey = strings.TrimSpace(p.SupersedeKey)
 
 	var (
 		result  *Job
@@ -409,11 +417,18 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 			if err := matchJobStateChecks(ctx, conn, existing.ID, p); err != nil {
 				return err
 			}
+			if err := matchRegisteredSupersedeKey(ctx, conn, existing.RequestID, p); err != nil {
+				return err
+			}
 			result = existing
 			created = false
 			return nil
 		}
 		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+
+		if err := checkHeldBeforeCreate(ctx, conn, p); err != nil {
 			return err
 		}
 
@@ -431,11 +446,17 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 					if err := matchJobStateChecks(ctx, conn, existing.ID, p); err != nil {
 						return err
 					}
+					if err := matchRegisteredSupersedeKey(ctx, conn, existing.RequestID, p); err != nil {
+						return err
+					}
 					result = existing
 					created = false
 					return nil
 				}
 			}
+			return err
+		}
+		if err := registerSupersedeTx(ctx, conn, changes, params, &job.ID, ""); err != nil {
 			return err
 		}
 		result = job
@@ -1186,6 +1207,10 @@ func (s *Store) Requeue(ctx context.Context, jobID int64) (*Job, error) {
 		}
 
 		if err := resetPreconditionsTx(ctx, conn, jobID); err != nil {
+			return err
+		}
+		// A person's requeue wins over superseding; the history stays (docs/20).
+		if _, err := conn.ExecContext(ctx, `UPDATE supersede_registrations SET superseded_by_seq = NULL WHERE job_id = ?`, jobID); err != nil {
 			return err
 		}
 		if err := s.insertOutboxTx(ctx, conn, jobID, "requeue", "queued", nowStr); err != nil {

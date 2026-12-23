@@ -581,6 +581,21 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		Role:   req.Role,
 		Weight: req.Weight,
 	}
+	key, err := store.NormalizeSupersedeKey(req.SupersedeKey)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if key != "" {
+		admReq.Params.SupersedeKey = key
+		// docs/12: without operate, a token cancels only what it registered.
+		p, _ := authPrincipalFromContext(r.Context())
+		admReq.Params.SupersedeOwnOnly = !p.hasScope(config.ScopeOperate)
+		if err := store.ValidateSupersede(admReq.Params); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if err := adm.ValidateRequest(admReq); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -886,6 +901,9 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 					return
 				}
 				writeError(w, http.StatusConflict, err.Error())
+			case errors.Is(err, store.ErrParentNotFound), errors.Is(err, store.ErrParentTerminal):
+				// Only a keyed hold checks its parent at registration (docs/20).
+				writeError(w, http.StatusBadRequest, err.Error())
 			case errors.Is(err, store.ErrConflict):
 				resp := HeldConflictResponse{Error: err.Error()}
 				if held != nil {
@@ -958,6 +976,10 @@ func (s *Server) writeCreatedJob(w http.ResponseWriter, ctx context.Context, job
 	}
 	dto := toJobDTO(job)
 	dto.WorkspaceConflict = blocker
+	if dto.SupersedeInfo, err = s.store.JobSupersedeInfo(ctx, job.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if err := s.addChangeGuard(ctx, dto, job.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1003,6 +1025,12 @@ func (s *Server) writeHeldJob(w http.ResponseWriter, ctx context.Context, held *
 	}
 	dto := toHeldJobDTO(held, s.nowFn())
 	dto.WorkspaceConflict = blocker
+	infos, err := s.store.HeldSupersedeInfo(ctx, []string{held.ID})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	dto.SupersedeInfo = infos[held.ID]
 	writeJSON(w, http.StatusAccepted, HoldJobResponse{
 		HeldID:  held.ID,
 		Held:    dto,
@@ -1076,7 +1104,17 @@ func (s *Server) handleListHeldJobs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items := toHeldJobDTOs(page.Held, s.nowFn())
+	ids := make([]string, len(page.Held))
 	for i, held := range page.Held {
+		ids[i] = held.ID
+	}
+	infos, err := s.store.HeldSupersedeInfo(r.Context(), ids)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for i, held := range page.Held {
+		items[i].SupersedeInfo = infos[held.ID]
 		items[i].WorkspaceConflict, err = s.store.HeldWorkspaceConflict(r.Context(), held)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -1352,6 +1390,10 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 	dto.HostGate = info[job.ID]
 	dto.WorkspaceConflict, err = s.store.WorkspaceConflict(r.Context(), job)
 	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if dto.SupersedeInfo, err = s.store.JobSupersedeInfo(r.Context(), job.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
