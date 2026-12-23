@@ -40,9 +40,9 @@ func storedPriority(v string) string {
 	return v
 }
 
-// matchScheduling applies the single-job resend rule: an omitted value is accepted, an
+// MatchScheduling applies the single-job resend rule: an omitted value is accepted, an
 // explicit value must equal the saved one.
-func matchScheduling(project, priority string, p CreateJobParams) error {
+func MatchScheduling(project, priority string, p CreateJobParams) error {
 	if v := strings.TrimSpace(p.Project); v != "" && v != project {
 		return fmt.Errorf("%w: request_id is already registered with a different project", ErrConflict)
 	}
@@ -60,7 +60,7 @@ func matchJobScheduling(ctx context.Context, q queryRower, jobID int64, p Create
 	if err := q.QueryRowContext(ctx, `SELECT project, priority FROM jobs WHERE id=?`, jobID).Scan(&project, &priority); err != nil {
 		return err
 	}
-	return matchScheduling(project, priority, p)
+	return MatchScheduling(project, priority, p)
 }
 
 // inheritProject fills an omitted project from the parent job. Priority is deliberately not

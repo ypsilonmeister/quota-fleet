@@ -97,3 +97,45 @@ func TestSchedulingAPI(t *testing.T) {
 		post("/chains", "tok-reg", chain("c", other), http.StatusConflict)
 	}
 }
+
+// Under an enforced Quota Gate the API answers a resend from the existing job itself.
+func TestSchedulingResendUnderGateEnforce(t *testing.T) {
+	_, st, ts := newTestServer(t, Options{
+		InstanceID: "sched-gate", GateMode: config.GateModeEnforce,
+		Tokens: []config.APITokenConfig{
+			{Name: "ops", Token: "tok-ops", Scopes: []string{config.ScopeRegister, config.ScopeRead, config.ScopeOperate}},
+		},
+	})
+	body := func(id, project, priority string) map[string]any {
+		return map[string]any{"request_id": id, "title": id, "project": project, "priority": priority}
+	}
+	ctx := context.Background()
+	if _, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "one", Title: "one", Project: "a", Priority: "background"}); err != nil {
+		t.Fatal(err)
+	}
+	held, _, err := st.HoldJob(ctx, store.HoldJobParams{RequestID: "rel",
+		Payload: store.CreateJobParams{Title: "rel", Project: "a", Priority: "background"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ReleaseHeld(ctx, store.ReleaseHeldParams{HeldID: held.ID, ExpectedVersion: held.Version}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"one", "rel"} {
+		for _, c := range []struct {
+			project, priority string
+			want              int
+		}{
+			{"a", "background", http.StatusOK},
+			{"", "", http.StatusOK},
+			{"b", "", http.StatusConflict},
+			{"", "normal", http.StatusConflict},
+			{"", "urgent", http.StatusConflict},
+		} {
+			resp := doJSON(t, http.MethodPost, ts.URL+"/jobs", "tok-ops", body(id, c.project, c.priority))
+			if resp.StatusCode != c.want {
+				t.Errorf("%s project=%q priority=%q status=%d want %d", id, c.project, c.priority, resp.StatusCode, c.want)
+			}
+		}
+	}
+}

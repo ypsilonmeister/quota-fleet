@@ -315,7 +315,7 @@ func verifyStepStateChecks(snap *ChainSnapshot, step string, p CreateJobParams) 
 
 // MatchHeldDeclarations applies both resend rules to a saved hold.
 func MatchHeldDeclarations(held, p CreateJobParams) error {
-	if err := matchScheduling(held.Project, held.Priority, p); err != nil {
+	if err := MatchScheduling(held.Project, held.Priority, p); err != nil {
 		return err
 	}
 	if err := MatchStateChecks(held.StateChecks, held.StateCheckBy, p); err != nil {

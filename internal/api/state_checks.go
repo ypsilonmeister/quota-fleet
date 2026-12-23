@@ -89,7 +89,12 @@ func (s *Server) existingStateRepos(ctx context.Context, requestIDs ...string) (
 }
 
 // matchExistingJob applies the resend rule before an existing job is returned.
-func (s *Server) matchExistingJob(w http.ResponseWriter, ctx context.Context, jobID int64, params store.CreateJobParams) bool {
+func (s *Server) matchExistingJob(w http.ResponseWriter, ctx context.Context, job *store.Job, params store.CreateJobParams) bool {
+	if err := store.MatchScheduling(job.Project, job.Priority, params); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return false
+	}
+	jobID := job.ID
 	cur, err := s.store.GetJobStateChecks(ctx, jobID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

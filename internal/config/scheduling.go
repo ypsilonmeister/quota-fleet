@@ -71,8 +71,26 @@ func (c *ProjectLimitsConfig) UnmarshalYAML(value *yaml.Node) error {
 	if err := knownKeys(value, "scheduling.project_limits", "mode", "max_claimed"); err != nil {
 		return err
 	}
-	type raw ProjectLimitsConfig
-	return value.Decode((*raw)(c))
+	// Decoded untyped first: decoding into int would silently truncate 1.9 to 1.
+	var raw struct {
+		Mode       string         `yaml:"mode"`
+		MaxClaimed map[string]any `yaml:"max_claimed"`
+	}
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	c.Mode, c.MaxClaimed = raw.Mode, nil
+	for name, v := range raw.MaxClaimed {
+		n, ok := v.(int)
+		if !ok {
+			return fmt.Errorf("scheduling.project_limits.max_claimed.%s must be an integer (got %v)", name, v)
+		}
+		if c.MaxClaimed == nil {
+			c.MaxClaimed = make(map[string]int, len(raw.MaxClaimed))
+		}
+		c.MaxClaimed[name] = n
+	}
+	return nil
 }
 
 // UnmarshalYAML rejects unknown keys.

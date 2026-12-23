@@ -776,7 +776,7 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 
 	// Idempotency #1: if a job already exists for request_id, return it immediately without holding.
 	if existingJob, err := s.store.GetJobByRequestID(ctx, reqID); err == nil {
-		if !s.matchExistingJob(w, ctx, existingJob.ID, params) {
+		if !s.matchExistingJob(w, ctx, existingJob, params) {
 			return
 		}
 		s.writeCreatedJob(w, ctx, existingJob, false)
@@ -851,7 +851,7 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 			switch {
 			case errors.Is(err, store.ErrJobAlreadyExists):
 				if existingJob, jerr := s.store.GetJobByRequestID(ctx, reqID); jerr == nil {
-					if !s.matchExistingJob(w, ctx, existingJob.ID, params) {
+					if !s.matchExistingJob(w, ctx, existingJob, params) {
 						return
 					}
 					s.writeCreatedJob(w, ctx, existingJob, false)
@@ -898,7 +898,7 @@ func (s *Server) handleCreateJobEnforce(w http.ResponseWriter, r *http.Request, 
 			}
 			return
 		}
-		if !s.matchExistingJob(w, ctx, job.ID, params) {
+		if !s.matchExistingJob(w, ctx, job, params) {
 			return
 		}
 		s.writeCreatedJob(w, ctx, job, false)
