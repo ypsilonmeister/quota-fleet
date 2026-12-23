@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -307,7 +308,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		ws.RepoPath = strings.TrimSpace(ws.RepoPath)
 		ws.BaseRef = strings.TrimSpace(ws.BaseRef)
 		ws.Branch = strings.TrimSpace(ws.Branch)
-		if ws.RepoPath == "" && ws.BaseRef == "" && ws.Branch == "" {
+		if ws.RepoPath == "" && ws.BaseRef == "" && ws.Branch == "" && !ws.Managed {
 			d.Workspace.WorktreeSpec = nil
 		}
 	}
@@ -315,7 +316,17 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	// resolved per job by the adapter (WorkdirRoot/job-<id>), so worktree_spec alone would
 	// give each step its own worktree; the shared workdir is therefore required, and
 	// worktree_spec only says how to create it the first time (later steps reuse it).
-	if d.Workspace.Workdir == "" {
+	if d.Managed() {
+		ws := d.Workspace.WorktreeSpec
+		switch {
+		case d.Workspace.Workdir != "":
+			return fmt.Errorf("%w: workspace.workdir must be empty with worktree_spec.managed", ErrInvalidDefinition)
+		case d.Workspace.Host == "":
+			return fmt.Errorf("%w: workspace.host is required with worktree_spec.managed", ErrInvalidDefinition)
+		case !path.IsAbs(ws.RepoPath):
+			return fmt.Errorf("%w: worktree_spec.repo_path must be an absolute path with managed", ErrInvalidDefinition)
+		}
+	} else if d.Workspace.Workdir == "" {
 		if d.Workspace.WorktreeSpec != nil {
 			return fmt.Errorf("%w: workspace.workdir is required with workspace.worktree_spec (without it each step would get its own worktree)", ErrInvalidDefinition)
 		}
@@ -357,7 +368,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		for _, field := range []struct{ name, text string }{
 			{"title", t.Title}, {"instructions", t.Instructions}, {"acceptance_criteria", t.AcceptanceCriteria},
 		} {
-			if _, err := Expand(field.text, placeholderVars(name, d.Version, d.StateTarget != nil)); err != nil {
+			if _, err := Expand(field.text, placeholderVars(name, d.Version, d.StateTarget != nil, d.Managed())); err != nil {
 				return fmt.Errorf("%w: steps.%s.%s: %v", ErrInvalidDefinition, name, field.name, err)
 			}
 		}
@@ -468,8 +479,11 @@ func allowedVars(step string) []string {
 	return vars
 }
 
-func placeholderVars(step string, version int, stateTarget bool) map[string]string {
+func placeholderVars(step string, version int, stateTarget, managed bool) map[string]string {
 	out := map[string]string{}
+	if managed {
+		out["workspace.workdir"], out["workspace.branch"] = "x", "x"
+	}
 	if stateTarget && version != 2 {
 		switch step {
 		case store.ChainStepImplement:
@@ -508,7 +522,7 @@ func placeholderVars(step string, version int, stateTarget bool) map[string]stri
 func knownVar(name string) bool {
 	for _, step := range []string{store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish} {
 		for _, version := range []int{1, 2} {
-			if _, ok := placeholderVars(step, version, true)[name]; ok {
+			if _, ok := placeholderVars(step, version, true, true)[name]; ok {
 				return true
 			}
 		}
@@ -568,6 +582,31 @@ type StepInput struct {
 	// StatePR is the saved state target PR number (v1 runs with state_target).
 	StatePR    int
 	LatestHead string
+	// Workspace is the resolved workspace of a run with a managed worktree.
+	Workspace *EffectiveWorkspace
+}
+
+// Managed reports whether the fleet allocates the run's worktree (docs/28).
+func (d *Definition) Managed() bool {
+	return d.Workspace.WorktreeSpec != nil && d.Workspace.WorktreeSpec.Managed
+}
+
+// EffectiveWorkspace is where the steps of one run work.
+type EffectiveWorkspace struct {
+	Host, Workdir, Branch, AllocationID string
+}
+
+// ResolveWorkspace returns the workspace of a run: its managed worktree when it has one,
+// otherwise what the definition says.
+func ResolveWorkspace(d *Definition, alloc *store.WorktreeAllocation) EffectiveWorkspace {
+	if alloc != nil {
+		return EffectiveWorkspace{Host: alloc.Host, Workdir: alloc.Path, Branch: alloc.Branch, AllocationID: alloc.ID}
+	}
+	ws := EffectiveWorkspace{Host: d.Workspace.Host, Workdir: d.Workspace.Workdir}
+	if wt := d.Workspace.WorktreeSpec; wt != nil {
+		ws.Branch = strings.TrimSpace(wt.Branch)
+	}
+	return ws
 }
 
 // BuildStepParams expands the step template into job parameters. RequestID and ParentID
@@ -612,6 +651,23 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 			}
 			vars["publish.repo"] = d.PublishRepo
 			vars["publish.pr"] = strconv.Itoa(in.PublishPR)
+		}
+	}
+	workdir := d.Workspace.Workdir
+	if in.Workspace != nil {
+		workdir = in.Workspace.Workdir
+	}
+	if d.Managed() {
+		branch := ""
+		if in.Workspace != nil {
+			branch = in.Workspace.Branch
+		}
+		if workdir == "" { // a dry run allocates nothing
+			workdir, branch = "<allocated>", "<allocated>"
+		}
+		vars["workspace.workdir"], vars["workspace.branch"] = workdir, branch
+		if in.Workspace == nil {
+			workdir = ""
 		}
 	}
 	switch in.Step {
@@ -688,7 +744,7 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		Pool:               t.Pool,
 		AltPools:           append([]string(nil), t.AltPools...),
 		Host:               d.Workspace.Host,
-		Workdir:            d.Workspace.Workdir,
+		Workdir:            workdir,
 		WorktreeSpec:       wt,
 		TargetRef:          t.TargetRef,
 		Instructions:       instr,

@@ -352,8 +352,14 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE status='queued' AND retry_after IS NOT NULL)`).Scan(&waiting); err != nil {
 		return 0, nil, err
 	}
+	// A backed off or unavailable managed job at the head must not shadow younger jobs.
+	var managed bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE status='queued' AND worktree_allocation_id <> '')`).Scan(&managed); err != nil {
+		return 0, nil, err
+	}
 	q := `SELECT j.id, j.pool, j.agent, j.model, j.rate_limit_retries, j.retry_after, j.updated_at, j.host,
-		coalesce(p.failures,0), coalesce(p.repair,0)
+		coalesce(p.failures,0), coalesce(p.repair,0), coalesce(p.retry_at,0), j.worktree_allocation_id <> '',
+		coalesce((SELECT state FROM worktree_allocations w WHERE w.id = j.worktree_allocation_id), '')
 		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
 		WHERE j.status='queued' AND (?=0 OR j.id=?)`
 	args := []any{id, id}
@@ -367,7 +373,7 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		q += ` AND NOT EXISTS(SELECT 1 FROM job_preconditions c WHERE c.job_id=j.id)`
 	}
 	q += ` ORDER BY j.created_at,j.id`
-	if workspace == nil && len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 {
+	if workspace == nil && len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 && !managed {
 		q += " LIMIT 1"
 	}
 	rows, err := conn.QueryContext(ctx, q, args...)
@@ -378,21 +384,25 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 	byID := id != 0
 	for rows.Next() {
 		var pool, agent, model, host string
-		var failures int
-		var repair bool
+		var prep prepState
+		var allocState string
 		var retries int
 		var retryAfter *string
 		var updatedAt string
-		if err := rows.Scan(&id, &pool, &agent, &model, &retries, &retryAfter, &updatedAt, &host, &failures, &repair); err != nil {
+		if err := rows.Scan(&id, &pool, &agent, &model, &retries, &retryAfter, &updatedAt, &host, &prep.failures, &prep.repair, &prep.retryAt, &prep.managed, &allocState); err != nil {
 			return 0, nil, err
 		}
 		if _, ok := skip[id]; ok && !byID {
 			continue
 		}
-		if reason, _ := s.hostGateReason(hosts[host], failures, repair, now, false); reason != "" {
+		if reason, _ := s.hostGateReason(hosts[host], prep, now, false); reason != "" {
 			if byID {
 				return 0, nil, fmt.Errorf("%w: %s", ErrHostGateBlocked, reason)
 			}
+			continue
+		}
+		// Only the launcher can use a managed worktree, and only one that is not being removed.
+		if prep.managed && ((workspace == nil && !byID) || (allocState != WorktreeReserved && allocState != WorktreePresent)) {
 			continue
 		}
 		pool = s.cooldownPool(pool, agent, model)

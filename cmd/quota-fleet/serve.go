@@ -244,8 +244,13 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		logger.Printf("warning: chains.publish.repositories is ignored; publish follows the GitHub App installation (docs/22 §13)")
 	}
 
+	var worktrees api.WorktreeOperator
+	if rt.Worktrees != nil {
+		worktrees = rt.Worktrees
+	}
 	apiSrv := api.NewServer(st, api.Options{
 		SecretScanner:     secretScanner,
+		Worktrees:         worktrees,
 		ReviewGateEnabled: cfg.ReviewGate.Enabled,
 		ReviewJudge:       decisionClient,
 

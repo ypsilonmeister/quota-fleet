@@ -430,3 +430,28 @@ func TestSecretRejectionSurvivesWorkdirCheck(t *testing.T) {
 		t.Fatalf("held: %v", err)
 	}
 }
+
+// A managed worktree chain is scanned before anything is allocated, and the worktree
+// checks quote no input when the scan is off.
+func TestSecretScanManagedWorktreeChain(t *testing.T) {
+	for _, mode := range []string{config.SecretScanEnforce, config.SecretScanOff} {
+		t.Run(mode, func(t *testing.T) {
+			e := newScanEnv(t, mode, config.GateModeOff)
+			key := dummyKey("tree")
+			step := map[string]any{"title": "t", "instructions": "x", "acceptance_criteria": "y"}
+			def := map[string]any{"request_id": "wt", "title": "t", "scope": "s", "start": "implement", "max_rounds": 1,
+				"workspace": map[string]any{"host": key, "worktree_spec": map[string]any{"managed": true, "repo_path": "/srv/repo"}},
+				"steps":     map[string]any{"implement": step, "review": step, "fix": step}}
+			status, body := e.post(t, "/chains", "tok-alice", def)
+			if status != http.StatusBadRequest || strings.Contains(body, key) {
+				t.Fatalf("%d %s", status, body)
+			}
+			if mode == config.SecretScanEnforce && !strings.Contains(body, secretDetectedCode) {
+				t.Fatal(body)
+			}
+			if rows := e.rows(t); rows != [4]int{} {
+				t.Fatalf("rows %v", rows)
+			}
+		})
+	}
+}

@@ -116,26 +116,28 @@ type ChainRun struct {
 	ResumedFromSeq    int
 	ResumeRequestHash string
 	WorkspaceKey      string
-	ID                string
-	RequestID         string
-	Owner             string
-	Title             string
-	Scope             string
-	DefinitionJSON    string
-	DefinitionHash    string
-	DefinitionVersion int
-	Status            ChainRunStatus
-	CurrentSeq        int
-	Revision          int
-	Round             int
-	MaxRounds         int
-	MaxSteps          int
-	StopReason        string
-	StopDetail        string
-	NextCheckAt       *time.Time
-	CheckFailures     int
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	// WorktreeAllocationID is the managed worktree every step of the run uses (docs/28).
+	WorktreeAllocationID string
+	ID                   string
+	RequestID            string
+	Owner                string
+	Title                string
+	Scope                string
+	DefinitionJSON       string
+	DefinitionHash       string
+	DefinitionVersion    int
+	Status               ChainRunStatus
+	CurrentSeq           int
+	Revision             int
+	Round                int
+	MaxRounds            int
+	MaxSteps             int
+	StopReason           string
+	StopDetail           string
+	NextCheckAt          *time.Time
+	CheckFailures        int
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
 }
 
 // ChainStep is a row of chain_steps.
@@ -473,6 +475,8 @@ type CreateChainRunParams struct {
 	RunID     string
 	FirstStep string
 	First     ChainStepWrite
+	// Worktree, when set, is the managed worktree to allocate with the run (docs/28).
+	Worktree *WorktreeAllocation
 }
 
 // ListChainRunsFilter filters GET /chains.

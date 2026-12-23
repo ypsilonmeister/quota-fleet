@@ -77,6 +77,10 @@ Linux の worktree 準備はリモート側の `flock` を使用し、同じユ�
 整合性を確認する。修復が要る中間状態、または結果を失った Windows の
 worktree・所有者修正は運用確認を待つ。作業内容は保全する。
 
+managed worktree（[docs/28](28-managed-worktrees.md)）のジョブは、`prepare_retry` の設定によらず
+ロック付きで準備し、再試行の上限・通知・`resume-preparation` の対象になる。`prepare_retry: false` の場合と、
+空き容量の不足・worktree 固有の修復待ちでは、ホスト全体を後退させず、そのジョブだけを待たせる。
+
 launcher は Launch の前に意図を永続化する。enforce または準備リトライ有効時に
 起動した試行の実行証跡は claim ごとのディレクトリに置く。pid の応答を
 記録できず、同じ試行の実行中または終了を確認できない場合は、`Missing`

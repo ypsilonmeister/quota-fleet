@@ -273,6 +273,14 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		if snap.Artifact != nil && (planned.NextStep == store.ChainStepFix || planned.NextStep == store.ChainStepPublish) {
 			in.ReviewedCommit = snap.Artifact.ReviewedCommit
 		}
+		alloc, err := d.store.ChainWorktree(ctx, snap.Run)
+		if err != nil {
+			return err
+		}
+		if alloc != nil {
+			ws := chain.ResolveWorkspace(def, alloc)
+			in.Workspace = &ws
+		}
 		adm := d.adm
 		if d.withholdDefinition(ctx, def) {
 			adm = adm.Withholding()

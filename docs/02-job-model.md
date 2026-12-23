@@ -68,6 +68,10 @@ hold and invalidates its claim if it is still current.
 Before upgrading an existing deployment, stop the old launchers and let
 their outstanding attempts finish before starting the new launchers.
 
+A job or chain run with `worktree_spec.managed: true` gets a fleet-allocated
+git worktree ([docs/28](28-managed-worktrees.md)). Its workspace hold uses the
+allocation's branch, and external API workers cannot claim it.
+
 ### Change guard
 
 A job may declare `change_guard` to bound the paths and the size of its changes.

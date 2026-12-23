@@ -1034,7 +1034,12 @@ type WorktreeSpec struct {
 	RepoPath string `json:"repo_path" jsonschema:"Path to the base git repository on the worker host"`
 	BaseRef  string `json:"base_ref,omitempty" jsonschema:"Base git ref to branch from"`
 	Branch   string `json:"branch,omitempty" jsonschema:"Target branch name for the worktree"`
+	Managed  bool   `json:"managed,omitempty" jsonschema:"Let the fleet allocate, own and clean up the worktree (Linux only; omit workdir)"`
 }
+
+// unmanagedWarning is reported when the server did not allocate a requested worktree:
+// an older serve ignores worktree_spec.managed on POST /jobs.
+const unmanagedWarning = "the server did not allocate a managed worktree; update quota-fleet serve before using worktree_spec.managed"
 
 // CreateJobInput is the input schema for the create_job MCP tool.
 type CreateJobInput struct {
@@ -1094,6 +1099,9 @@ func (c *Client) CreateJob(ctx context.Context, in CreateJobInput) (*CreateJobOu
 			}
 			if err := decodeJSONStream(r, &resp); err != nil {
 				return err
+			}
+			if _, ok := resp.Job["worktree"]; !ok && in.WorktreeSpec != nil && in.WorktreeSpec.Managed {
+				resp.Warnings = append(resp.Warnings, unmanagedWarning)
 			}
 			result = &CreateJobOutput{
 				Held:     false,
