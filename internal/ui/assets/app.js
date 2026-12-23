@@ -1993,6 +1993,44 @@ function formatTime(iso) {
     dom.app.replaceChildren.apply(dom.app, sections);
   }
 
+  function formatAge(seconds) {
+    const s = Math.max(0, Math.floor(Number(seconds) || 0));
+    const d = Math.floor(s / 86400);
+    const h = Math.floor(s / 3600) % 24;
+    const m = Math.floor(s / 60) % 60;
+    if (d > 0) return d + "d " + h + "h";
+    if (h > 0) return h + "h " + m + "m";
+    if (m > 0) return m + "m";
+    return s + "s";
+  }
+
+  // The creation time and age of a hold.
+  function heldTimeCell(h) {
+    return el("td", { className: "mono small muted" }, [
+      el("div", { text: formatTime(h.created_at) }),
+      el("div", { text: L("held.age", { age: formatAge(h.held_seconds) }) })
+    ]);
+  }
+
+  // What tells holds of the same title apart: parent, supersede key and cancel reason.
+  function heldContextNodes(h) {
+    const nodes = [];
+    if (h.parent_id) {
+      nodes.push(el("div", { className: "small" }, [
+        navLink("/ui/jobs/" + h.parent_id, function () {
+          return t("held.parent", { id: h.parent_id, status: jobStatusLabel(h.parent_status) });
+        })
+      ]));
+    }
+    if (h.supersede_key) {
+      nodes.push(el("div", { className: "small mono", text: L("held.supersedeKey", { key: h.supersede_key }) }));
+    }
+    if (h.cancel_reason) {
+      nodes.push(el("div", { className: "small muted", text: L("held.cancelReason", { reason: h.cancel_reason }) }));
+    }
+    return nodes;
+  }
+
   function buildHeldSummaryTable(items) {
     if (!items || items.length === 0) {
       return el("div", { className: "card empty-state", text: L("dashboard.noHeldJobs") });
@@ -2001,13 +2039,13 @@ function formatTime(iso) {
       const title = (h.payload && h.payload.title) ? h.payload.title : L("common.noTitle");
       return el("tr", null, [
         el("td", { className: "mono" }, [navLink("/ui/gate/held", h.id)]),
-        el("td", { text: title }),
+        el("td", null, [el("div", { text: title })].concat(heldContextNodes(h))),
         el("td", { text: h.pool || "-" }),
         el("td", null, [
           el("div", { text: h.reason || "-" }),
           workspaceConflictNode(h.workspace_conflict)
         ]),
-        el("td", { className: "mono small muted", text: formatTime(h.created_at) })
+        heldTimeCell(h)
       ]);
     });
     return el("div", { className: "table-wrap" }, [
@@ -3815,14 +3853,14 @@ function formatTime(iso) {
           el("td", null, [
             el("div", { text: title }),
             el("div", { className: "small muted mono", text: agentHost })
-          ]),
+          ].concat(heldContextNodes(h))),
           el("td", { className: "mono small", text: poolsText }),
           el("td", null, [
             el("div", { text: h.reason || "-" }),
             workspaceConflictNode(h.workspace_conflict)
           ]),
           el("td", { className: "mono small", text: h.snapshot_summary || "-" }),
-          el("td", { className: "mono small muted", text: formatTime(h.created_at) }),
+          heldTimeCell(h),
           el("td", null, actionCellChildren)
         ]);
       });

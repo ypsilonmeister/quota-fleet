@@ -352,6 +352,10 @@
       "held.titleAgentHost": "タイトル / agent・host",
       "held.snapshot": "判定スナップショット",
       "held.actions": "操作",
+      "held.age": "保持時間 {age}",
+      "held.parent": "親 #{id}（{status}）",
+      "held.supersedeKey": "代替キー: {key}",
+      "held.cancelReason": "取消理由: {reason}",
 
       "decisions.title": "ゲート判定履歴",
       "decisions.fetchFailed": "ゲート判定履歴の取得に失敗しました",
@@ -798,6 +802,10 @@
       "held.titleAgentHost": "Title / agent, host",
       "held.snapshot": "Decision snapshot",
       "held.actions": "Actions",
+      "held.age": "Held for {age}",
+      "held.parent": "Parent #{id} ({status})",
+      "held.supersedeKey": "Supersede key: {key}",
+      "held.cancelReason": "Cancel reason: {reason}",
 
       "decisions.title": "Gate decision history",
       "decisions.fetchFailed": "Failed to fetch the gate decision history",

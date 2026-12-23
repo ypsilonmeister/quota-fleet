@@ -455,6 +455,16 @@ func (g *GateChecker) tryReleaseHeld(
 		}
 		return res, err
 	}
+	if out.SupersededReason != "" {
+		g.logger.Printf("gate release: held %s cancelled, %s", held.ID, out.SupersededReason)
+		return &ReleaseResult{
+			Held:         out.Held,
+			Released:     false,
+			SelectedPool: eval.SelectedPool,
+			Evaluation:   eval,
+			Reason:       out.SupersededReason,
+		}, fmt.Errorf("%w: held job %s %s", store.ErrConflict, held.ID, out.SupersededReason)
+	}
 	if out.CancelledForChain {
 		return &ReleaseResult{
 			Held:         out.Held,

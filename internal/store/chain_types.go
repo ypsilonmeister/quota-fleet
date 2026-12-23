@@ -544,6 +544,9 @@ type ReleaseHeldOutcome struct {
 	// CancelledForChain is true when the hold was cancelled because its run is no longer
 	// running.
 	CancelledForChain bool
+	// SupersededReason is set when the hold was cancelled instead, because a newer
+	// registration has its supersede_key (docs/20).
+	SupersededReason string
 	// PermanentErr is set when the job could not be created for a reason a retry will not
 	// fix (parent missing/terminal, invalid payload). It was recorded on the hold.
 	PermanentErr error

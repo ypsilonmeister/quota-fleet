@@ -318,7 +318,10 @@ func MatchHeldDeclarations(held, p CreateJobParams) error {
 	if err := MatchPreconditions(held.Preconditions, held.PreconditionBy, p); err != nil {
 		return err
 	}
-	return MatchChangeGuard(held.ChangeGuard, p)
+	if err := MatchChangeGuard(held.ChangeGuard, p); err != nil {
+		return err
+	}
+	return MatchSupersedeKey(held.SupersedeKey, p)
 }
 
 // GetStateRun returns the external evaluation progress of a job, or nil.

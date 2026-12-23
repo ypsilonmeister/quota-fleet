@@ -42,6 +42,7 @@ api:
 | agents | 将来のエージェント管理用に予約（当面は operate に含まれる /agents/check のみ） |
 | publish | `POST /chains` の v2 登録・再送。専用の名前付きトークンに明示付与し、`register` と対象リポジトリへの publish App の導入も必要（[docs/22 §13](22-chain-runs.md#13-v2-の-publish)） |
 
+- `supersede_key` 付きの登録（[docs/20](20-held-supersede.md)）は未開始の古い登録を取り消す。`operate` のないトークンが取り消せるのは、同じトークン名で登録したものだけ。
 - `POST /decision/review-verdict` は匿名では使えない。トークン未設定の場合は `require_auth: false` でも 401（[docs/18](18-review-gate.md)）。
 - 認証なし（トークン不一致・欠落）は従来どおり 401。認証は通ったがスコープ不足は 403 とし、不足したスコープ名だけを返す（トークンの情報は返さない）。
 - UI（/ui/*）は従来どおり認証対象外の静的配信とし、UI からの API 呼び出しは利用者が持つトークンで行う。/meta の応答に、そのトークンのスコープ一覧を含め、UI ができない操作を無効化できるようにする。

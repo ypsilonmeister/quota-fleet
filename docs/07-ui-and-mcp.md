@@ -40,6 +40,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 - 保持エントリの表現（`GET /gate/held` の各要素と、`POST /jobs`・`DELETE /gate/held/{id}` が返す `held`）は、運用時の見分けのために次を含む（Issue #30）。
   - `held_at`: 保持された時刻（`created_at` と同じ値）。`held_seconds`: 保持されていた秒数。保持中は現在まで、解放・取消し後はその時点まで。
   - `parent_id` と `parent_status`: 親ジョブを指定した保持にだけ含む。`parent_status` は応答を作る時点の親の状態で、該当ジョブがなければ `not_found`。
+  - `supersede_key`、`superseded_job_ids`、`superseded_held_ids`、`superseded_by`: 代替キーと代替関係（[docs/20](20-held-supersede.md)）。該当するときだけ出す。UI の保持一覧は経過時間、親と状態、キー、取消理由を表示する。
   - `cancel_reason`: `DELETE /gate/held/{id}` の任意の本文 `{"reason": "..."}` で渡した取消理由（2048 バイトまでで切り詰める）。理由なしの取消しと、この項目の追加より前の取消しでは省く。本文は省略するか、JSON オブジェクト 1 個だけにする。それ以外の本文は 400 になり、保持は取り消されない。
 - `GET /jobs` に `agent`、`host`、`q`（タイトル部分一致）、`parent_id` のフィルタを追加する（`status` 必須は維持）。
 - `GET /deliveries` に `status=undelivered|delivered|all` と `limit` を追加する。
@@ -85,7 +86,7 @@ UI と MCP はこの原則の下に置く。具体化は次のとおり。
 ### 2-2. ツール
 | ツール | 対応 API | 備考 |
 |---|---|---|
-| `create_job` | POST /jobs | 202（保持）も正常結果として held_id と理由を返す。`workdir` は実行先ホストの絶対パス（`~`・相対パスは 400 がツールのエラーとして返る。docs/06 の「workdir の入力規則」） |
+| `create_job` | POST /jobs | 202（保持）も正常結果として held_id と理由を返す。`workdir` は実行先ホストの絶対パス（`~`・相対パスは 400 がツールのエラーとして返る。docs/06 の「workdir の入力規則」）。任意の `supersede_key` は同じキーの未開始の登録を取り消す（[docs/20](20-held-supersede.md)） |
 | `list_jobs` | GET /jobs | 状態・agent・host・タイトル・親フィルタ |
 | `get_job` | GET /jobs/{id} | 指示文・評価結果を含む |
 | `cancel_job` | POST /jobs/{id}/cancel | draft／queued／waiting のみ |
