@@ -45,6 +45,11 @@ func ValidateConfig(cfg *config.Config) error {
 			fail("steps.%s: needs either candidates or follow", name)
 			continue
 		}
+		if step.Follow != "" && (name == store.ChainStepImplement || name == store.ChainStepReview) {
+			// Selection pairs these two and reads their own candidates.
+			fail("steps.%s: needs candidates; follow is not supported", name)
+			continue
+		}
 		if step.Follow != "" {
 			from := slices.Index(stepOrder, step.Follow)
 			if from < 0 || from >= i || m.Steps[step.Follow].Follow != "" {

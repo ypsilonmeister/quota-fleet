@@ -340,6 +340,47 @@ func (s *selector) selection(name string, opts []option, chosen int, code string
 	return sel
 }
 
+// followable drops the candidates of source that would leave a step following it without
+// any candidate. A follower that can be decided from the candidate table drops nothing.
+func (s *selector) followable(source, banned string, opts []option, excluded []chain.ExcludedOption) ([]option, []chain.ExcludedOption, error) {
+	present := s.in.Def.JobSteps()
+	for _, name := range stepOrder {
+		cfg := s.in.Config.Steps[name]
+		if cfg.Follow != source || !slices.Contains(present, name) || fullySpecified(s.template(name)) {
+			continue
+		}
+		ban := ""
+		if name == store.ChainStepFix {
+			ban = banned
+		}
+		fallback, _, err := s.options(name, source, cfg.Effort)
+		if ban != "" {
+			fallback, _ = withoutFamily(fallback, nil, ban, "")
+		}
+		if err == nil && len(fallback) > 0 {
+			continue
+		}
+		var kept []option
+		for _, o := range opts {
+			sel, ok := s.follow(name, chain.StepSelection{Agent: o.agent, Model: o.model}, cfg.Effort)
+			if ok && (ban == "" || quota.ModelFamily(sel.Model) != ban) {
+				kept = append(kept, o)
+				continue
+			}
+			excluded = append(excluded, chain.ExcludedOption{Agent: o.agent, Model: o.model,
+				Reason: "leaves no candidate for steps." + name})
+		}
+		if len(kept) == 0 {
+			if err == nil {
+				err = fmt.Errorf("%w for steps.%s in a family other than the review model's", ErrNoCandidate, name)
+			}
+			return nil, nil, err
+		}
+		opts = kept
+	}
+	return opts, excluded, nil
+}
+
 // step decides one step. A non-empty banned family is removed from automatic choices.
 func (s *selector) step(name string, decided map[string]chain.StepSelection, banned string) (chain.StepSelection, error) {
 	t := s.template(name)
@@ -365,6 +406,9 @@ func (s *selector) step(name string, decided map[string]chain.StepSelection, ban
 		if len(opts) == 0 {
 			return chain.StepSelection{}, fmt.Errorf("%w for steps.%s in a family other than the review model's", ErrNoCandidate, name)
 		}
+	}
+	if opts, excluded, err = s.followable(name, "", opts, excluded); err != nil {
+		return chain.StepSelection{}, err
 	}
 	opts = s.evaluate(name, opts)
 	chosen, code := s.decide(opts)
@@ -430,6 +474,9 @@ func (s *selector) implementAndReview(decided map[string]chain.StepSelection) er
 				return fmt.Errorf("%w for steps.%s in a family other than the review model's", ErrNoCandidate, store.ChainStepImplement)
 			}
 		}
+		if cands, excluded, err = s.followable(store.ChainStepImplement, banned, cands, excluded); err != nil {
+			return err
+		}
 	}
 	if !fullySpecified(reviewT) {
 		if review, reviewEx, err = s.options(store.ChainStepReview, store.ChainStepReview, ""); err != nil {
@@ -446,8 +493,9 @@ func (s *selector) implementAndReview(decided map[string]chain.StepSelection) er
 		}
 		return opts, ex
 	}
-	// assign commits implement and decides fix.
-	assign := func(impl chain.StepSelection) (chain.StepSelection, error) {
+	// assign commits implement and decides fix. When the preferred fix would take the only
+	// family left for review, it returns instead every fix that reserves a review family.
+	assign := func(impl chain.StepSelection) ([]chain.StepSelection, error) {
 		s.commitStep(impl)
 		decided[store.ChainStepImplement] = impl
 		fixBanned := banned
@@ -455,7 +503,28 @@ func (s *selector) implementAndReview(decided map[string]chain.StepSelection) er
 		if fullySpecified(implementT) && quota.ModelFamily(impl.Model) == banned {
 			fixBanned = ""
 		}
-		return s.step(store.ChainStepFix, decided, fixBanned)
+		fix, err := s.step(store.ChainStepFix, decided, fixBanned)
+		if err != nil || fullySpecified(reviewT) {
+			return []chain.StepSelection{fix}, err
+		}
+		if opts, _ := allowed(impl, fix); len(opts) > 0 {
+			return []chain.StepSelection{fix}, nil
+		}
+		var fixes []chain.StepSelection
+		for _, o := range review {
+			// No candidate for fix outside this family only rules out this reservation.
+			other, err := s.step(store.ChainStepFix, decided, o.family())
+			if errors.Is(err, ErrNoCandidate) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if opts, _ := allowed(impl, other); len(opts) > 0 {
+				fixes = append(fixes, other)
+			}
+		}
+		return fixes, nil
 	}
 	finishReview := func(sel chain.StepSelection) {
 		decided[store.ChainStepReview] = sel
@@ -490,16 +559,20 @@ func (s *selector) implementAndReview(decided map[string]chain.StepSelection) er
 			}
 			impl = s.selection(store.ChainStepImplement, opts, chosen, code, excluded)
 		}
-		fix, err := assign(impl)
+		fixes, err := assign(impl)
 		if err != nil {
 			return err
 		}
 		if fullySpecified(reviewT) {
-			decided[store.ChainStepFix] = fix
+			decided[store.ChainStepFix] = fixes[0]
 			finishReview(s.explicit(store.ChainStepReview))
 			return nil
 		}
-		if opts, ex := allowed(impl, fix); len(opts) > 0 {
+		for _, fix := range fixes {
+			opts, ex := allowed(impl, fix)
+			if len(opts) == 0 {
+				continue
+			}
 			opts = s.evaluate(store.ChainStepReview, opts)
 			chosen, code := s.decide(opts)
 			if opts[chosen].usable {
@@ -534,10 +607,14 @@ func (s *selector) implementAndReview(decided map[string]chain.StepSelection) er
 			_, code := s.decide(opts[i : i+1])
 			impl = s.selection(store.ChainStepImplement, opts, i, code, excluded)
 		}
-		fix, err := assign(impl)
+		fixes, err := assign(impl)
 		if err != nil {
 			return err
 		}
+		if len(fixes) == 0 {
+			continue
+		}
+		fix := fixes[0]
 		opts, ex := allowed(impl, fix)
 		if len(opts) == 0 {
 			continue

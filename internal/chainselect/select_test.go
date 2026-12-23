@@ -375,3 +375,54 @@ func TestImplementChangesWhenNoReviewIsUsable(t *testing.T) {
 		t.Errorf("fallback: %s / %s", got["implement"].Model, got["review"].Model)
 	}
 }
+
+func TestFixConflictRetriesImplement(t *testing.T) {
+	in := input(t, "implement", fields{"implement": {"weight": "heavy"}, "fix": {"agent": "agy"}})
+	in.Stats = nil
+	got := decisions(t, in)
+	if got["implement"].Model != neon || got["fix"].Model != neon || got["fix"].Code != CodeFollow || got["review"].Model != astra {
+		t.Errorf("implement %s, fix %s (%s), review %s", got["implement"].Model, got["fix"].Model, got["fix"].Code, got["review"].Model)
+	}
+	if !strings.Contains(got["implement"].Reason, "leaves no candidate for steps.fix") {
+		t.Errorf("reason:\n%s", got["implement"].Reason)
+	}
+}
+
+func TestFixLeavesReviewFamily(t *testing.T) {
+	overrides := fields{"implement": {"agent": "codex", "model": astra}, "review": {"agent": "claude"}}
+	in := input(t, "implement", overrides)
+	in.Config.Steps["fix"] = config.ModelSelectionStep{Candidates: in.Config.Steps["implement"].Candidates}
+	got := decisions(t, in)
+	if got["fix"].Model != astra || got["review"].Model != opus {
+		t.Errorf("fix %s, review %s", got["fix"].Model, got["review"].Model)
+	}
+	// A partial constraint on fix that forces the review family still has no answer.
+	overrides["fix"] = map[string]any{"agent": "claude"}
+	in.Def = definition(t, "implement", overrides)
+	if _, err := Select(in); !errors.Is(err, ErrNoCandidate) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestFollowTargets(t *testing.T) {
+	for _, name := range []string{"implement", "review"} {
+		cfg := &config.Config{Pools: pools}
+		cfg.Chains.ModelSelection = table()
+		off := false
+		cfg.Chains.ModelSelection.SeparateImplementReview = &off
+		cfg.Chains.ModelSelection.Steps[name] = config.ModelSelectionStep{Follow: "design"}
+		if err := ValidateConfig(cfg); err == nil || !strings.Contains(err.Error(), "steps."+name+": needs candidates") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// An accepted follow on another step registers a chain with every model omitted.
+	cfg := &config.Config{Pools: pools}
+	cfg.Chains.ModelSelection = table()
+	cfg.Chains.ModelSelection.Steps["design_review"] = config.ModelSelectionStep{Follow: "design"}
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	in := input(t, "design", nil)
+	in.Config = cfg.Chains.ModelSelection
+	want(t, decisions(t, in), "design_review", opus, "", CodeFollow)
+}

@@ -56,7 +56,7 @@ chains:
 - `apply` の v2 では、工程の `agent` / `model` を省略できる。`off` の新規登録では従来どおり `agent` が必須。v1 は変わらない。
 - `weight`（v2 のジョブ工程のみ）: `light` / `standard` / `heavy`。`standard` は省略と同じ。
 - `agent` と `model` を両方指定した工程は変えない。片方、`effort`、`pool` の指定は候補の絞り込みになる。候補が 1 つも残らなければ 400。
-- `fix` / `design_fix` は元工程に追従する。指定と両立しなければ、元工程の候補表から選ぶ。
+- `fix` / `design_fix` は元工程に追従する。指定と両立しなければ、元工程の候補表から選ぶ。候補表からも選べない場合、元工程は追従できる候補に絞る。`implement` と `review` には `follow` を使えない。
 
 ## 4. 選択
 
@@ -64,7 +64,7 @@ chains:
 2. まだ残量に現れていない消費（待ち・実行中・保持のジョブ、計測後に終わったジョブ、実行中チェーンの残り工程、同じ登録で決めた工程）をプールごとに引く。レビューはすべて通ると仮定する。
 3. `healthy` で、余力が推定コスト以上の候補を残す。短期残量 5% 以下のプールは外す（全滅なら戻す）。
 4. 既定値の統計が不足なら既定値。そうでなければ統計不足の代替を外し、最大ペースが `urgent_pace` を超えるならその `1 - tie` 倍以上に絞って、並び順の先頭。
-5. `separate_implement_review` では review を implement / fix と別系統にする。使える review がなければ implement を選び直す。両側とも明示指定なら同系統でも通す。
+5. `separate_implement_review` では review を implement / fix と別系統にする。使える review がなければ implement を選び直す。両側とも明示指定なら同系統でも通す。自動の `fix` が review に残る唯一の系統を使う場合は、`fix` を別の系統から選び直す。
 
 推定週次コストは、整数%のプールで比率（`short_weekly_ratio_percent`。スナップショット優先、次に設定）があれば短期中央値 × 比率、なければ週次中央値。solo が `min_samples` 未満なら all の値を上限寄り（`upper_bound`）として使う。
 
