@@ -134,6 +134,13 @@ func TestConvergenceGuardDefinition(t *testing.T) {
 	if err != nil || d.ConvergenceGuard.UnresolvedStreak != 2 {
 		t.Fatalf("%+v %v", d, err)
 	}
+	both, err := ParseDefinition(body(func(m map[string]any) {
+		guard(map[string]any{"mode": "stop"})(m)
+		m["change_guard"] = map[string]any{"max_files_changed": 3}
+	}), 10)
+	if err != nil || both.ConvergenceGuard == nil || both.ChangeGuard == nil {
+		t.Fatalf("both guards: %+v %v", both, err)
+	}
 	withVars := func(m map[string]any) {
 		m["steps"].(map[string]any)["review"] = step("{{verdict.path}} {{verdict.nonce}} {{publish.repo}} {{publish.pr}} {{prev_review.finding_ids}} {{prev_review.report_path}} {{prev_review.report_sha256}}")
 	}

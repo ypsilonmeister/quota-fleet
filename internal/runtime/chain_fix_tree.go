@@ -187,7 +187,7 @@ func treeCandidates(snap *store.ChainSnapshot) []chain.TreeCandidate {
 // every compared commit in one request. commits must be validated 40-digit SHAs.
 func fixTreeQuery(commits []string) string {
 	var b strings.Builder
-	b.WriteString(`query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){id pullRequest(number:$number){state headRefName headRefOid headRepository{id} headRef{target{oid ... on Commit{tree{oid}}}}}}`)
+	b.WriteString(`query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){id pullRequest(number:$number){state headRefName headRefOid headRepository{id} headRef{target{oid ... on Commit{tree{oid}}}}}`)
 	for i, sha := range commits {
 		fmt.Fprintf(&b, ` c%d:object(oid:"%s"){... on Commit{oid tree{oid}}}`, i, sha)
 	}

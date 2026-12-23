@@ -488,3 +488,20 @@ func TestConcurrentWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The convergence_guard values are readable in the bundle, not "other" (Issue #120).
+func TestConvergenceCodesAreKnown(t *testing.T) {
+	for column, values := range map[string][]string{
+		"stop_reason": {store.ChainStopNonConvergence},
+		"mode":        {"record", "stop"},
+		"result":      {store.ChainCheckClear, store.ChainCheckMatch, store.ChainCheckUnavailable, store.ChainTreeDistinct, store.ChainTreeRepeated},
+		"kind":        {store.ChainTreeEmptyChange, store.ChainTreeStateRepeat},
+		"state":       {store.ChainTreePending, store.ChainTreeFinal},
+	} {
+		for _, v := range values {
+			if got := code(v); got != v || !codeColumns[column] {
+				t.Errorf("%s %q = %q", column, v, got)
+			}
+		}
+	}
+}

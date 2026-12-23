@@ -102,6 +102,9 @@ class RegisterChainTest(unittest.TestCase):
             path.write_text(json.dumps(guard), encoding="utf-8")
             definition = json.loads(self.render("--change-guard", str(path)).stdout)
             self.assertEqual(definition["change_guard"], guard)
+            both = json.loads(self.render("--change-guard", str(path), "--convergence-guard", "stop").stdout)
+            self.assertEqual(both["change_guard"], guard)
+            self.assertEqual(both["convergence_guard"], {"mode": "stop"})
             for name, step in definition["steps"].items():
                 if name == "publish":
                     continue

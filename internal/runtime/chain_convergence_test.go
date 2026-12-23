@@ -41,6 +41,12 @@ func (f *treeStub) install(e *chainEnv, cfg *config.Config) {
 		raw, _ := io.ReadAll(r.Body)
 		status, body := 200, `{"token":"read-token"}`
 		if r.URL.Path == "/graphql" {
+			var request struct{ Query string }
+			_ = json.Unmarshal(raw, &request)
+			if err := checkQueryNesting(request.Query); err != nil {
+				e.t.Errorf("invalid query: %v: %s", err, request.Query)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"errors":[{"message":"parse error"}]}`)), Header: make(http.Header)}, nil
+			}
 			repository := map[string]any{"id": "repo-node", "pullRequest": map[string]any{
 				"state": "OPEN", "headRefName": "work", "headRefOid": f.pr, "headRepository": map[string]any{"id": "repo-node"},
 				"headRef": map[string]any{"target": map[string]any{"oid": f.ref, "tree": map[string]any{"oid": f.trees[f.ref]}}},
@@ -574,4 +580,113 @@ func TestConvergenceLostClaimResetsConfirmation(t *testing.T) {
 	e.wantWaiting(e.id)
 	e.sweepAfter(30 * time.Second)
 	mustStatus(t, e.run(e.id), store.ChainRunStopped, store.ChainStopNonConvergence)
+}
+
+var objectAliasRe = regexp.MustCompile(`^c[0-9]+:object\(`)
+
+// checkQueryNesting requires balanced braces that close only at the end of the query, and
+// every compared commit to be selected directly under repository.
+func checkQueryNesting(query string) error {
+	var open []string // the text before each open brace
+	start := 0
+	for i := 0; i < len(query); i++ {
+		if objectAliasRe.MatchString(query[i:]) && (i == 0 || query[i-1] == ' ') {
+			if len(open) != 2 || !strings.HasPrefix(open[1], "repository(") {
+				return fmt.Errorf("object at byte %d is not a field of repository", i)
+			}
+		}
+		switch query[i] {
+		case '{':
+			open = append(open, strings.TrimSpace(query[start:i]))
+			start = i + 1
+		case '}':
+			if len(open) == 0 {
+				return fmt.Errorf("unmatched } at byte %d", i)
+			}
+			open = open[:len(open)-1]
+			if len(open) == 0 && i != len(query)-1 {
+				return fmt.Errorf("query ends early at byte %d", i)
+			}
+			start = i + 1
+		}
+	}
+	if len(open) != 0 {
+		return fmt.Errorf("%d unclosed braces", len(open))
+	}
+	return nil
+}
+
+func TestConvergenceQueries(t *testing.T) {
+	for _, q := range []string{fixHeadQuery, fixTreeQuery([]string{commitA}), fixTreeQuery([]string{commitA, commitB, commitC})} {
+		if err := checkQueryNesting(q); err != nil {
+			t.Errorf("%v: %s", err, q)
+		}
+	}
+}
+
+// approve completes the current review with ok_to_merge and expects the publish step.
+func approve(e *chainEnv, id, commit string) {
+	e.t.Helper()
+	capturePublishReviewAt(e, e.run(id), 17, store.ChainBranchOKToMerge, commit)
+	e.sweep()
+	if s := e.snapshot(id); s.Run.Status != store.ChainRunRunning || s.Step.Step != store.ChainStepPublish || s.Publish == nil || s.Publish.ExpectedSHA != commit {
+		e.t.Fatalf("not published: %+v %+v", s.Run, s.Step)
+	}
+}
+
+// A stop-mode guard leaves loops that converge alone.
+func TestConvergenceLegitimateRuns(t *testing.T) {
+	t.Run("approved at the first review", func(t *testing.T) {
+		e := newChainEnv(t, "off")
+		r := guardedRun(e, "one", chain.ConvergenceStop, 5)
+		approve(e, r.ID, commitA)
+	})
+	t.Run("approved after one fix", func(t *testing.T) {
+		e := fixedTo(t, chain.ConvergenceStop, &treeStub{ref: commitB, pr: commitB, trees: map[string]string{commitA: tree1, commitB: tree2}})
+		e.sweep()
+		e.wantReview(e.id)
+		if row := e.tree(e.id, 3); row.Result != store.ChainTreeDistinct {
+			t.Fatalf("%+v", row)
+		}
+		approve(e.chainEnv, e.id, commitB)
+	})
+	t.Run("the same file fixed three times", func(t *testing.T) {
+		e := newResumeEnv(t, "off")
+		stub := &treeStub{trees: map[string]string{}}
+		// change commits new content of one file and moves the fake pull request to it.
+		change := func(content string) string {
+			if err := os.WriteFile(filepath.Join(e.workdir, "a.txt"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			e.git("add", "a.txt")
+			e.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "change")
+			sha := e.git("rev-parse", "HEAD")
+			stub.ref, stub.pr, stub.trees[sha] = sha, sha, e.git("rev-parse", "HEAD^{tree}")
+			return sha
+		}
+		head := change("v0\n")
+		r := guardedRun(e.chainEnv, "same-file", chain.ConvergenceStop, 5)
+		stub.install(e.chainEnv, publishConfig(t))
+		// Each finding is resolved by the next fix but one at most.
+		for i, ids := range [][]string{{"r1-1"}, {"r1-1", "r2-1"}, {"r2-1"}} {
+			guardReview(e.chainEnv, r.ID, head, ids)
+			head = change(fmt.Sprintf("v%d\n", i+1))
+			completeFix(e.chainEnv, r.ID, "")
+			e.sweep()
+			seq := 3 + 2*i
+			if row := e.tree(r.ID, seq); row.Result != store.ChainTreeDistinct || row.HeadSHA != head {
+				t.Fatalf("seq %d: %+v", seq, row)
+			}
+		}
+		approve(e.chainEnv, r.ID, head)
+		checks := e.checks(r.ID)
+		if len(checks) != 6 {
+			t.Fatalf("%+v", checks)
+		}
+		for _, c := range checks {
+			if c.Result != store.ChainCheckClear || c.Action != store.ChainActionNone {
+				t.Fatalf("%+v", c)
+			}
+		}
+	})
 }
