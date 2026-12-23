@@ -32,6 +32,8 @@ var knownCodes = words(
 	"store create promote reset rate_limit_requeue workspace_release workspace_released",
 	"design_changes_needed verdict_unavailable step_failed step_cancelled max_rounds_exceeded step_budget_exceeded",
 	"release_failed admission_rejected internal_inconsistency fix_no_change",
+	// convergence_guard (Issue #120).
+	"non_convergence record stop match clear distinct repeated empty_change state_repeat",
 	"publish_grant_unavailable publish_may_run publish_mutation_reached publish_outcome_unknown",
 	"publish_precondition_failed publish_rejected publish_resume_disallowed publish_target_changed",
 	"publish_target_mismatch publish_target_unavailable",
