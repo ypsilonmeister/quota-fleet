@@ -6,7 +6,8 @@ import (
 	"testing"
 )
 
-// A notification click refreshes an open approvals page without losing a typed comment.
+// A notification click refreshes an open approvals page without losing a typed comment,
+// and a comment typed under one token is never submitted under another.
 func TestUIApprovalsRefreshWithNode(t *testing.T) {
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
@@ -60,7 +61,7 @@ const run = (id, waiting) => ({ id, title: "title " + id, pending_approval: { ga
 let runs = [];
 const ids = {};
 globalThis.localStorage = storage();
-globalThis.sessionStorage = storage({ quota_fleet_auth_mode: "none" });
+globalThis.sessionStorage = storage({ quota_fleet_token: "tokA" });
 globalThis.history = { state: null, pushState() {}, replaceState() {} };
 globalThis.location = new URL("http://ui.test/ui/approvals");
 globalThis.window = { location: globalThis.location, addEventListener() {}, focus() {} };
@@ -73,10 +74,18 @@ globalThis.document = {
   querySelectorAll: () => [],
   addEventListener() {}
 };
-globalThis.fetch = async (url) => {
+const posts = [];
+let statusCode = 200;
+let holdList = null;
+globalThis.fetch = async (url, opts) => {
   let body = {};
+  if (opts && opts.method === "POST") posts.push({ auth: opts.headers.get("Authorization"), body: JSON.parse(opts.body) });
+  if (url === "/status" && statusCode !== 200) return { ok: false, status: statusCode, text: async () => "{}" };
   if (url === "/meta") body = { scopes: ["read", "approve"] };
-  if (url.startsWith("/chains?")) body = { runs };
+  if (url.startsWith("/chains?")) {
+    body = { runs };
+    if (holdList) await holdList;
+  }
   return { ok: true, status: 200, text: async () => JSON.stringify(body) };
 };
 globalThis.__qfDirection = require(path.join(dir, "direction.js"));
@@ -97,6 +106,54 @@ for (const name of ["i18n.js", "notify.js", "app.js"]) require(path.join(dir, na
   assert.deepStrictEqual(boxes.map((b) => b.value), ["", "half typed"]);
   assert.ok(ids.app.textContent.includes("title r2"), ids.app.textContent);
   assert.ok(ids.app.textContent.includes("10 min"), ids.app.textContent);
+
+  runs = [run("r1", 600)];
+  const connect = async (token) => {
+    ids["auth-token-input"].value = token;
+    for (const fn of ids["auth-form"].listeners.submit) fn({ preventDefault() {} });
+    await settle();
+  };
+  const type = (box, value) => {
+    box.value = value;
+    for (const fn of box.listeners.input) fn();
+  };
+  const values = () => find(ids.app, "TEXTAREA").map((b) => b.value);
+  const click = async (label) => {
+    const button = find(ids.app, "BUTTON").find((b) => b.textContent === label);
+    for (const fn of button.listeners.click) fn();
+    await settle();
+  };
+
+  // The same token keeps the draft.
+  await connect("tokA");
+  assert.deepStrictEqual(values(), ["half typed"]);
+
+  // Another token starts empty, and a list fetched for the previous one is dropped.
+  let release;
+  holdList = new Promise((r) => { release = r; });
+  runs = [run("stale", 0)];
+  for (const fn of listeners) fn({ data: { type: "qf-refresh-approvals" } });
+  await settle();
+  holdList = null;
+  runs = [run("r1", 600)];
+  await connect("tokB");
+  release();
+  await settle();
+  assert.ok(!ids.app.textContent.includes("title stale"), ids.app.textContent);
+  assert.deepStrictEqual(values(), [""]);
+  await click("Reject");
+  assert.deepStrictEqual(posts, []);
+  await click("Approve");
+  assert.deepStrictEqual(posts, [{ auth: "Bearer tokB", body: { seq: 2, decision: "approve", comment: "" } }]);
+
+  // A switch whose connection check fails leaves no card of the previous token to submit.
+  type(find(ids.app, "TEXTAREA")[0], "typed by B");
+  statusCode = 500;
+  await connect("tokC");
+  assert.deepStrictEqual(values(), []);
+  statusCode = 200;
+  await connect("tokC");
+  assert.deepStrictEqual(values(), [""]);
 })().catch((err) => { console.error(err); process.exit(1); });
 `
 	if out, err := exec.Command(nodeBin, "-e", script, assets).CombinedOutput(); err != nil {

@@ -4074,6 +4074,15 @@ function formatTime(iso) {
   let approvalsRequested = 0;
   let approvalsDrawn = 0;
 
+  // Drafts, cards and fetches of one credential must not be submitted under another.
+  function resetApprovals() {
+    approvalDrafts.clear();
+    approvalsDrawn = ++approvalsRequested;
+    if (location.pathname === "/ui/approvals") {
+      dom.app.replaceChildren();
+    }
+  }
+
   // refresh keeps the current list on screen while the new one is fetched.
   async function renderApprovals(refresh) {
     const request = ++approvalsRequested;
@@ -4585,6 +4594,9 @@ function formatTime(iso) {
     dom.authError.hidden = true;
     // The open stream belongs to the previous credentials.
     notifyController.stop();
+    if (noAuth ? !isNoAuthMode() : tokenValue !== getStoredToken()) {
+      resetApprovals();
+    }
     if (noAuth) {
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.setItem(AUTH_MODE_KEY, "none");
