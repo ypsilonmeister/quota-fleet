@@ -43,3 +43,7 @@ quota-fleet inspect <id> --bundle --include CLASS --confirm DIGEST
 許可した項目だけを出すことが主な防御で、マスクは補助です。**マスクは完全ではありません。** 形式が未知の機密、4 バイト未満の値、分割や変換をされた値、DB から消えた過去の claim token は残り得ます。16 バイト未満の `agents.*.env` の値はマスクしますが、最終検査の対象外です。共有する前に、人が全ファイルを読んで確認してください。
 
 実行ユーザーは DB の所有者である必要があります。読み取り専用で開いても、SQLite は `-shm` と空の `-wal` を作ることがあります。
+
+## プールの時間割（`schedule`）
+
+`config.json` のプール情報には `scheduled: true/false` だけが入り、時間割のタイムゾーン、曜日、開始・終了時刻は出さない。ただし理由文字列に記録された `profile` と `reserve` は、`selection.json` の `selection_reason` や `text/gate-*-reason.txt` に既存の伏せ字処理を通って残る。判定時刻も `gate.json` にあるため、多数の記録からおおよその時間帯は推測できる。

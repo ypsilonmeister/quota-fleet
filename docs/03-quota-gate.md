@@ -237,3 +237,43 @@ floor when more than two hours remain. `quota.pace.urgent_pace` defaults to
 1.0 and `quota.pace.tie` to 0.20. During a held-job sweep the shadow load
 starts from current waiting, queued, and claimed jobs. Each successful release
 adds to the shadow pool's load for the following holds.
+
+### Reserve schedule (Issue #121, shadow only)
+
+A pool may replace `reserve_percent` by weekday and local time. The schedule is
+read only by the pace shadow calculation: admission, holding, release and the
+pool actually selected do not change, and nothing is computed while
+`quota.pace.mode` is `off`.
+
+```yaml
+pools:
+  claude:
+    reserve_percent: 0          # used when no profile matches
+    schedule:
+      timezone: Asia/Tokyo      # IANA name; "Local" is rejected
+      profiles:
+        - {name: daytime, days: [mon, tue, wed, thu, fri], start: "09:00", end: "18:00", reserve_percent: 20}
+        - {name: late-night, days: [fri], start: "23:00", end: "06:00", reserve_percent: 0}
+```
+
+- All fields are required. `name` matches `[a-z0-9_-]{1,32}`, is unique in the
+  pool and is not `none`. `days` are `mon` to `sun`. Times are `HH:MM`; only
+  `end` may be `24:00`, and a whole day is `00:00` to `24:00`.
+- An interval includes `start` and excludes `end`. When `start` is later than
+  `end` it crosses midnight and `days` names the day it starts on.
+- Profiles of one pool must not overlap, including across Sunday to Monday.
+  There is no priority rule.
+- Times are wall-clock times. A time skipped by daylight saving does not occur;
+  a repeated hour is judged by the same wall clock both times. The result
+  depends only on the configuration, the evaluation time and the tzdata.
+- Unknown keys inside `schedule` and its profiles (including `<<`) are
+  rejected. Elsewhere unknown keys are still ignored, so a misspelled
+  `schedule` key itself is not detected.
+- The weekly floor is `max(2, reserve)`, waived within two hours of the reset
+  as before. The 5-hour floor stays 5% and cannot be scheduled.
+- Changes take effect when `serve` restarts.
+
+Each candidate of a scheduled pool records `profile` (`none` when nothing
+matches), `reserve` and `static_weekly_floored`, the weekly floor result under
+the static `reserve_percent`. Profile names are kept in decision records and
+inspect bundles, so do not put private information in them.

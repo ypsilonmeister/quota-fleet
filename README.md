@@ -105,6 +105,13 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
   manual verification on a real device, confirming two semantic decisions on pull
   requests, merging, and giving the release go.
 
+Articles by the maintainer (in Japanese):
+
+- [AIに実装させ、別のAIにレビューさせる。最後に判断するのは人間。](https://qiita.com/ypsilonmeister/items/16837183d6fc14d84cf3)
+  — review as a pipeline step (10 December 2026)
+- [Claude Codeの利用枠を計算資源として扱うジョブスケジューラを作った](https://qiita.com/ypsilonmeister/items/c3fa78afc5f775be8f9e)
+  — treating flat-rate quota as a compute resource (20 December 2026)
+
 ## Status
 
 **Implemented and running in the maintainer's own deployment:** the
@@ -117,7 +124,9 @@ cases with several simultaneously healthy pools accumulate
 ([#57](https://github.com/ypsilonmeister/quota-fleet/issues/57)).
 **Not yet implemented:** Selector stage S3, and superseding held jobs.
 Using a different model family for review is recommended but deliberately not
-enforced ([#166](https://github.com/ypsilonmeister/quota-fleet/issues/166)).
+enforced ([#166](https://github.com/ypsilonmeister/quota-fleet/issues/166);
+the enforcement proposal, [#61](https://github.com/ypsilonmeister/quota-fleet/issues/61),
+is still open).
 
 <details>
 <summary>Full status</summary>
@@ -191,6 +200,38 @@ enforced ([#166](https://github.com/ypsilonmeister/quota-fleet/issues/166)).
 > - **Web Push** ([docs/16](docs/16-web-push.md)): job-completion push alerts
 >   with no UI tab open (`api.web_push: true`; HTTPS or localhost; iOS/iPadOS
 >   16.4+ requires Home Screen installation).
+> - **Host Gate** ([docs/24](docs/24-host-gate.md)): per-host availability and
+>   claim limits. The default `host_gate.mode: report-only` only observes and
+>   records; `enforce` applies it. `host_gate.prepare_retry` (default `false`)
+>   is independent of the mode.
+> - **GitHub state checks** ([docs/25](docs/25-state-checks.md); off by default,
+>   enable with `state_checks.enabled: true`): a job that declares them is
+>   `done` only if the observed GitHub state matches.
+> - **Job explain** ([docs/26](docs/26-job-explain.md)):
+>   `quota-fleet job explain`, also available over HTTP and MCP.
+> - **Online SQLite backup** (`quota-fleet backup`, Linux only;
+>   [backup and recovery](#sqlite-backup-and-recovery)).
+> - **Launch preconditions**
+>   ([docs/28-launch-preconditions](docs/28-launch-preconditions.md); on `main`,
+>   not in v0.4.0; off by default, needs both `state_checks.enabled` and
+>   `state_checks.preconditions_enabled`): checked just before a job starts.
+> - **Change guard** ([docs/28-change-guard](docs/28-change-guard.md); on `main`,
+>   not in v0.4.0; applies only when a job or chain declares it): limits changed
+>   paths and size. It is a check at completion, not a sandbox.
+> - **Superseding unstarted jobs** ([docs/20](docs/20-held-supersede.md); on
+>   `main`, not in v0.4.0; applies only when a job sets `supersede_key`): a new
+>   registration cancels older held, queued and waiting ones with the same key.
+> - **Plan dry run** ([docs/27](docs/27-plan-dry-run.md); on `main`, not in
+>   v0.4.0): `quota-fleet plan --dry-run`, a read-only snapshot that does not
+>   predict future quota consumption.
+> - **Inspection bundle** (`quota-fleet inspect`,
+>   [docs/28-inspect-bundle](docs/28-inspect-bundle.md); on `main`, not in
+>   v0.4.0; Linux only): collects what is recorded about one target. Masking of
+>   secrets is not complete.
+> - **Managed worktrees**
+>   ([docs/28-managed-worktrees](docs/28-managed-worktrees.md); on `main`, not in
+>   v0.4.0; opt-in per job or chain with `worktree_spec.managed: true`, Linux
+>   workers only): cleanup is `off` by default.
 >
 > Not yet implemented:
 >
@@ -199,8 +240,6 @@ enforced ([#166](https://github.com/ypsilonmeister/quota-fleet/issues/166)).
 > - Chain Driver follow-ups: UI view for chain runs and Web Push for chain
 >   notifications ([docs/22](docs/22-chain-runs.md)). (Session resume and
 >   MCP chain operations have since shipped.)
-> - Superseding held jobs (docs/20): not implemented on `main`; tracked in the
->   unmerged [PR #24](https://github.com/ypsilonmeister/quota-fleet/pull/24).
 > - Burn-down research jobs ([docs/03](docs/03-quota-gate.md)): design only.
 
 </details>
@@ -564,9 +603,9 @@ printed.
 
 ## Inspecting a finished job
 
-`quota-fleet inspect <job-id|chain-run-id|held-id>` lists what is recorded about one target,
-and `--bundle` writes it to a local directory or archive (Linux only; nothing is changed or
-uploaded). Masking of secrets is not complete: read every file before sharing a bundle.
+`quota-fleet inspect <job-id|chain-run-id|held-id>` (Linux only) lists what is recorded about
+one target, and `--bundle` writes it to a local directory or archive. Nothing is changed or
+uploaded. Masking of secrets is not complete: read every file before sharing a bundle.
 See [docs/28-inspect-bundle.md](docs/28-inspect-bundle.md).
 
 ## Replay input history
@@ -696,7 +735,7 @@ the missing control plane around them.
 
 ## Repository layout
 
-- `cmd/quota-fleet/` — CLI entrypoint (`init`, `serve`, `job`, `gate`, `usage validate`, `agents`, `chain`, `mcp`, `mcp config`, `config check`, `status`, `version`)
+- `cmd/quota-fleet/` — CLI entrypoint (`init`, `serve`, `job`, `gate`, `usage validate`, `agents`, `chain`, `mcp`, `mcp config`, `config check`, `status`, `version`, `doctor`, `backup`, `inspect`, `plan`, `worktree`)
 - `examples/usage-generator/` — smoke-test Schema v1 snapshot generator (non-operational) and `flock` atomic deploy helper
 - `examples/enforce-demo/` — scripted hold → release demonstration under `gate_mode: enforce` (synthetic data, mock adapter)
 - `internal/` — store, config, API server, runtime, SSH/local adapter, quota gate, Selector, admission (Selector → gate), chain definitions and branching, evaluator, web UI, MCP server, Web Push, agent version and model probes
@@ -719,13 +758,19 @@ the missing control plane around them.
 - `docs/17-i18n.md` — web UI internationalization (dictionary, how to add strings)
 - `docs/18-review-gate.md` — review gate (Gemini Decision API verdict endpoint) and how to roll it out
 - `docs/19-selector.md` — Selector implementation (modes, selection table, records)
-- `docs/20-held-supersede.md` — held-job supersede design, **not implemented** on `main` (the file arrives with the unmerged [PR #24](https://github.com/ypsilonmeister/quota-fleet/pull/24))
+- `docs/20-held-supersede.md` — `supersede_key`: cancel older unstarted jobs and holds of the same role
 - `docs/21-job-effort.md` — per-job reasoning effort (`effort`: codex / claude)
 - `docs/22-chain-runs.md` — self-driving chain runs
+- `docs/24-host-gate.md` — Host Gate: per-host availability and claim limits
+- `docs/25-state-checks.md` — GitHub state as an acceptance condition (`state_checks`)
+- `docs/26-job-explain.md` — why a job or held item is where it is (`job explain`)
+- `docs/27-plan-dry-run.md` — read-only fleet snapshot (`plan --dry-run`)
+- `docs/28-launch-preconditions.md` — checks just before a job starts (`preconditions`)
 - `docs/28-inspect-bundle.md` — `quota-fleet inspect` post-run inspection bundle
 - `docs/29-simulate.md` — replay input history (`quota.history`) for the planned `quota-fleet simulate`
 - `docs/28-change-guard.md` — `change_guard`: allowed/forbidden paths and change-size limits checked against a saved base commit
 - `docs/23-usage-snapshot.md` — Schema v1 usage snapshot contract, validation CLI, and atomic deployment
+- `docs/28-secret-scan.md` — secret scan at registration and before publish (on by default: `secret_scan.mode`)
 - `docs/28-managed-worktrees.md` — fleet-allocated git worktrees (`worktree_spec.managed`) and their cleanup (off by default)
 
 ## License

@@ -111,6 +111,8 @@ func (s *Shepherd) captureVerdict(ctx context.Context, job *store.Job) (*store.C
 		}
 		if target && headReport {
 			a = chain.ParseHeadReport(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce, pr)
+		} else if step.Step == store.ChainStepReview && d.ConvergenceGuard != nil {
+			a = chain.ParseGuardedPublishVerdict(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce, d.PublishRepo, pr)
 		} else {
 			a = chain.ParsePublishArtifact(data, job.ChainRunID, job.ChainSeq, step.VerdictNonce, d.PublishRepo, pr, target)
 		}
@@ -171,9 +173,26 @@ func (s *Shepherd) captureReports(ctx context.Context, job *store.Job) ([]store.
 		if step.Step == store.ChainStepFix && name == chain.FixReportName(step.Round) {
 			digest.FixOutcome = chain.ParseFixOutcome(rd.Data)
 		}
+		if step.Step == store.ChainStepReview {
+			digest.FindingTable = chain.ParseFindingTable(rd.Data)
+		}
 		out = append(out, digest)
 	}
 	return out, nil
+}
+
+// dropUnlistedFindingIDs makes the IDs unknown unless the review report, read for its
+// digest, maps every one of them to a finding.
+func dropUnlistedFindingIDs(a *store.ChainArtifact, reports []store.ChainReportDigest) {
+	if a == nil || a.FindingIDs == nil {
+		return
+	}
+	for _, r := range reports {
+		if chain.FindingTableMatches(a.FindingIDs, r.FindingTable) {
+			return
+		}
+	}
+	a.FindingIDs = nil
 }
 
 func (s *Shepherd) verdictArtifact(job *store.Job, status, reason string) *store.ChainArtifact {

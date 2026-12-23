@@ -70,6 +70,8 @@ type JobDTO struct {
 	// StateCheckEvidence is set only on GET /jobs/{id} for an allowed token (docs/25).
 	StateCheckEvidence []json.RawMessage `json:"state_check_evidence,omitempty"`
 	ChangeGuard        *changeGuardDTO   `json:"change_guard,omitempty"`
+	// SupersedeInfo is set on POST /jobs and GET /jobs/{id}, not on the list (docs/20).
+	store.SupersedeInfo
 	// Precondition summarises the launch preconditions on GET /jobs/{id} (docs/28); the
 	// evidence is set only for an allowed token.
 	Precondition         *preconditionDTO  `json:"precondition,omitempty"`
@@ -229,6 +231,8 @@ type CreateJobRequest struct {
 	Effort string `json:"effort"`
 	// OnRateLimit is the optional per-job rate-limit policy (Issue #56): requeue | fail.
 	OnRateLimit string `json:"on_rate_limit"`
+	// SupersedeKey cancels the older unstarted registrations of the same key (docs/20).
+	SupersedeKey string `json:"supersede_key,omitempty"`
 }
 
 // CreateJobResponse is returned by POST /jobs.
@@ -411,6 +415,7 @@ type HeldJobDTO struct {
 	CancelReason string `json:"cancel_reason,omitempty"`
 	ChainRunID   string `json:"chain_run_id,omitempty"`
 	ChainSeq     int    `json:"chain_seq,omitempty"`
+	store.SupersedeInfo
 }
 
 const parentStatusNotFound = "not_found"

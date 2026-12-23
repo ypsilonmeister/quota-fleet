@@ -12,12 +12,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/changeguard"
+	"github.com/ypsilonmeister/quota-fleet/internal/jsonsafe"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
@@ -87,9 +91,26 @@ type Workspace struct {
 	WorktreeSpec *store.WorktreeSpec `json:"worktree_spec,omitempty"`
 }
 
+// Convergence guard modes and limits (Issue #120).
+const (
+	ConvergenceRecord       = "record"
+	ConvergenceStop         = "stop"
+	DefaultUnresolvedStreak = 2
+	minUnresolvedStreak     = 2
+	maxUnresolvedStreak     = 10
+)
+
+// ConvergenceGuard stops (or only records) a review/fix loop that does not converge.
+type ConvergenceGuard struct {
+	Mode             string `json:"mode"`
+	UnresolvedStreak int    `json:"unresolved_streak"`
+}
+
 // Definition is the POST /chains body (docs/22 §3.1).
 type Definition struct {
-	ReuseVerdictOnSameHead bool `json:"reuse_verdict_on_same_head,omitempty"`
+	// ConvergenceGuard is optional; omitted it leaves the canonical form unchanged.
+	ConvergenceGuard       *ConvergenceGuard `json:"convergence_guard,omitempty"`
+	ReuseVerdictOnSameHead bool              `json:"reuse_verdict_on_same_head,omitempty"`
 	// StopOnUnchangedFix (v2) stops a run for a decision when a fix left the head unchanged.
 	StopOnUnchangedFix bool      `json:"stop_on_unchanged_fix,omitempty"`
 	Version            int       `json:"definition_version,omitempty"`
@@ -139,20 +160,21 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 	dec.DisallowUnknownFields()
 	var d Definition
 	if err := dec.Decode(&d); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
+		return nil, fmt.Errorf("%w: %s", ErrInvalidDefinition, jsonsafe.Describe(err, raw, &Definition{}))
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: trailing data after the definition", ErrInvalidDefinition)
 	}
 	// Check the action object before normalization so even empty job fields are rejected.
 	var wire struct {
-		Version json.RawMessage            `json:"definition_version"`
-		Target  json.RawMessage            `json:"state_target"`
-		Reuse   json.RawMessage            `json:"reuse_verdict_on_same_head"`
-		StopFix json.RawMessage            `json:"stop_on_unchanged_fix"`
-		Repo    json.RawMessage            `json:"publish_repo"`
-		Steps   map[string]json.RawMessage `json:"steps"`
-		Guard   json.RawMessage            `json:"change_guard"`
+		Version  json.RawMessage            `json:"definition_version"`
+		Target   json.RawMessage            `json:"state_target"`
+		Reuse    json.RawMessage            `json:"reuse_verdict_on_same_head"`
+		StopFix  json.RawMessage            `json:"stop_on_unchanged_fix"`
+		Repo     json.RawMessage            `json:"publish_repo"`
+		Converge json.RawMessage            `json:"convergence_guard"`
+		Steps    map[string]json.RawMessage `json:"steps"`
+		Guard    json.RawMessage            `json:"change_guard"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, ErrInvalidDefinition
@@ -239,10 +261,39 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 			return nil, fmt.Errorf("%w: state_target must be an object", ErrInvalidDefinition)
 		}
 	}
+	if len(wire.Converge) != 0 {
+		if err := validateConvergenceGuard(&d, raw, wire.Converge); err != nil {
+			return nil, fmt.Errorf("%w: convergence_guard: %v", ErrInvalidDefinition, err)
+		}
+	}
 	if err := d.normalize(maxRoundsCap); err != nil {
 		return nil, err
 	}
 	return &d, nil
+}
+
+func validateConvergenceGuard(d *Definition, raw, guard []byte) error {
+	if d.Version != 2 || !d.StopOnUnchangedFix {
+		return errors.New("requires v2 and stop_on_unchanged_fix: true")
+	}
+	if err := statecheck.RejectDuplicateKeys(raw); err != nil {
+		return err
+	}
+	fields, err := decodeStrictObject(guard, []string{"mode", "unresolved_streak"})
+	if err != nil || d.ConvergenceGuard == nil {
+		return fmt.Errorf("must be an object with mode and optional unresolved_streak: %v", err)
+	}
+	g := d.ConvergenceGuard
+	if g.Mode != ConvergenceRecord && g.Mode != ConvergenceStop {
+		return errors.New(`mode must be "record" or "stop"`)
+	}
+	v, ok := fields["unresolved_streak"]
+	if !ok {
+		g.UnresolvedStreak = DefaultUnresolvedStreak
+	} else if string(bytes.TrimSpace(v)) == "null" || g.UnresolvedStreak < minUnresolvedStreak || g.UnresolvedStreak > maxUnresolvedStreak {
+		return fmt.Errorf("unresolved_streak must be between %d and %d", minUnresolvedStreak, maxUnresolvedStreak)
+	}
+	return nil
 }
 
 // JobSteps lists the job templates required by the selected start and version.
@@ -293,7 +344,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 			return fmt.Errorf("%w: start: design requires v2 and both design steps", ErrInvalidDefinition)
 		}
 	default:
-		return fmt.Errorf("%w: start %q is not supported", ErrInvalidDefinition, d.Start)
+		return fmt.Errorf("%w: start is not supported (allowed: %s, %s)", ErrInvalidDefinition, StartImplement, store.ChainStepDesign)
 	}
 	if d.StartAfterJobID != nil {
 		return fmt.Errorf("%w: start_after_job_id is not supported in C1", ErrInvalidDefinition)
@@ -364,7 +415,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		for _, field := range []struct{ name, text string }{
 			{"title", t.Title}, {"instructions", t.Instructions}, {"acceptance_criteria", t.AcceptanceCriteria},
 		} {
-			if _, err := Expand(field.text, placeholderVars(name, d.Version, d.StateTarget != nil, d.Managed())); err != nil {
+			if _, err := Expand(field.text, placeholderVars(name, d.Version, d.StateTarget != nil, d.ConvergenceGuard != nil, d.Managed())); err != nil {
 				return fmt.Errorf("%w: steps.%s.%s: %v", ErrInvalidDefinition, name, field.name, err)
 			}
 		}
@@ -475,7 +526,7 @@ func allowedVars(step string) []string {
 	return vars
 }
 
-func placeholderVars(step string, version int, stateTarget, managed bool) map[string]string {
+func placeholderVars(step string, version int, stateTarget, guard, managed bool) map[string]string {
 	out := map[string]string{}
 	if managed {
 		out["workspace.workdir"], out["workspace.branch"] = "x", "x"
@@ -500,6 +551,11 @@ func placeholderVars(step string, version int, stateTarget, managed bool) map[st
 			out["prev_review.verdict"] = "x"
 			out["prev_review.unresolved_findings"] = "x"
 			out["prev_review.reviewed_commit"] = "x"
+			if guard {
+				for _, v := range findingVarNames {
+					out[v] = "x"
+				}
+			}
 			fallthrough
 		case store.ChainStepFix:
 			if step == store.ChainStepFix && stateTarget {
@@ -515,16 +571,44 @@ func placeholderVars(step string, version int, stateTarget, managed bool) map[st
 	return out
 }
 
+func knownVar(name string) bool {
+	for _, step := range []string{store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish} {
+		for _, version := range []int{1, 2} {
+			if _, ok := placeholderVars(step, version, true, true, true)[name]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func unknownAt(text string, vars map[string]string) int {
+	for _, m := range placeholderRe.FindAllStringSubmatchIndex(text, -1) {
+		if _, ok := vars[strings.TrimSpace(text[m[2]:m[3]])]; !ok {
+			return m[0]
+		}
+	}
+	return 0
+}
+
 // Expand replaces {{name}} with vars[name]. A placeholder whose name is not in vars is an
 // error, so registration-time validation and generation-time expansion (both through this
 // function) reject the same inputs.
 func Expand(text string, vars map[string]string) (string, error) {
 	var firstErr error
 	out := placeholderRe.ReplaceAllStringFunc(text, func(m string) string {
-		name := strings.TrimSpace(m[2 : len(m)-2])
-		v, ok := vars[name]
+		v, ok := vars[strings.TrimSpace(m[2:len(m)-2])]
 		if !ok && firstErr == nil {
-			firstErr = fmt.Errorf("unknown or disallowed variable {{%s}}", name)
+			// The first unknown placeholder; its name is input and is not quoted.
+			before := text[:unknownAt(text, vars)]
+			// A name the server defines for some step is safe to repeat.
+			what := "unknown or disallowed variable"
+			if name := strings.TrimSpace(m[2 : len(m)-2]); knownVar(name) {
+				what = "disallowed variable {{" + name + "}}"
+			}
+			firstErr = fmt.Errorf("%s at line %d, column %d (allowed: %s)", what,
+				strings.Count(before, "\n")+1, utf8.RuneCountInString(before[strings.LastIndexByte(before, '\n')+1:])+1,
+				strings.Join(slices.Sorted(maps.Keys(vars)), ", "))
 		}
 		return v
 	})
@@ -547,6 +631,8 @@ type StepInput struct {
 	PublishPR      int
 	PrevRound      int
 	PrevReview     *store.ChainArtifact
+	// PrevFindings carries the previous review's finding IDs (guarded runs only).
+	PrevFindings *PrevFindings
 	// StatePR is the saved state target PR number (v1 runs with state_target).
 	StatePR    int
 	LatestHead string
@@ -610,6 +696,9 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 					vars["prev_review.unresolved_findings"] = string(in.PrevReview.UnresolvedFindings)
 				}
 				vars["prev_review.reviewed_commit"] = in.PrevReview.ReviewedCommit
+			}
+			if d.ConvergenceGuard != nil {
+				in.PrevFindings.addVars(vars)
 			}
 			fallthrough
 		case store.ChainStepFix:

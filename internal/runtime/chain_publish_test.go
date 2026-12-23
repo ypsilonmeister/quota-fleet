@@ -172,7 +172,9 @@ func publishConfig(t *testing.T) *config.Config {
 		t.Fatal(err)
 	}
 	return &config.Config{
-		API: config.APIConfig{Tokens: []config.APITokenConfig{{Name: "owner", Token: "registration-token", Scopes: []string{config.ScopeRegister, config.ScopePublish}}}},
+		// The scan has its own tests (secret_scan_test.go).
+		SecretScan: config.SecretScanConfig{Mode: config.SecretScanOff},
+		API:        config.APIConfig{Tokens: []config.APITokenConfig{{Name: "owner", Token: "registration-token", Scopes: []string{config.ScopeRegister, config.ScopePublish}}}},
 		Chains: config.ChainsConfig{Publish: config.ChainPublishConfig{
 			Enabled: true, AppID: 1, InstallationID: 1, PrivateKeyFile: key,
 		}},

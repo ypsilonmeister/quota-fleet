@@ -300,6 +300,8 @@ type ChainPublishResult struct {
 	Reason, Detail, SHA string
 	Draft               *bool
 	BodyHead            string
+	// SecretScan is written with the result, so a lost lease discards both.
+	SecretScan *ChainSecretScan
 }
 
 func (s *Store) FinishChainPublish(ctx context.Context, p *ChainPublishClaim, result ChainPublishResult) error {
@@ -329,6 +331,11 @@ func (s *Store) FinishChainPublish(ctx context.Context, p *ChainPublishClaim, re
 		if _, err = c.ExecContext(ctx, `UPDATE chain_publish SET state=?,finished_at=?,observed_sha=?,observed_draft=?,reason=?,detail=?,observed_body_head=?
    WHERE run_id=? AND seq=?`, state, now, result.SHA, result.Draft, result.Reason, result.Detail, result.BodyHead, p.RunID, p.Seq); err != nil {
 			return err
+		}
+		if result.SecretScan != nil {
+			if err := insertChainSecretScanTx(ctx, c, p.RunID, p.Seq, result.SecretScan, now); err != nil {
+				return err
+			}
 		}
 		x.ObservedBodyHead = result.BodyHead
 		x.State, x.FinishedAt, x.ObservedSHA, x.ObservedDraft, x.Reason, x.Detail = state, now, result.SHA, result.Draft, result.Reason, result.Detail
