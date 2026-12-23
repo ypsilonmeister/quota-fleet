@@ -40,6 +40,7 @@ steps:
 - `effort` はジョブ工程ごとに指定する。前後の空白を除き、空文字は省略と同じ扱いで `definition_hash` も変わらない。許可値は [ジョブの effort](21-job-effort.md) を参照。v2 の `steps.publish` はアクションなので、空文字でも `effort` キーは指定できない。
 - 登録時に後続工程も含めて `agent` と `effort` の組み合わせを検証する。ホスト設定があれば起動コマンド（修正工程と、`fresh_session` でないレビュー工程ではセッション再開用も対象）を確認し、SSH 接続が構成されていれば CLI の対応状況も調べる。不正な指定や非対応の CLI は **400**、ホストに接続できず確認できない場合は **503** を返す。
 - `workspace.workdir` は必須（`worktree_spec` だけの定義は 400）。`workspace.host` の OS の規約で絶対パスでなければ 400（`~`・相対パス・Windows のドライブ相対など。規則は docs/06 の「workdir の入力規則」、Issue #34）。workdir が空のジョブは Adapter が `WorkdirRoot/job-<id>` を工程ごとに割り当てるため、`worktree_spec` だけでは工程ごとに別の worktree になり、implement の変更を review が見られない。`worktree_spec` を併記した場合、最初の工程が workdir に worktree を作り、後続の工程は既存の worktree（`<workdir>/.git`）をそのまま使う。
+- 例外は `worktree_spec.managed: true`（[docs/28](28-managed-worktrees.md)）。`workdir` は空にし、fleet が run に 1 つ割り当てて全工程と resume 先の run が共有する。
 - 変数は `{{round}}`・`{{prev.job_id}}`・`{{run.id}}`・`{{run.scope}}`、review だけ `{{verdict.path}}`・`{{verdict.nonce}}`、fix と publish だけ `{{verdict.reviewed_commit}}`。未知・その工程で使えない変数は登録時に 400（生成時も同じ `chain.Expand` を通る）。
 - **review の instructions には `{{verdict.path}}` と `{{verdict.nonce}}` が必須**（v2 に無い追加の検証。書けないと必ず `verdict_unavailable` で止まるため）。
 - 上限: 本文 64 KiB、`instructions` 1 本 32 KiB。
