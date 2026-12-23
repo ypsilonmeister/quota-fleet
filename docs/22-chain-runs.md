@@ -266,7 +266,8 @@ SELECT rule, result, count(*) FROM chain_convergence_checks GROUP BY rule, resul
 |---|---|---|
 | `POST /chains` | register | §2。201（作成）/ 200（同一の再登録）/ 400 / 409。`require_definition_version=2` を指定すると v2 のみ受理 |
 | `GET /chains` | read | `status`・`scope`・`limit`・`cursor`（`<created_at>|<id>`、新しい順）。`include_current_step=true` で現在工程を同じ読み取り時点の値として追加 |
-| `GET /chains/{id}` | read | run、全工程（job/held の状態、`decided_branch`、取り込んだ verdict）、通知の送信状態 |
+| `GET /chains/{id}` | read | run、全工程（job/held の状態、`decided_branch`、取り込んだ verdict）、通知の送信状態。PR の結末を追跡していれば `pr_outcome`（[docs/29](29-review-outcomes.md)） |
+| `GET /review-outcomes` | read | レビュー判定と PR の結末の集計（[docs/29](29-review-outcomes.md)） |
 | `POST /chains/{id}/cancel` | operate または登録トークン | §5 |
 | `POST /chains/{id}/resume` | register + publish、かつ operate または登録トークン | §15 |
 | `POST /chains/{id}/approval` | approve（登録者以外） | [承認工程](29-chain-approval.md) |

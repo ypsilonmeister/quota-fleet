@@ -184,6 +184,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate change guards: %w", err)
 	}
+	if _, err := writeDB.ExecContext(ctx, reviewOutcomeSchemaSQL); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate review outcomes: %w", err)
+	}
 	if _, err := writeDB.ExecContext(ctx, supersedeSchemaSQL); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate supersede registrations: %w", err)
