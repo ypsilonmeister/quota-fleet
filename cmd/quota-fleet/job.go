@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,7 +58,7 @@ func runJob(args []string, stdout, stderr io.Writer) int {
 
 func printJobUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  quota-fleet job create --title <title> [--agent ...] [--host ...] [--workdir ...] [--instructions ...] [--acceptance ...] [--request-id ...] [--parent <id>] [--target-ref ...] [--model ...] [--pool ...] [--draft] [--url URL] [--config fleet.yaml] [--direct [--db path]]")
+	fmt.Fprintln(w, "  quota-fleet job create --title <title> [--agent ...] [--host ...] [--workdir ...] [--instructions ...] [--acceptance ...] [--request-id ...] [--parent <id>] [--target-ref ...] [--model ...] [--pool ...] [--project ...] [--priority urgent|normal|background] [--draft] [--url URL] [--config fleet.yaml] [--direct [--db path]]")
 	fmt.Fprintln(w, "  quota-fleet job list --status <status> [--limit N] [--cursor ID] [--db path] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job explain <id> | --held-id <held_id> [--json] [--url URL] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job get <id> [--db path] [--config fleet.yaml]")
@@ -113,6 +114,8 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		draft        bool
 		direct       bool
 		apiURL       string
+		project      string
+		priority     string
 	)
 
 	fs.StringVar(&cfgPath, "config", resolveDefaultConfigPath(), "path to fleet.yaml")
@@ -132,6 +135,8 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&model, "model", "", "model name")
 	fs.StringVar(&pool, "pool", "", "quota pool name")
 	fs.BoolVar(&draft, "draft", false, "create job in draft status")
+	fs.StringVar(&project, "project", "", "project label for per-project limits (docs/29)")
+	fs.StringVar(&priority, "priority", "", "urgent, normal or background (urgent needs the operate scope)")
 
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -167,6 +172,8 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		AcceptanceCriteria: acceptance,
 		Model:              model,
 		Pool:               pool,
+		Project:            project,
+		Priority:           priority,
 	}
 	if parentID > 0 {
 		p := parentID
@@ -236,6 +243,7 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		TargetRef: params.TargetRef, Instructions: params.Instructions,
 		AcceptanceCriteria: params.AcceptanceCriteria, ParentID: params.ParentID,
 		Model: params.Model, Pool: params.Pool,
+		Project: params.Project, Priority: params.Priority,
 	})
 	if err != nil {
 		return err
@@ -255,6 +263,7 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		job := result.Job
 		printCreatedJob(stdout, job.ID, job.Status, job.Title, job.RequestID, result.Created)
 		printWorkspaceBlocker(stdout, job.WorkspaceConflict)
+		printSchedulingWarning(stdout, result.Warnings, params.Project)
 	case http.StatusAccepted:
 		var result api.HoldJobResponse
 		if err := dec.Decode(&result); err != nil {
@@ -281,10 +290,17 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		if result.Held != nil {
 			printWorkspaceBlocker(stdout, result.Held.WorkspaceConflict)
 		}
+		printSchedulingWarning(stdout, result.Warnings, params.Project)
 	default:
 		return jobAPIResponseError("/jobs", resp)
 	}
 	return nil
+}
+
+func printSchedulingWarning(w io.Writer, warnings []string, project string) {
+	if slices.Contains(warnings, "project_not_configured") {
+		fmt.Fprintf(w, "  warning: project %q has no limit in fleet.yaml (project_not_configured)\n", project)
+	}
 }
 
 func jobConfigExplicit(fs *flag.FlagSet) bool {

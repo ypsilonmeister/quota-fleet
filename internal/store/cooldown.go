@@ -263,7 +263,11 @@ func (s *Store) ungatedRequeueEnforce(gated bool) bool {
 
 // blockedCooldownPools runs under the same write transaction as claim or release.
 // A released job remains queued until it can take the probe slot.
-func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, now time.Time, release bool) (map[string]cooldownBlock, error) {
+//
+// releaseProject matters only with release and enforced project limits: a release for a
+// project with a free slot does not count the queued jobs of full projects as probe
+// reservations (docs/29). Claim still admits one probe at a time.
+func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, now time.Time, release bool, releaseProject string) (map[string]cooldownBlock, error) {
 	if !s.enforceCooldown() {
 		return nil, nil
 	}
@@ -293,8 +297,17 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, n
 	if err != nil || len(probes) == 0 {
 		return blocked, err
 	}
+	var used map[string]int
+	if release && s.ProjectLimitsMode() == config.SchedulingEnforce {
+		if used, err = projectUsage(ctx, conn); err != nil {
+			return nil, err
+		}
+		if s.projectFull(used, releaseProject) {
+			used = nil
+		}
+	}
 	rows, err = conn.QueryContext(ctx, `
-		SELECT jobs.pool, jobs.agent, jobs.model, jobs.status,
+		SELECT jobs.pool, jobs.agent, jobs.model, jobs.status, jobs.project,
 			CASE WHEN jobs.status='waiting' THEN held_jobs.released_at ELSE jobs.claimed_at END
 		FROM jobs
 		LEFT JOIN held_jobs ON ? AND jobs.status='waiting'
@@ -306,14 +319,17 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, n
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var pool, agent, model, status string
+		var pool, agent, model, status, project string
 		var probeAt *string
-		if err := rows.Scan(&pool, &agent, &model, &status, &probeAt); err != nil {
+		if err := rows.Scan(&pool, &agent, &model, &status, &project, &probeAt); err != nil {
 			return nil, err
 		}
 		pool = s.cooldownPool(pool, agent, model)
 		c, ok := probes[pool]
 		if !ok {
+			continue
+		}
+		if status == "queued" && used != nil && s.projectFull(used, project) {
 			continue
 		}
 		if status != "queued" {

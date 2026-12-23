@@ -280,6 +280,7 @@ func (s *Server) executePlanDryRun(r *http.Request, historyLimit int, candidates
 			candResults = append(candResults, cr)
 		}
 
+		limitsMode, priorityMode := pr.SchedulingModes()
 		result = &store.PlanResult{
 			SchemaVersion: 1,
 			ObservedAt:    pr.ObservedAt(),
@@ -288,6 +289,8 @@ func (s *Server) executePlanDryRun(r *http.Request, historyLimit int, candidates
 				SelectorMode:      policy.SelectorMode,
 				PaceMode:          paceMode,
 				HostGateMode:      pr.HostGateMode(),
+				ProjectLimitsMode: limitsMode,
+				PriorityMode:      priorityMode,
 				PrepareRetry:      pr.PrepareRetryEnabled(),
 				UsageFormat:       policy.UsageFormat,
 				StaleAfterSeconds: int64(staleAfter / time.Second),

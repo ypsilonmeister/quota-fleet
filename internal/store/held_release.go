@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/ypsilonmeister/quota-fleet/internal/config"
 )
 
 // CancelHeldJob transitions a held entry from status='held' to status='cancelled' without
@@ -112,11 +114,25 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 			return fmt.Errorf("%w: held job %s changed during gate evaluation", ErrConflict, held.ID)
 		}
 		now := time.Now().UTC()
-		blocked, err := s.blockedCooldownPools(ctx, conn, now, true)
+		blocked, err := s.blockedCooldownPools(ctx, conn, now, true, held.Payload.Project)
 		if err != nil {
 			return err
 		}
-		if block, ok := blocked[strings.TrimSpace(p.SelectedPool)]; ok {
+		if out.AtProjectLimit, err = s.projectAtLimit(ctx, conn, held.Payload.Project); err != nil {
+			return err
+		}
+		selected := strings.TrimSpace(p.SelectedPool)
+		block, isBlocked := blocked[selected]
+		if s.PriorityMode() != config.SchedulingOff {
+			probe, err := s.awaitingProbe(ctx, conn, selected, now)
+			if err != nil {
+				return err
+			}
+			if probe {
+				out.ProbePool, out.ProbeWait = selected, isBlocked
+			}
+		}
+		if isBlocked {
 			return fmt.Errorf("%w: %s", ErrCooldownBlocked, block.message(now))
 		}
 		nowStr := formatTime(time.Now().UTC())
@@ -146,7 +162,7 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 		return s.releaseHeldTx(ctx, conn, changes, held, snap, p, out, nowStr, false)
 	})
 	if err != nil {
-		if errors.Is(err, ErrConflict) && out.Held != nil {
+		if (errors.Is(err, ErrConflict) || errors.Is(err, ErrCooldownBlocked)) && out.Held != nil {
 			return out, err
 		}
 		return nil, err

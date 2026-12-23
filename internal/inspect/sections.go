@@ -205,12 +205,13 @@ func (b *builder) selectionFile() map[string]any {
 	for _, row := range b.data.Tables["jobs"] {
 		rec := map[string]any{"job_id": row.Int("id")}
 		for _, col := range []string{"agent", "model", "launched_model", "pool", "alt_pools", "selected_agent",
-			"selected_model", "selected_pool", "selection_reason", "selection_mode", "effort"} {
+			"selected_model", "selected_pool", "selection_reason", "selection_mode", "effort", "project", "priority"} {
 			rec[col] = b.value(col, row[col])
 		}
 		jobs = append(jobs, rec)
 	}
-	return map[string]any{"as_of": "recorded", "jobs": jobs, "agent_changes": b.records("job_agent_changes", nil)}
+	return map[string]any{"as_of": "recorded", "jobs": jobs, "agent_changes": b.records("job_agent_changes", nil),
+		"schedule_decisions": b.records("schedule_decisions", nil)}
 }
 
 func errorClass(last string) string {

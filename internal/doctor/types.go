@@ -49,6 +49,7 @@ const (
 	ReasonAPITokenEmptyScopes           = "api_token_empty_scopes"
 	ReasonRequeueInertWithoutEnforce    = "requeue_inert_without_enforce"
 	ReasonCooldownInertGateOff          = "cooldown_inert_gate_off"
+	ReasonProjectLimitInert             = "project_limit_above_global"
 
 	// Storage / DB
 	ReasonStateDirNotInitialized = "state_dir_not_initialized"

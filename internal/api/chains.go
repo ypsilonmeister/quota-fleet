@@ -45,13 +45,18 @@ type ChainRunDTO struct {
 	UpdatedAt         time.Time     `json:"updated_at"`
 	ResumedFromRunID  string        `json:"resumed_from_run_id,omitempty"`
 	ResumedFromSeq    int           `json:"resumed_from_seq,omitempty"`
+	Project           string        `json:"project,omitempty"`
+	Priority          string        `json:"priority,omitempty"`
 }
 
 func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
 	if r == nil {
 		return nil
 	}
+	var scheduling struct{ Project, Priority string }
+	_ = json.Unmarshal([]byte(r.DefinitionJSON), &scheduling)
 	return &ChainRunDTO{
+		Project: scheduling.Project, Priority: scheduling.Priority,
 		ID: r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
 		DefinitionHash: r.DefinitionHash, DefinitionVersion: r.DefinitionVersion,
 		Status: string(r.Status), Outcome: store.ChainOutcome(r.Status, r.StopReason), CurrentSeq: r.CurrentSeq, Revision: r.Revision, Round: r.Round,
@@ -165,6 +170,7 @@ type ChainNotificationDTO struct {
 
 // ChainDetailResponse is returned by GET /chains/{id} and POST /chains.
 type ChainDetailResponse struct {
+	Warnings      []string               `json:"warnings,omitempty"`
 	RoundLimit    *store.ChainRoundLimit `json:"round_limit,omitempty"`
 	Run           *ChainRunDTO           `json:"run"`
 	Steps         []ChainStepDTO         `json:"steps"`
@@ -274,6 +280,10 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	owner := ""
 	if p, ok := authPrincipalFromContext(ctx); ok {
 		owner = p.name
+	}
+
+	if def.Priority == store.PriorityUrgent && !s.authorizeUrgent(w, r) {
+		return
 	}
 
 	// Only local checks come before the request_id lookup, so a resend of an existing run
@@ -460,6 +470,9 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 		return
 	}
 	out := ChainDetailResponse{Run: toChainRunDTO(run), Steps: []ChainStepDTO{}, Notifications: []ChainNotificationDTO{}, Created: created}
+	if warning := s.store.ProjectWarning(toChainRunDTO(run).Project); created != nil && warning != "" {
+		out.Warnings = []string{warning}
+	}
 	out.Run.ChainDecisionStatus = outcome.ChainDecisionStatus
 	out.RoundLimit = outcome.RoundLimit
 	out.ResumedByRunIDs = outcome.ResumedByRunIDs

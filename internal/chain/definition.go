@@ -105,6 +105,10 @@ type Definition struct {
 	StateTarget *StateTarget `json:"state_target,omitempty"`
 	// ChangeGuard bounds every job step (docs/28-change-guard.md).
 	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
+	// Project and Priority apply to every job step (docs/29). Omitted, or priority
+	// "normal", they leave the canonical form unchanged.
+	Project  string `json:"project,omitempty"`
+	Priority string `json:"priority,omitempty"`
 }
 
 // Step returns the template for a step name.
@@ -296,6 +300,14 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	}
 	if d.StartAfterJobID != nil {
 		return fmt.Errorf("%w: start_after_job_id is not supported in C1", ErrInvalidDefinition)
+	}
+	scheduling := store.CreateJobParams{Project: d.Project, Priority: d.Priority}
+	if err := store.ValidateScheduling(&scheduling); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidDefinition, err)
+	}
+	d.Project, d.Priority = scheduling.Project, scheduling.Priority
+	if d.Priority == store.PriorityNormal {
+		d.Priority = ""
 	}
 	d.Workspace.Host = strings.TrimSpace(d.Workspace.Host)
 	d.Workspace.Workdir = strings.TrimSpace(d.Workspace.Workdir)
@@ -668,6 +680,8 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		Preconditions:      preconditions,
 		PreconditionBy:     preconditionBy,
 		ChangeGuard:        d.ChangeGuard,
+		Project:            d.Project,
+		Priority:           d.Priority,
 	}, nil
 }
 

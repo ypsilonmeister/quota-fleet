@@ -52,13 +52,12 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 		return nil, false, err
 	}
 
+	if err := ValidateScheduling(&p.Payload); err != nil {
+		return nil, false, err
+	}
 	payload := p.Payload
 	payload.RequestID = reqID
 	payload.Effort = strings.TrimSpace(payload.Effort)
-	payloadBytes, err := json.Marshal(payload)
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: encode payload: %v", ErrInvalidInput, err)
-	}
 	altPoolsJSON, err := encodeAltPools(p.AltPools)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, err)
@@ -102,7 +101,18 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 			return err
 		}
 
-		heldID, err := insertHeldTx(ctx, conn, reqID, p, altPoolsJSON, string(payloadBytes), "", 0)
+		// The saved payload carries the project resolved from the parent and the stored
+		// form of the priority.
+		saved, err := inheritProject(ctx, conn, payload)
+		if err != nil {
+			return err
+		}
+		saved.Priority = storedPriority(saved.Priority)
+		savedBytes, err := json.Marshal(saved)
+		if err != nil {
+			return fmt.Errorf("%w: encode payload: %v", ErrInvalidInput, err)
+		}
+		heldID, err := insertHeldTx(ctx, conn, reqID, p, altPoolsJSON, string(savedBytes), "", 0)
 		if err != nil {
 			if isUniqueConstraintError(err) {
 				existing, rerr := queryHeldJobByRequestID(ctx, conn, reqID)

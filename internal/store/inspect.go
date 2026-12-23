@@ -26,7 +26,7 @@ var InspectColumns = map[string]map[string]string{
 	"jobs": columnClasses(map[string]string{
 		"default": "id status agent host parent_id attempts claimed_at completed_at delivered_at created_at updated_at " +
 			"model launched_model pool alt_pools selected_agent selected_model selected_pool selection_reason selection_mode " +
-			"effort session_source session_fallback rate_limit_retries retry_after on_rate_limit chain_run_id chain_seq",
+			"effort session_source session_fallback rate_limit_retries retry_after on_rate_limit chain_run_id chain_seq project priority",
 		"prompt":     "request_id title target_ref instructions acceptance_criteria",
 		"evaluation": "result_text last_error",
 		"parsed":     "usage_start usage_end",
@@ -39,6 +39,12 @@ var InspectColumns = map[string]map[string]string{
 		"prompt": "request_id",
 		"notes":  "reason last_error cancel_reason",
 		"parsed": "payload_json snapshot_summary",
+	}),
+	"schedule_decisions": columnClasses(map[string]string{
+		"default": "id decided_at kind job_id project priority effective_priority waited_ms project_used project_limit " +
+			"fifo_job_id limit_job_id shadow_job_id strict_job_id pool held_id fifo_held_id shadow_held_id strict_held_id " +
+			"limits_mode priority_mode",
+		"never": "traces_json",
 	}),
 	"gate_decisions": columnClasses(map[string]string{
 		"default": "id job_id held_id held mode requested_pool alt_pools decision blocked_by selected_pool bypassed measured_at decided_at",
@@ -416,7 +422,8 @@ func (q *inspectTx) jobRows(id int64) error {
 	}
 	for table, keys := range map[string][]string{
 		"gate_decisions": {"job_id"}, "job_agent_changes": {"job_id"},
-		"decision_log": {"job_id", "review_job_id"},
+		"schedule_decisions": {"job_id", "fifo_job_id", "limit_job_id", "shadow_job_id", "strict_job_id"},
+		"decision_log":       {"job_id", "review_job_id"},
 	} {
 		if _, err := q.query(table, keys, id); err != nil {
 			return err
@@ -438,7 +445,7 @@ func (q *inspectTx) jobRows(id int64) error {
 
 func (q *inspectTx) heldHistory(held []InspectRow) error {
 	for _, h := range held {
-		for _, table := range []string{"gate_decisions", "job_agent_changes"} {
+		for _, table := range []string{"gate_decisions", "job_agent_changes", "schedule_decisions"} {
 			if _, err := q.query(table, []string{"held_id"}, h.Text("id")); err != nil {
 				return err
 			}

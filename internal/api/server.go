@@ -382,6 +382,8 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("PATCH /gate/held/{id}/agent", s.requireScope(config.ScopeOperate, s.handleReassignHeldJob))
 	mux.HandleFunc("POST /gate/held/{id}/release", s.requireScope(config.ScopeOperate, s.handleReleaseHeldJob))
 	mux.HandleFunc("DELETE /gate/held/{id}", s.requireScope(config.ScopeOperate, s.handleCancelHeldJob))
+	mux.HandleFunc("GET /schedule/decisions/summary", s.requireScope(config.ScopeRead, s.handleScheduleSummary))
+	mux.HandleFunc("GET /schedule/decisions", s.requireScope(config.ScopeRead, s.handleListScheduleDecisions))
 	mux.HandleFunc("GET /gate/decisions/pace", s.requireScope(config.ScopeRead, s.handleGatePaceSummary))
 	mux.HandleFunc("GET /gate/decisions", s.requireScope(config.ScopeRead, s.handleListGateDecisions))
 	mux.HandleFunc("GET /plan/dry-run", s.requireScope(config.ScopeRead, s.handlePlanDryRun))
@@ -553,6 +555,8 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 			CreatedBy:          createdBy,
 			Effort:             strings.TrimSpace(req.Effort),
 			OnRateLimit:        strings.TrimSpace(req.OnRateLimit),
+			Project:            req.Project,
+			Priority:           req.Priority,
 		},
 		Role:   req.Role,
 		Weight: req.Weight,
@@ -563,6 +567,14 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := store.ValidateOnRateLimit(admReq.Params.OnRateLimit); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := store.ValidateScheduling(&admReq.Params); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Before any request_id lookup: urgent needs operate in addition to register.
+	if admReq.Params.Priority == store.PriorityUrgent && !s.authorizeUrgent(w, r) {
 		return
 	}
 	// docs/25: authorization of the declared and of the already registered repositories
@@ -922,6 +934,9 @@ func (s *Server) writeCreatedJob(w http.ResponseWriter, ctx context.Context, job
 	if created {
 		warnings = reviewerSessionWarnings(ctx, s.store, job)
 	}
+	if warning := s.store.ProjectWarning(job.Project); warning != "" {
+		warnings = append(warnings, warning)
+	}
 	writeJSON(w, status, CreateJobResponse{
 		Job:      dto,
 		Created:  created,
@@ -955,10 +970,15 @@ func (s *Server) writeHeldJob(w http.ResponseWriter, ctx context.Context, held *
 	}
 	dto := toHeldJobDTO(held, s.nowFn())
 	dto.WorkspaceConflict = blocker
+	var warnings []string
+	if warning := s.store.ProjectWarning(held.Payload.Project); warning != "" {
+		warnings = []string{warning}
+	}
 	writeJSON(w, http.StatusAccepted, HoldJobResponse{
-		HeldID:  held.ID,
-		Held:    dto,
-		Created: created,
+		Warnings: warnings,
+		HeldID:   held.ID,
+		Held:     dto,
+		Created:  created,
 	})
 }
 
@@ -1354,6 +1374,10 @@ func (s *Server) handleClaimJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	job, claimed, err := s.store.ClaimByID(r.Context(), jobID, s.maxClaimed)
+	if errors.Is(err, store.ErrProjectCapacity) {
+		writeJSON(w, http.StatusOK, ClaimResponse{Reason: store.ErrProjectCapacity.Error()})
+		return
+	}
 	if errors.Is(err, store.ErrPreconditionRequiresLauncher) {
 		writeJSON(w, http.StatusOK, ClaimResponse{Reason: "precondition_requires_launcher"})
 		return
@@ -1404,6 +1428,7 @@ func (s *Server) handleCompleteJob(w http.ResponseWriter, r *http.Request) {
 	if promoted == nil {
 		promoted = []int64{}
 	}
+	s.notifyProjectSlotFreed()
 	writeJSON(w, http.StatusOK, CompleteResponse{
 		Job:              toJobDTO(res.Job),
 		PromotedChildIDs: promoted,
@@ -1432,6 +1457,7 @@ func (s *Server) handleFailJob(w http.ResponseWriter, r *http.Request) {
 	if cancelled == nil {
 		cancelled = []int64{}
 	}
+	s.notifyProjectSlotFreed()
 	writeJSON(w, http.StatusOK, CascadeResponse{
 		Job:               toJobDTO(res.Job),
 		CancelledChildIDs: cancelled,
@@ -1488,6 +1514,7 @@ func (s *Server) handleCancelClaimedJob(w http.ResponseWriter, r *http.Request) 
 	if cancelled == nil {
 		cancelled = []int64{}
 	}
+	s.notifyProjectSlotFreed()
 	writeJSON(w, http.StatusOK, CascadeResponse{
 		Job:               toJobDTO(res.Job),
 		CancelledChildIDs: cancelled,
@@ -1610,6 +1637,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	scheduling, err := s.store.SchedulingStatus(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, StatusResponse{
 		Cooldowns:         cooldowns,
 		InstanceID:        instanceID,
@@ -1617,6 +1649,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Total:             total,
 		Chains:            s.chainStatus(r.Context()),
 		RateLimitRequeued: requeued,
+		Scheduling:        scheduling,
 	})
 }
 

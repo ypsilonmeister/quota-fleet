@@ -3,10 +3,16 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/ypsilonmeister/quota-fleet/internal/config"
 )
+
+// ErrProjectCapacity reports a claim by ID refused by the project limit.
+var ErrProjectCapacity = errors.New("project_capacity")
 
 type claimRow struct {
 	id                       int64
@@ -16,6 +22,8 @@ type claimRow struct {
 	retries                  int
 	retryAfter               *string
 	updatedAt                string
+	project, priority        string
+	created                  time.Time // zero when unreadable: no aging, never a failed claim
 
 	checked *claimEligibility
 }
@@ -41,11 +49,13 @@ type claimInput struct {
 
 // claimCandidate picks the claimable queued job to claim (or checks jobID when non-zero).
 // A rate-limit requeued job is claimable only when its pre-computed Gate verdict allows
-// it; otherwise it waits for retry_after and the cooldown of its pool.
-func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Time, id int64, verdicts map[int64]RequeueGateVerdict, hosts map[string]HostGateState, workspace *workspaceKey, skip map[int64]struct{}) (int64, *RequeueGateVerdict, error) {
-	blocked, err := s.blockedCooldownPools(ctx, conn, now, false)
+// it; otherwise it waits for retry_after and the cooldown of its pool. Project limits and
+// priority (docs/29) are applied on top of those rules and never change them. The returned
+// decision is nil when scheduling is off.
+func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Time, id int64, verdicts map[int64]RequeueGateVerdict, hosts map[string]HostGateState, workspace *workspaceKey, skip map[int64]struct{}) (int64, *RequeueGateVerdict, *scheduleDecision, error) {
+	blocked, err := s.blockedCooldownPools(ctx, conn, now, false, "")
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	gated := s.requeueGate.Load() != nil
 	in := claimInput{
@@ -55,15 +65,16 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		// claimed again; without an installed Gate it stays queued (fail-closed, Issue #56 §3.2).
 		ungatedEnfoce: s.ungatedRequeueEnforce(gated),
 	}
+	scheduling := s.SchedulingActive()
 	// retry_after is compared in Go (RFC3339Nano text does not sort reliably), so LIMIT 1
 	// is only safe when no queued job carries one; otherwise a waiting job at the head
 	// would shadow a claimable one.
 	var waiting int
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE status='queued' AND retry_after IS NOT NULL)`).Scan(&waiting); err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	q := `SELECT j.id, j.pool, j.agent, j.model, j.rate_limit_retries, j.retry_after, j.updated_at, j.host,
-		coalesce(p.failures,0), coalesce(p.repair,0)
+		coalesce(p.failures,0), coalesce(p.repair,0), j.project, j.priority, j.created_at
 		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
 		WHERE j.status='queued' AND (?=0 OR j.id=?)`
 	args := []any{id, id}
@@ -77,27 +88,68 @@ func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Tim
 		q += ` AND NOT EXISTS(SELECT 1 FROM job_preconditions c WHERE c.job_id=j.id)`
 	}
 	q += ` ORDER BY j.created_at,j.id`
-	if workspace == nil && len(blocked) == 0 && !gated && !in.ungatedEnfoce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 {
+	if !scheduling && workspace == nil && len(blocked) == 0 && !gated && !in.ungatedEnfoce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 {
 		q += " LIMIT 1"
 	}
 	queue, err := loadClaimRows(ctx, conn, q, args)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 
-	for _, row := range queue {
+	take := func(row *claimRow) (int64, *RequeueGateVerdict) {
+		if workspace != nil {
+			*workspace = row.checked.key
+		}
+		return row.id, row.checked.verdict
+	}
+	if !scheduling {
+		for _, row := range queue {
+			e, err := s.claimEligible(ctx, conn, row, in)
+			if err != nil {
+				return 0, nil, nil, err
+			}
+			if e.reason == "" {
+				jobID, verdict := take(row)
+				return jobID, verdict, nil, nil
+			}
+		}
+		return 0, nil, nil, sql.ErrNoRows
+	}
+
+	sel, err := s.newSelector(ctx, conn, queue, in)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	enforceLimits := s.ProjectLimitsMode() == config.SchedulingEnforce
+	if id != 0 {
+		// The named job: the limit applies, priority does not.
+		if len(queue) == 0 {
+			return 0, nil, nil, sql.ErrNoRows
+		}
+		row := queue[0]
 		e, err := s.claimEligible(ctx, conn, row, in)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
-		if e.reason == "" {
-			if workspace != nil {
-				*workspace = e.key
-			}
-			return row.id, e.verdict, nil
+		if e.reason != "" {
+			return 0, nil, nil, sql.ErrNoRows
 		}
+		if enforceLimits && s.projectFull(sel.used, row.project) {
+			return 0, nil, nil, ErrProjectCapacity
+		}
+		jobID, verdict := take(row)
+		return jobID, verdict, sel.byIDDecision(row), nil
 	}
-	return 0, nil, sql.ErrNoRows
+
+	row, decision, err := sel.decide()
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	if row == nil {
+		return 0, nil, decision, sql.ErrNoRows
+	}
+	jobID, verdict := take(row)
+	return jobID, verdict, decision, nil
 }
 
 func loadClaimRows(ctx context.Context, conn *sql.Conn, q string, args []any) ([]*claimRow, error) {
@@ -109,17 +161,21 @@ func loadClaimRows(ctx context.Context, conn *sql.Conn, q string, args []any) ([
 	var out []*claimRow
 	for rows.Next() {
 		r := &claimRow{}
+		var created string
 		if err := rows.Scan(&r.id, &r.pool, &r.agent, &r.model, &r.retries, &r.retryAfter, &r.updatedAt, &r.host,
-			&r.failures, &r.repair); err != nil {
+			&r.failures, &r.repair, &r.project, &r.priority, &created); err != nil {
 			return nil, err
+		}
+		if t, err := parseTime(created); err == nil {
+			r.created = t
 		}
 		out = append(out, r)
 	}
 	return slices.Clip(out), rows.Err()
 }
 
-// claimEligible applies the admission rules to one row. The result is
-// kept on the row, apart from choosing among the rows.
+// claimEligible applies the admission rules that exist without scheduling. The result is
+// kept on the row, so every selection of one transaction sees the same verdict.
 func (s *Store) claimEligible(ctx context.Context, conn *sql.Conn, row *claimRow, in claimInput) (*claimEligibility, error) {
 	if row.checked != nil {
 		return row.checked, nil

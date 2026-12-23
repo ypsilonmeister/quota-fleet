@@ -144,7 +144,14 @@ func (s *Server) serveMeta(w http.ResponseWriter, r *http.Request, readOnly bool
 		scopes = append([]string(nil), p.scopes...)
 	}
 
+	scheduling, err := s.store.SchedulingStatus(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
 	writeJSON(w, http.StatusOK, MetaResponse{
+		Scheduling:      scheduling,
 		CooldownEnabled: s.cfg != nil && s.cfg.HasCooldown(),
 		Hosts:           hosts,
 		Agents:          agents,

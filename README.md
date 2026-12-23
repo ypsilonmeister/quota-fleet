@@ -717,6 +717,7 @@ the missing control plane around them.
 - `docs/22-chain-runs.md` — self-driving chain runs
 - `docs/28-inspect-bundle.md` — `quota-fleet inspect` post-run inspection bundle
 - `docs/28-change-guard.md` — `change_guard`: allowed/forbidden paths and change-size limits checked against a saved base commit
+- `docs/29-project-scheduling.md` — per-project concurrency limits and non-preemptive priority (off by default)
 - `docs/23-usage-snapshot.md` — Schema v1 usage snapshot contract, validation CLI, and atomic deployment
 
 ## License

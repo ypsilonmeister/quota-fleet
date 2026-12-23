@@ -139,6 +139,11 @@ type Job struct {
 	// OnRateLimit is the per-job rate-limit policy: "" (config default), "requeue" or "fail".
 	OnRateLimit string
 
+	// Project is the optional self-declared operational label (docs/29). Empty: no limit.
+	Project string
+	// Priority is "urgent", "background" or "" (normal).
+	Priority string
+
 	// Boundary pool usage plugin measurements (Issue #190).
 	UsageStart *UsageMeasurement
 	UsageEnd   *UsageMeasurement
@@ -247,6 +252,11 @@ type CreateJobParams struct {
 
 	// ChangeGuard bounds what the job may change (docs/28-change-guard.md).
 	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
+
+	// Project and Priority drive project limits and claim order (docs/29). Priority
+	// "normal" is stored as ""; here it still counts as an explicit value on a resend.
+	Project  string `json:"project,omitempty"`
+	Priority string `json:"priority,omitempty"`
 }
 
 // CompleteResult holds the outcome of Complete.

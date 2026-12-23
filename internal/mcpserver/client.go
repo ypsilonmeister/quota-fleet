@@ -1055,6 +1055,8 @@ type CreateJobInput struct {
 	SessionID          string        `json:"session_id,omitempty" jsonschema:"Session identifier"`
 	Effort             string        `json:"effort,omitempty" jsonschema:"Optional reasoning effort: low, medium, high, xhigh or max (claude), plus ultra and persistent (codex). Supported for agents codex and claude only; rejected for agy (effort is part of its model ID) and for other agents. Omit for the agent default."`
 	OnRateLimit        string        `json:"on_rate_limit,omitempty" jsonschema:"Optional rate-limit policy: requeue or fail. fail never requeues this job after a 429/usage limit; requeue opts it in (also for a chain publish step). Omit for the fleet.yaml default (quota.requeue)."`
+	Project            string        `json:"project,omitempty" jsonschema:"Optional project label (lowercase letters, digits, . _ -; up to 64) used for per-project concurrency limits. It is self-declared and not an access boundary."`
+	Priority           string        `json:"priority,omitempty" jsonschema:"Optional queue priority: urgent, normal (default) or background. urgent also requires the operate scope. Running jobs are never interrupted."`
 }
 
 // CreateJobOutput is the structured result returned by create_job.
@@ -1105,9 +1107,10 @@ func (c *Client) CreateJob(ctx context.Context, in CreateJobInput) (*CreateJobOu
 
 		case http.StatusAccepted:
 			var resp struct {
-				HeldID  string         `json:"held_id"`
-				Held    map[string]any `json:"held"`
-				Created bool           `json:"created"`
+				HeldID   string         `json:"held_id"`
+				Held     map[string]any `json:"held"`
+				Created  bool           `json:"created"`
+				Warnings []string       `json:"warnings"`
 			}
 			if err := decodeJSONStream(r, &resp); err != nil {
 				return err
@@ -1128,6 +1131,7 @@ func (c *Client) CreateJob(ctx context.Context, in CreateJobInput) (*CreateJobOu
 				Reason:          reason,
 				SnapshotSummary: snapshotSummary,
 				HeldJob:         resp.Held,
+				Warnings:        resp.Warnings,
 			}
 			return nil
 

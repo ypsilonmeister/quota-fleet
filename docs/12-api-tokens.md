@@ -39,6 +39,7 @@ api:
 | register | POST /jobs |
 | operate | POST /jobs/{id}/cancel、/requeue、/reset、/deliver、PATCH /jobs/{id}/agent、PATCH /gate/held/{id}/agent、POST /gate/held/{id}/release、DELETE /gate/held/{id}、DELETE /gate/cooldowns/{pool}、POST /agents/check、POST /decision/review-verdict（[docs/18](18-review-gate.md)） |
 | worker | POST /jobs/{id}/claim、/complete、/fail、/cancel-claimed、/reject-invalid（実行系の内部用。MCP には公開しない） |
+| register + operate | `priority: urgent` の登録（[docs/29](29-project-scheduling.md)）。判定の記録の参照は read |
 | agents | 将来のエージェント管理用に予約（当面は operate に含まれる /agents/check のみ） |
 | publish | `POST /chains` の v2 登録・再送。専用の名前付きトークンに明示付与し、`register` と対象リポジトリへの publish App の導入も必要（[docs/22 §13](22-chain-runs.md#13-v2-の-publish)） |
 

@@ -160,6 +160,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate jobs.completed_at: %w", err)
 	}
+	if err := ensureSchedulingSchema(ctx, writeDB); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate scheduling: %w", err)
+	}
 	if _, err := writeDB.ExecContext(ctx, stateCheckSchemaSQL); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate state checks: %w", err)
@@ -387,6 +391,9 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 	if err := ValidateOnRateLimit(p.OnRateLimit); err != nil {
 		return nil, false, err
 	}
+	if err := ValidateScheduling(&p); err != nil {
+		return nil, false, err
+	}
 
 	var (
 		result  *Job
@@ -408,7 +415,11 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 			return err
 		}
 
-		job, err := s.insertJobTx(ctx, conn, changes, p, altPoolsJSON, worktreeSpecJSON, effort, "", 0)
+		insert, err := inheritProject(ctx, conn, p)
+		if err != nil {
+			return err
+		}
+		job, err := s.insertJobTx(ctx, conn, changes, insert, altPoolsJSON, worktreeSpecJSON, effort, "", 0)
 		if err != nil {
 			if isUniqueConstraintError(err) {
 				existing, rerr := queryJobByRequestID(ctx, conn, p.RequestID)
@@ -493,14 +504,16 @@ func (s *Store) insertJobTx(
 			claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
 			created_at, updated_at, model, pool, alt_pools, session_id, created_by,
 			selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
-			effort, chain_run_id, chain_seq, on_rate_limit, session_source, session_endpoint, session_account, session_fallback
+			effort, chain_run_id, chain_seq, on_rate_limit, session_source, session_endpoint, session_account, session_fallback,
+			project, priority
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?,
 			'', NULL, 0, '', '', NULL,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?, ?, ?
+			?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?
 		)
 	`,
 		p.RequestID, p.Title, string(status), p.Agent, p.Host, p.Workdir, worktreeSpecJSON, p.TargetRef,
@@ -508,6 +521,7 @@ func (s *Store) insertJobTx(
 		nowStr, nowStr, p.Model, p.Pool, altPoolsJSON, p.SessionID, strings.TrimSpace(p.CreatedBy),
 		p.SelectedAgent, p.SelectedModel, p.SelectedPool, p.SelectionReason, p.SelectionMode,
 		effort, chainRunArg, chainSeqArg, p.OnRateLimit, p.SessionSource, p.SessionEndpoint, p.SessionAccount, p.SessionFallback,
+		strings.TrimSpace(p.Project), storedPriority(p.Priority),
 	)
 	if err != nil {
 		return nil, err
@@ -590,10 +604,10 @@ func (s *Store) claim(ctx context.Context, maxClaimed int, forLaunch bool, skip 
 		if forLaunch {
 			key = &workspaceKey{}
 		}
-		candidateID, verdict, err := s.claimCandidate(ctx, conn, now, 0, verdicts, hosts, key, skip)
+		candidateID, verdict, decision, err := s.claimCandidate(ctx, conn, now, 0, verdicts, hosts, key, skip)
 		if errors.Is(err, sql.ErrNoRows) {
 			claimed = nil
-			return nil
+			return recordLimitBlocked(ctx, conn, decision, now)
 		}
 		if err != nil {
 			return err
@@ -624,6 +638,9 @@ func (s *Store) claim(ctx context.Context, maxClaimed int, forLaunch bool, skip 
 		if affected == 0 {
 			claimed = nil
 			return nil
+		}
+		if err := recordClaimDecision(ctx, conn, decision, candidateID, now); err != nil {
+			return err
 		}
 		if err := s.applyRequeueFailover(ctx, conn, candidateID, verdict); err != nil {
 			return err
@@ -709,7 +726,7 @@ func (s *Store) ClaimByID(ctx context.Context, jobID int64, maxClaimed int) (*Jo
 			return err
 		}
 		now := time.Now().UTC()
-		_, verdict, err := s.claimCandidate(ctx, conn, now, jobID, verdicts, hosts, nil, nil)
+		_, verdict, decision, err := s.claimCandidate(ctx, conn, now, jobID, verdicts, hosts, nil, nil)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
@@ -747,6 +764,9 @@ func (s *Store) ClaimByID(ctx context.Context, jobID int64, maxClaimed int) (*Jo
 		if affected == 0 {
 			claimed = nil
 			return nil
+		}
+		if err := recordClaimDecision(ctx, conn, decision, jobID, now); err != nil {
+			return err
 		}
 		if err := s.applyRequeueFailover(ctx, conn, jobID, verdict); err != nil {
 			return err
@@ -1740,6 +1760,7 @@ const jobColumns = `
 	effort, chain_run_id, chain_seq,
 	rate_limit_retries, retry_after, on_rate_limit,
 	usage_start, usage_end,
+	project, priority,
 	coalesce((SELECT hold_id FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), ''),
 	coalesce((SELECT workdir FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), '')
 `
@@ -1790,6 +1811,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&j.Effort, &chainRunID, &chainSeq,
 		&j.RateLimitRetries, &retryAfter, &j.OnRateLimit,
 		&usageStartStr, &usageEndStr,
+		&j.Project, &j.Priority,
 		&j.WorkspaceHoldID, &j.LaunchWorkdir,
 	)
 	if err != nil {
