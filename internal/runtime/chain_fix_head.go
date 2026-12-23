@@ -83,10 +83,11 @@ func (d *ChainDriver) settleFixHead(ctx context.Context, snap *store.ChainSnapsh
 		return false, nil
 	}
 
-	var branch string
-	if wt := def.Workspace.WorktreeSpec; wt != nil {
-		branch = strings.TrimSpace(wt.Branch)
+	alloc, err := d.store.ChainWorktree(ctx, run)
+	if err != nil {
+		return false, err
 	}
+	branch := chain.ResolveWorkspace(def, alloc).Branch
 	obs, err := d.github.observeFixHead(ctx, def.PublishRepo, run.PublishRepoID, snap.Target.PR, branch)
 	if ctx.Err() != nil {
 		return false, ctx.Err()

@@ -67,6 +67,19 @@ func (a *SSHAdapter) ReadJobLog(ctx context.Context, job *store.Job, stream LogS
 	if err != nil {
 		return JobLogChunk{}, err
 	}
+	// After a managed worktree is cleaned up its run artifacts are in the archive. Only the
+	// directory changes; the endpoint stays the one of the launch (docs/28).
+	if job.AllocationState == store.WorktreeRemoved && job.AllocationArchive != "" {
+		wd = job.AllocationArchive
+	}
+	chunk, err := a.readJobLogFrom(ctx, host, launcher, wd, job, stream, maxBytes)
+	if err == nil && !chunk.Available && job.AllocationState == store.WorktreeRemoving && job.AllocationArchive != "" {
+		return a.readJobLogFrom(ctx, host, launcher, job.AllocationArchive, job, stream, maxBytes)
+	}
+	return chunk, err
+}
+
+func (a *SSHAdapter) readJobLogFrom(ctx context.Context, host config.HostConfig, launcher OSLauncher, wd string, job *store.Job, stream LogStream, maxBytes int) (JobLogChunk, error) {
 	if err := checkDeniedPaths(host, job, wd); err != nil {
 		return JobLogChunk{}, err
 	}

@@ -196,9 +196,14 @@ func (s *Store) RecordHostStatus(ctx context.Context, job *Job, epoch int64, run
 	})
 }
 
-func (s *Store) RetryPreparation(ctx context.Context, job *Job, repair bool) (*Job, error) {
+// The optional reason is one of the PrepareReason constants.
+func (s *Store) RetryPreparation(ctx context.Context, job *Job, repair bool, reason ...string) (*Job, error) {
 	phase := "preparing"
-	return s.resetClaim(ctx, job.ID, resetOptions{token: job.ClaimedBy, expectedPhase: &phase, prepareRetry: true, repair: repair})
+	opts := resetOptions{token: job.ClaimedBy, expectedPhase: &phase, prepareRetry: true, repair: repair}
+	if len(reason) > 0 {
+		opts.reason = reason[0]
+	}
+	return s.resetClaim(ctx, job.ID, opts)
 }
 
 // RetryLaunchStaging applies only when Launch confirms it did not attempt to detach.
@@ -240,15 +245,31 @@ func (s *Store) ResolveStoppedClaim(ctx context.Context, jobID int64, token stri
 	return s.resetClaim(ctx, jobID, resetOptions{token: token, confirmedStopped: true, attemptOutcome: AttemptOutcomeOperatorStopped})
 }
 
-func recordPreparationFailure(ctx context.Context, conn *sql.Conn, job *Job, repair bool, now time.Time) error {
+// recordPreparationFailure counts a failed preparation of job. A managed worktree job
+// backs off on its own, and only a transport failure under prepare_retry also backs the
+// whole host off, so one worktree cannot stop unrelated jobs (docs/28).
+func recordPreparationFailure(ctx context.Context, conn *sql.Conn, job *Job, repair bool, reason string, prepareRetry bool, now time.Time) error {
+	managed := job.WorktreeAllocationID != ""
+	switch reason {
+	case PrepareReasonMissing, PrepareReasonInvalid, PrepareReasonEndpointChanged:
+		repair = repair || managed
+	}
 	var failures int
-	err := conn.QueryRowContext(ctx, `INSERT INTO host_gate_preparations(job_id, failures, repair) VALUES (?,1,?)
-		ON CONFLICT(job_id) DO UPDATE SET failures=failures+1, repair=excluded.repair RETURNING failures`, job.ID, repair).Scan(&failures)
+	err := conn.QueryRowContext(ctx, `INSERT INTO host_gate_preparations(job_id, failures, repair, reason) VALUES (?,1,?,?)
+		ON CONFLICT(job_id) DO UPDATE SET failures=failures+1, repair=excluded.repair, reason=excluded.reason, retry_at=0
+		RETURNING failures`, job.ID, repair, reason).Scan(&failures)
 	if err != nil {
 		return err
 	}
 	delay := time.Minute << min(failures-1, 4)
 	until := now.Add(min(delay, 15*time.Minute)).Unix()
+	if managed && (!prepareRetry || reason != "" || repair) {
+		if repair {
+			return nil
+		}
+		_, err = conn.ExecContext(ctx, `UPDATE host_gate_preparations SET retry_at=? WHERE job_id=?`, until, job.ID)
+		return err
+	}
 	_, err = conn.ExecContext(ctx, `UPDATE host_gate SET backoff_at=?,
 		backoff_until=max(backoff_until,?), successes=0 WHERE host=?`, now.Unix(), until, job.Host)
 	return err

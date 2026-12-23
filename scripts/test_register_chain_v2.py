@@ -17,13 +17,13 @@ class RegisterChainTest(unittest.TestCase):
         self.convergence = self.steps.pop("convergence_instructions")
         self.settings = {name: {"agent": "codex"} for name in self.steps if name != "publish"}
 
-    def render(self, *args, expected_code=0):
+    def render(self, *args, expected_code=0, location=("--workdir", "/work")):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "steps.json"
             path.write_text(json.dumps(self.settings), encoding="utf-8")
             result = subprocess.run([
                 sys.executable, str(SCRIPT), ISSUE, "--host", "worker",
-                "--workdir", "/work", "--repo-path", "/repo", "--base-ref", "main",
+                *location, "--repo-path", "/repo", "--base-ref", "main",
                 "--branch", "trial", "--trial", "1", "--step-settings", str(path),
                 "--render-only", *args,
             ], capture_output=True, encoding="utf-8")
@@ -70,6 +70,15 @@ class RegisterChainTest(unittest.TestCase):
                     review = definition["steps"]["review"]["instructions"]
                     for text in (self.convergence["review"], "{{prev_review.finding_ids}}", "## Finding IDs"):
                         self.assertIn(text, review)
+
+    def test_managed_worktree(self):
+        workspace = json.loads(self.render(location=("--managed-worktree",)).stdout)["workspace"]
+        self.assertNotIn("workdir", workspace)
+        self.assertTrue(workspace["worktree_spec"]["managed"])
+        guarded = self.render("--convergence-guard", "stop", location=("--managed-worktree",))
+        self.assertEqual(json.loads(guarded.stdout)["convergence_guard"], {"mode": "stop"})
+        self.render("--managed-worktree", expected_code=2)
+        self.render(expected_code=2, location=())
 
     def test_pr_body_instructions(self):
         wanted = {

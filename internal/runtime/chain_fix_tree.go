@@ -87,10 +87,11 @@ func (d *ChainDriver) settleFixTree(ctx context.Context, snap *store.ChainSnapsh
 		return false, err
 	}
 
-	var branch string
-	if wt := def.Workspace.WorktreeSpec; wt != nil {
-		branch = strings.TrimSpace(wt.Branch)
+	alloc, err := d.store.ChainWorktree(ctx, run)
+	if err != nil {
+		return false, err
 	}
+	branch := chain.ResolveWorkspace(def, alloc).Branch
 	commits := make([]string, len(candidates))
 	for i := range candidates {
 		commits[i] = candidates[i].Commit

@@ -38,7 +38,10 @@ func (s *Store) workspaceKey(job *Job) workspaceKey {
 	}
 
 	var branch string
-	if job.WorktreeSpec != nil {
+	if job.WorktreeAllocationID != "" {
+		// Every job of one managed worktree is serialised, however it named it.
+		branch = job.AllocationBranch
+	} else if job.WorktreeSpec != nil {
 		if strings.TrimSpace(job.WorktreeSpec.Branch) != "" {
 			branch = job.WorktreeSpec.Branch
 		}

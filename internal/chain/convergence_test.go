@@ -141,6 +141,14 @@ func TestConvergenceGuardDefinition(t *testing.T) {
 	if err != nil || both.ConvergenceGuard == nil || both.ChangeGuard == nil {
 		t.Fatalf("both guards: %+v %v", both, err)
 	}
+	managed, err := ParseDefinition(body(func(m map[string]any) {
+		guard(map[string]any{"mode": "stop"})(m)
+		m["workspace"] = map[string]any{"host": "h", "worktree_spec": map[string]any{"repo_path": "/r", "managed": true}}
+		m["steps"].(map[string]any)["review"] = step("{{workspace.workdir}} {{workspace.branch}} {{verdict.path}} {{verdict.nonce}} {{publish.repo}} {{publish.pr}} {{prev_review.finding_ids}}")
+	}), 10)
+	if err != nil || !managed.Managed() || managed.ConvergenceGuard == nil {
+		t.Fatalf("managed worktree with a guard: %+v %v", managed, err)
+	}
 	withVars := func(m map[string]any) {
 		m["steps"].(map[string]any)["review"] = step("{{verdict.path}} {{verdict.nonce}} {{publish.repo}} {{publish.pr}} {{prev_review.finding_ids}} {{prev_review.report_path}} {{prev_review.report_sha256}}")
 	}

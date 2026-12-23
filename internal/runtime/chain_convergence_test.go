@@ -690,3 +690,30 @@ func TestConvergenceLegitimateRuns(t *testing.T) {
 		}
 	})
 }
+
+// A managed worktree's branch is not in the definition: the tree observation takes it from
+// the run's allocation (Issue #118). The fix head is settled first by failing the first tree
+// query, so only the tree observation sees the allocation's branch.
+func TestConvergenceTreeUsesAllocationBranch(t *testing.T) {
+	for branch, want := range map[string]bool{"work": true, "other": false} {
+		t.Run(branch, func(t *testing.T) {
+			stub := &treeStub{ref: commitB, pr: commitB, trees: map[string]string{commitA: tree1, commitB: tree2}, fail: true}
+			e := fixedTo(t, chain.ConvergenceStop, stub)
+			e.sweep()
+			if stub.queries != 1 || e.tree(e.id, 3).Result == store.ChainTreeDistinct {
+				t.Fatalf("queries %d: %+v", stub.queries, e.tree(e.id, 3))
+			}
+			const alloc = "11111111-1111-4111-8111-111111111111"
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			e.exec(`INSERT INTO worktree_allocations(id, host, endpoint_json, root, path, repo_path, branch, state, created_at, updated_at)
+				VALUES (?, '', '{}', ?, ?, ?, ?, 'present', ?, ?)`, alloc, e.workdir, e.workdir, e.workdir, branch, now, now)
+			e.exec(`UPDATE chain_runs SET worktree_allocation_id = ? WHERE id = ?`, alloc, e.id)
+			stub.fail = false
+			e.now = e.now.Add(time.Minute)
+			e.sweep()
+			if got := e.tree(e.id, 3).Result == store.ChainTreeDistinct; got != want {
+				t.Fatalf("distinct = %v: %+v", got, e.tree(e.id, 3))
+			}
+		})
+	}
+}

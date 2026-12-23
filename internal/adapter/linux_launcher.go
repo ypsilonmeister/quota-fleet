@@ -139,6 +139,11 @@ func newLinuxLauncher(transport Transport, artifactFiles []string, logTailLines,
 }
 
 func (l *linuxLauncher) PrepareWorkdir(ctx context.Context, host config.HostConfig, job *store.Job, workdir string) error {
+	// Before the plain mkdir path: a job that names a managed worktree has no worktree_spec,
+	// and a missing worktree must not be replaced by an empty directory (docs/28).
+	if job.WorktreeAllocationID != "" {
+		return l.prepareManagedWorktree(ctx, host, job, workdir)
+	}
 	if job.WorktreeSpec == nil || strings.TrimSpace(job.WorktreeSpec.RepoPath) == "" {
 		cmd := fmt.Sprintf("mkdir -p %s", shellPath(workdir))
 		res, err := l.transport.Run(ctx, host, cmd)
