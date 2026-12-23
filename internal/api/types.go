@@ -463,6 +463,7 @@ func toHeldJobDTO(h *store.HeldJob, now time.Time) *HeldJobDTO {
 func publicPayload(p store.CreateJobParams) store.CreateJobParams {
 	p.StateChecks, p.StateCheckBy = nil, ""
 	p.Preconditions, p.PreconditionBy = nil, ""
+	p.AdmissionRequest = nil
 	return p
 }
 

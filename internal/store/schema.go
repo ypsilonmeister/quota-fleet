@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     effort TEXT NOT NULL DEFAULT '',
     launched_model TEXT NOT NULL DEFAULT '',
     usage_start TEXT NOT NULL DEFAULT '',
-    usage_end TEXT NOT NULL DEFAULT ''
+    usage_end TEXT NOT NULL DEFAULT '',
+    admission_request TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_status_id ON jobs(status, id);
@@ -74,6 +75,32 @@ CREATE TABLE IF NOT EXISTS pool_cooldowns (
     cleared_at TEXT NULL,
     cleared_reason TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_snapshot_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    poll_seconds INTEGER NOT NULL,
+    format TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('ok','error')),
+    error_code TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_usage_snapshot_history_seen
+    ON usage_snapshot_history(substr(first_seen_at, 1, 19));
+
+CREATE TABLE IF NOT EXISTS cooldown_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pool TEXT NOT NULL,
+    event TEXT NOT NULL CHECK(event IN ('triggered','extended','cleared','observed')),
+    at TEXT NOT NULL,
+    active_until TEXT NOT NULL,
+    triggered_at TEXT NOT NULL,
+    consecutive_hits INTEGER NOT NULL,
+    job_id INTEGER NULL,
+    reason_code TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS meta (

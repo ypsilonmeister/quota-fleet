@@ -121,6 +121,10 @@ type Job struct {
 	// Effort is the per-job reasoning effort (docs/21). Empty means the agent's default.
 	Effort string
 
+	// AdmissionRequest is nil for jobs registered without admission or before it was
+	// recorded (docs/29).
+	AdmissionRequest *AdmissionRequest `json:"-"`
+
 	// ChainRunID / ChainSeq identify the chain run step this job belongs to (docs/22).
 	// Empty / 0 for jobs outside a chain run.
 	ChainRunID string
@@ -247,6 +251,26 @@ type CreateJobParams struct {
 
 	// ChangeGuard bounds what the job may change (docs/28-change-guard.md).
 	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
+
+	// AdmissionRequest is the request before the Selector and the Gate (docs/29). It is
+	// set by admission only and is not part of any API response.
+	AdmissionRequest *AdmissionRequest `json:"admission_request,omitempty"`
+}
+
+// AdmissionRequest holds what a registration asked for, before the Selector and the Gate
+// filled or replaced any value. It carries no instructions, title or session ID.
+type AdmissionRequest struct {
+	Role          string   `json:"role,omitempty"`
+	Weight        string   `json:"weight,omitempty"`
+	Agent         string   `json:"agent,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	Pool          string   `json:"pool,omitempty"`
+	AltPools      []string `json:"alt_pools,omitempty"`
+	Effort        string   `json:"effort,omitempty"`
+	HasSession    bool     `json:"has_session,omitempty"`
+	ReviewOfJobID int64    `json:"review_of_job_id,omitempty"`
+	// InvalidHint marks a role or weight that was dropped because it is not supported.
+	InvalidHint bool `json:"invalid_hint,omitempty"`
 }
 
 // CompleteResult holds the outcome of Complete.

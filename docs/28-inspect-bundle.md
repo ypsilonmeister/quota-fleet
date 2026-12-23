@@ -27,7 +27,7 @@ quota-fleet inspect <id> --bundle --include CLASS --confirm DIGEST
 
 - DB の列は `internal/store/inspect.go` の `InspectColumns` で分類した分だけを出します。未知のコードは `other` になります。
 - 状態遷移の完全な履歴は保存されていないため、`timeline.json` は記録が残っている出来事だけです。手動の再キューで消えた値は復元できません。
-- 当時の生の usage snapshot と差分は保存されていないので収録しません。設定と cooldown は生成時点の値(`as_of: bundle_time`)です。
+- 当時の生の usage snapshot と差分は収録しません。正規化した snapshot の履歴は DB に残りますが([29-simulate.md](29-simulate.md))、bundle には入れません。設定と cooldown は生成時点の値(`as_of: bundle_time`)です。
 - 欠けているものは `manifest.json` の各項目の `state`(`excluded`、`not_applicable`、`not_recorded`、`missing`、`denied`、`read_failed`、`unsupported_schema`)と `reason` で分かります。
 - `run.sh`、pid、session、認証ファイル、`signal.jsonl`、deliveries、作業ツリーのファイル、`agent.resume-rejected.log` は収集しません。
 

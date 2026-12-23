@@ -569,6 +569,13 @@ and `--bundle` writes it to a local directory or archive (Linux only; nothing is
 uploaded). Masking of secrets is not complete: read every file before sharing a bundle.
 See [docs/28-inspect-bundle.md](docs/28-inspect-bundle.md).
 
+## Replay input history
+
+`serve` records usage snapshot and cooldown changes, plus each job's request as it was before
+the Selector and the Gate, so that policies can later be replayed (`simulate` is not
+implemented yet). The history is **on by default** and kept for 90 days; turn it off with
+`quota.history.enabled: false`. See [docs/29-simulate.md](docs/29-simulate.md).
+
 ## SQLite backup and recovery
 
 On Linux, take an online snapshot while `serve` is running:
@@ -716,6 +723,7 @@ the missing control plane around them.
 - `docs/21-job-effort.md` — per-job reasoning effort (`effort`: codex / claude)
 - `docs/22-chain-runs.md` — self-driving chain runs
 - `docs/28-inspect-bundle.md` — `quota-fleet inspect` post-run inspection bundle
+- `docs/29-simulate.md` — replay input history (`quota.history`) for the planned `quota-fleet simulate`
 - `docs/28-change-guard.md` — `change_guard`: allowed/forbidden paths and change-size limits checked against a saved base commit
 - `docs/23-usage-snapshot.md` — Schema v1 usage snapshot contract, validation CLI, and atomic deployment
 

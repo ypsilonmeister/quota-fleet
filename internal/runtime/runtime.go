@@ -45,8 +45,11 @@ type Options struct {
 	ModelsCheckInterval time.Duration
 	Pools               map[string]config.PoolConfig
 	SnapshotLoader      func() (*quota.Snapshot, error)
-	Now                 func() time.Time
-	Logger              *log.Logger
+	// HistoryEnabled records the replay inputs (docs/29); HistoryRetention bounds them.
+	HistoryEnabled   bool
+	HistoryRetention time.Duration
+	Now              func() time.Time
+	Logger           *log.Logger
 
 	// SelectorMode feeds the Chain Driver's admission (same as POST /jobs, docs/22 §4.4).
 	SelectorMode string
@@ -67,6 +70,7 @@ type Runtime struct {
 	ChainDriver  *ChainDriver
 
 	hostChecker *hostChecker
+	recorder    *snapshotRecorder
 	notifyCh    chan struct{}
 	logger      *log.Logger
 
@@ -279,7 +283,13 @@ func New(opts Options) (*Runtime, error) {
 		reconciler.hostHeartbeat = time.Now()
 	}
 
+	var recorder *snapshotRecorder
+	if opts.HistoryEnabled {
+		recorder = newSnapshotRecorder(opts, logger)
+	}
+
 	return &Runtime{
+		recorder:     recorder,
 		hostChecker:  checker,
 		Dispatcher:   dispatcher,
 		Launcher:     launcher,
@@ -333,6 +343,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 			name string
 			fn   func(context.Context) error
 		}{"gate", r.GateChecker.Run})
+	}
+	if r.recorder != nil {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"history", r.recorder.Run})
 	}
 	if r.AgentChecker != nil && r.AgentChecker.Enabled() {
 		components = append(components, struct {

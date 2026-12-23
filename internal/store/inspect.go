@@ -31,7 +31,7 @@ var InspectColumns = map[string]map[string]string{
 		"evaluation": "result_text last_error",
 		"parsed":     "usage_start usage_end",
 		"match":      "claimed_by session_id workdir worktree_spec session_account session_endpoint",
-		"never":      "created_by",
+		"never":      "created_by admission_request",
 	}),
 	"held_jobs": columnClasses(map[string]string{
 		"default": "id status pool alt_pools released_job_id released_pool released_at cancelled_at created_at updated_at " +
@@ -70,6 +70,10 @@ var InspectColumns = map[string]map[string]string{
 		"default": "pool active_until triggered_at consecutive_hits last_job_id last_agent cleared_at updated_at",
 		"notes":   "last_pattern cleared_reason",
 	}),
+	"usage_snapshot_history": columnClasses(map[string]string{"never": "id first_seen_at last_seen_at poll_seconds " +
+		"format status error_code content_hash snapshot_json"}),
+	"cooldown_events": columnClasses(map[string]string{"never": "id pool event at active_until triggered_at " +
+		"consecutive_hits job_id reason_code"}),
 	"decision_log":     columnClasses(map[string]string{"default": "id created_at job_id review_job_id verdict score model"}),
 	"job_state_checks": columnClasses(map[string]string{"default": "job_id", "parsed": "checks_json", "never": "registrant"}),
 	"state_check_runs": columnClasses(map[string]string{
