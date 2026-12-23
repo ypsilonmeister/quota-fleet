@@ -138,7 +138,8 @@ var InspectColumns = map[string]map[string]string{
 		"default": "job_id expires_at created_at updated_at",
 		"match":   "claim_token holder",
 	}),
-	"meta": columnClasses(map[string]string{"match": "key value", "never": "updated_at"}),
+	"usage_intervals": columnClasses(map[string]string{"never": "job_id claim_nonce pool started_at ended_at"}),
+	"meta":            columnClasses(map[string]string{"match": "key value", "never": "updated_at"}),
 
 	"host_gate": columnClasses(map[string]string{"never": "host connection generation paused_at observed_at responded " +
 		"diagnostic successes failures incident_at unknown isolated isolation_epoch backoff_at backoff_until"}),

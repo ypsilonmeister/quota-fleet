@@ -1556,6 +1556,9 @@ function formatTime(iso) {
     if (p === "/ui/agents") {
       return { name: "agents" };
     }
+    if (p === "/ui/usage") {
+      return { name: "usage" };
+    }
     return { name: "not-found", path: p };
   }
 
@@ -1629,6 +1632,9 @@ function formatTime(iso) {
           break;
         case "agents":
           await renderAgentVersions();
+          break;
+        case "usage":
+          await renderUsageConsumption();
           break;
         default:
           dom.app.replaceChildren(
@@ -2935,13 +2941,30 @@ function formatTime(iso) {
       return "-";
     }
 
+    function buildUsageOverlapNode(o) {
+      if (!o || !o.overlapped) {
+        return null;
+      }
+      const parts = [el("span", { text: L("usage.overlapLabel") })];
+      (o.job_ids || []).forEach(function (id, i) {
+        parts.push(el("span", { text: i === 0 ? " " : ", " }));
+        parts.push(navLink("/ui/jobs/" + id, "#" + id, "mono"));
+      });
+      const more = o.job_count - (o.job_ids || []).length;
+      if (more > 0) {
+        parts.push(el("span", { text: L("usage.overlapMore", { count: more }) }));
+      }
+      return el("div", { className: "alert alert-warn" }, parts);
+    }
+
     function buildUsageDeltaNode(curJob) {
       const d = curJob.usage_delta;
       if (!d) {
         return "-";
       }
+      const overlap = buildUsageOverlapNode(d.overlap);
       if (d.reason) {
-        return el("span", {
+        const reasonNode = el("span", {
           className: "muted",
           text: function () {
             return t("usage.deltaUnavailable", {
@@ -2950,6 +2973,7 @@ function formatTime(iso) {
             });
           }
         });
+        return overlap ? el("div", null, [reasonNode, overlap]) : reasonNode;
       }
       const hasWeekly = d.weekly_used_pct !== null && d.weekly_used_pct !== undefined;
       const hasShort = d.short_used_pct !== null && d.short_used_pct !== undefined;
@@ -2958,10 +2982,10 @@ function formatTime(iso) {
           className: "mono",
           text: function () {
             const wText = hasWeekly
-              ? (String(d.weekly_used_pct) + "%")
+              ? (d.weekly_unchanged ? t("usage.unchanged") : String(d.weekly_used_pct) + "%")
               : t("usage.windowSkipped", { reason: usageReasonText(d.weekly_skip_reason) });
             const sText = hasShort
-              ? (String(d.short_used_pct) + "%")
+              ? (d.short_unchanged ? t("usage.unchanged") : String(d.short_used_pct) + "%")
               : t("usage.windowSkipped", { reason: usageReasonText(d.short_skip_reason) });
             return t("usage.deltaSummary", {
               weekly: wText,
@@ -2971,6 +2995,9 @@ function formatTime(iso) {
           }
         })
       ];
+      if (overlap) {
+        nodes.push(overlap);
+      }
       if (hasWeekly || hasShort) {
         nodes.push(el("div", { className: "muted small", text: L("usage.windowCaveat") }));
         if (d.granularity === "integer_percent") {
@@ -4055,6 +4082,105 @@ function formatTime(iso) {
             el("th", { text: L("deliveries.columnUpdatedAt") }),
             el("th", { text: L("deliveries.columnAction") })
           ])
+        ]),
+        el("tbody", null, rows)
+      ])
+    ]);
+  }
+
+  // ==================== Usage consumption (/ui/usage) ====================
+  async function renderUsageConsumption() {
+    setLoading(L("consumption.title"));
+    const res = await apiFetch("/usage/consumption");
+    if (!res.ok) {
+      throw i18nError(errorMessageFromResp(res, "consumption.fetchFailed"));
+    }
+    const report = res.data || {};
+    const groups = report.groups || [];
+
+    const sections = [
+      el("div", { className: "page-header" }, [el("h1", { text: L("consumption.title") })]),
+      el("p", {
+        className: "muted small",
+        text: L("consumption.scanned", { scanned: report.scanned_done_jobs || 0, measured: report.measured_jobs || 0 })
+      }),
+      el("p", { className: "muted small", text: L("consumption.note") }),
+      el("p", { className: "muted small", text: L("usage.windowCaveat") })
+    ];
+    if (groups.length === 0) {
+      sections.push(el("div", { className: "card empty-state", text: L("consumption.empty") }));
+    }
+
+    const byPool = new Map();
+    for (const g of groups) {
+      if (!byPool.has(g.key.pool)) byPool.set(g.key.pool, []);
+      byPool.get(g.key.pool).push(g);
+    }
+    for (const [pool, rows] of byPool) {
+      sections.push(el("section", { className: "section" }, [
+        el("h2", { className: "section-title mono", text: pool || "-" }),
+        buildConsumptionTable(rows)
+      ]));
+    }
+    dom.app.replaceChildren.apply(dom.app, sections);
+  }
+
+  function buildConsumptionTable(groups) {
+    function statsCell(w) {
+      return el("td", {
+        className: "mono small",
+        text: function () {
+          if (w.status !== "ok") {
+            return t("consumption.insufficient", { count: w.sample_count });
+          }
+          return w.median + "% (" + w.min + "–" + w.max + "%)";
+        }
+      });
+    }
+    function countCell(w) {
+      const skipped = Object.keys(w.skipped || {}).sort().map(function (reason) {
+        return reason + " " + w.skipped[reason];
+      }).join(", ");
+      return el("td", {
+        className: "mono small",
+        text: function () {
+          const base = t("consumption.counts", { samples: w.sample_count, unchanged: w.unchanged_count });
+          return skipped ? base + " / " + t("consumption.skipped", { reasons: skipped }) : base;
+        }
+      });
+    }
+    const rows = groups.map(function (g) {
+      const x = g.excluded || {};
+      return el("tr", null, [
+        el("td", { text: g.key.step ? g.key.step : L("consumption.noStep") }),
+        el("td", { className: "mono small", text: g.key.agent || "-" }),
+        el("td", { className: "mono small", text: g.key.model || "-" }),
+        el("td", { className: "mono small", text: g.key.effort || "-" }),
+        statsCell(g.weekly),
+        countCell(g.weekly),
+        statsCell(g.short),
+        countCell(g.short),
+        el("td", {
+          className: "small",
+          text: L("consumption.excluded", {
+            retried: x.retried || 0,
+            notComparable: x.not_comparable || 0,
+            overlapped: x.overlapped || 0
+          })
+        })
+      ]);
+    });
+    const headers = [
+      L("consumption.columnStep"), L("consumption.columnAgent"), L("consumption.columnModel"),
+      L("consumption.columnEffort"), L("consumption.columnWeekly"), L("consumption.columnWeeklyCounts"),
+      L("consumption.columnShort"), L("consumption.columnShortCounts"), L("consumption.columnExcluded")
+    ];
+    return el("div", { className: "table-wrap" }, [
+      el("table", null, [
+        el("thead", null, [
+          el("tr", null, headers.map(function (label) {
+            return el("th", { text: label });
+          }))
         ]),
         el("tbody", null, rows)
       ])

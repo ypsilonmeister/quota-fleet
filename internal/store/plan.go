@@ -1122,132 +1122,28 @@ func (r *PlanReader) buildUsageConsumption(doneJobs []*Job) (PlanUsageConsumptio
 		Groups:      []PlanUsageGroup{},
 	}
 
-	type candidate struct {
-		job   *Job
-		pool  string
-		start time.Time
-		end   time.Time
-		delta *UsageDelta
-	}
-	var withBoth []*Job
-	for _, j := range doneJobs {
-		if j.UsageStart != nil && j.UsageEnd != nil {
-			withBoth = append(withBoth, j)
-		}
-	}
-	if len(withBoth) == 0 {
-		return out, nil
-	}
-
-	var candidates []candidate
-	var minStart time.Time
-	for _, j := range withBoth {
-		delta := ComputeUsageDelta(j.UsageStart, j.UsageEnd)
-		if delta == nil || delta.Reason != "" {
-			out.NonComparableCount++
-			continue
-		}
-		s := minNonZeroTime(j.ClaimedAt, ptrTime(j.UsageStart.MeasuredAt))
-		var endSource *time.Time
-		if j.CompletedAt != nil && !j.CompletedAt.IsZero() {
-			endSource = j.CompletedAt
-		} else if !j.UsageEnd.MeasuredAt.IsZero() {
-			t := j.UsageEnd.MeasuredAt
-			endSource = &t
-		}
-		e := maxNonZeroTime(endSource, ptrTime(j.UsageEnd.MeasuredAt))
-		if s.IsZero() || e.IsZero() {
-			out.NonComparableCount++
-			continue
-		}
-		if minStart.IsZero() || s.Before(minStart) {
-			minStart = s
-		}
-		candidates = append(candidates, candidate{
-			job:   j,
-			pool:  j.UsageStart.Pool,
-			start: s,
-			end:   e,
-			delta: delta,
-		})
-	}
-	if len(candidates) == 0 {
-		out.Reason = "all_non_comparable"
-		return out, nil
-	}
-
-	// Load potentially overlapping jobs on planTx that could overlap with [minStart, ...].
-	type interval struct {
-		id    int64
-		pool  string
-		start time.Time
-		end   time.Time
-	}
-	var others []interval
-	oRows, err := r.tx.QueryContext(r.ctx, `SELECT `+jobColumns+` FROM jobs WHERE claimed_at IS NOT NULL AND status IN ('done', 'failed', 'cancelled', 'claimed')`)
+	samples, err := classifyUsageJobs(r.ctx, r.tx, r.store.cooldownPool, r.observedAt, doneJobs)
 	if err != nil {
 		return out, err
 	}
-	for oRows.Next() {
-		k, err := scanJob(oRows)
-		if err != nil {
-			oRows.Close()
-			return out, err
-		}
-		kPool := r.store.cooldownPool(k.Pool, k.Agent, k.Model)
-		if k.UsageStart != nil && k.UsageStart.Pool != "" {
-			kPool = k.UsageStart.Pool
-		}
-		var uStart, uEnd *time.Time
-		if k.UsageStart != nil && !k.UsageStart.MeasuredAt.IsZero() {
-			t := k.UsageStart.MeasuredAt
-			uStart = &t
-		}
-		if k.UsageEnd != nil && !k.UsageEnd.MeasuredAt.IsZero() {
-			t := k.UsageEnd.MeasuredAt
-			uEnd = &t
-		}
-		ks := minNonZeroTime(k.ClaimedAt, uStart)
-		var ke time.Time
-		if k.Status == StatusClaimed {
-			ke = r.observedAt
-		} else {
-			ke = maxNonZeroTime(k.CompletedAt, uEnd, &k.UpdatedAt)
-		}
-		if ks.IsZero() || ke.IsZero() || ke.Before(minStart) {
-			continue
-		}
-		others = append(others, interval{id: k.ID, pool: kPool, start: ks, end: ke})
+	if len(samples) == 0 {
+		return out, nil
 	}
-	if err := oRows.Err(); err != nil {
-		oRows.Close()
-		return out, err
-	}
-	oRows.Close()
 
 	type usageAccum struct {
-		key    PlanDurationGroupKey
 		weekly []float64
 		short  []float64
 	}
 	uGroups := make(map[PlanDurationGroupKey]*usageAccum)
-	nonOverlapping := 0
-	for _, c := range candidates {
-		overlaps := false
-		for _, o := range others {
-			if o.id == c.job.ID || o.pool != c.pool {
-				continue
-			}
-			if !c.start.After(o.end) && !o.start.After(c.end) {
-				overlaps = true
-				break
-			}
-		}
-		if overlaps {
+	for _, c := range samples {
+		switch c.excluded {
+		case usageExcludedRetried, usageExcludedNotComparable:
+			out.NonComparableCount++
+			continue
+		case usageExcludedOverlapped:
 			out.OverlapExcludedCount++
 			continue
 		}
-		nonOverlapping++
 		k := PlanDurationGroupKey{
 			Agent:  c.job.Agent,
 			Model:  c.job.Model,
@@ -1256,18 +1152,22 @@ func (r *PlanReader) buildUsageConsumption(doneJobs []*Job) (PlanUsageConsumptio
 		}
 		ua, ok := uGroups[k]
 		if !ok {
-			ua = &usageAccum{key: k}
+			ua = &usageAccum{}
 			uGroups[k] = ua
 		}
-		if c.delta.WeeklySkipReason == "" && c.delta.WeeklyUsedPct != nil {
-			ua.weekly = append(ua.weekly, *c.delta.WeeklyUsedPct)
+		if v := c.weekly().sample; v != nil {
+			ua.weekly = append(ua.weekly, *v)
 		}
-		if c.delta.ShortSkipReason == "" && c.delta.ShortUsedPct != nil {
-			ua.short = append(ua.short, *c.delta.ShortUsedPct)
+		if v := c.short().sample; v != nil {
+			ua.short = append(ua.short, *v)
 		}
 	}
 
-	if nonOverlapping == 0 {
+	if out.NonComparableCount == len(samples) {
+		out.Reason = "all_non_comparable"
+		return out, nil
+	}
+	if len(uGroups) == 0 {
 		out.Reason = "all_overlapping"
 		return out, nil
 	}
