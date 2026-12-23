@@ -107,6 +107,9 @@ type PlanPace struct {
 	ShortFloored  bool    `json:"short_floored"`
 	InBand        bool    `json:"in_band"`
 	RankingMode   string  `json:"ranking_mode"`
+	// Profile and ReservePercent are set only for pools with a schedule.
+	Profile        string   `json:"profile,omitempty"`
+	ReservePercent *float64 `json:"reserve_percent,omitempty"`
 }
 
 type PlanItem struct {
@@ -817,6 +820,10 @@ func (r *PlanReader) BuildFacts(cooldowns map[string]quota.CooldownState, active
 						ShortFloored:  ps.ShortFloored,
 						InBand:        ps.InBand,
 						RankingMode:   ranking.Mode,
+						Profile:       ps.Profile,
+					}
+					if ps.Profile != "" {
+						facts.Pools[i].Pace.ReservePercent = &ps.ReservePercent
 					}
 					break
 				}

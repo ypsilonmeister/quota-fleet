@@ -26,6 +26,13 @@ All other `POST` routes in quota-fleet require `register`, `worker`, or `operate
 - Effort host CLI probes are skipped; candidates with non-empty `effort` include `effort_host_probe_skipped` in `candidates[].uncertainties`.
 - Static model launch lineage checks (`adapter.CheckModelLaunch(cfg, job)`) do execute, matching `POST /jobs`.
 
+## Pace of scheduled pools
+
+For a pool with a reserve `schedule` (see [03-quota-gate](03-quota-gate.md)),
+`facts.pools[].pace` adds `profile` (`none` when nothing matches) and
+`reserve_percent`, which is present even when it is `0`. Both are omitted for
+pools without a schedule.
+
 ## Cooldown Semantics: `facts.pools` vs `candidates`
 
 - **`facts.pools` and `facts.items` (`explainRead`)** evaluate with `PreserveCooldown: true`, reflecting persisted cooldown rows that remain active at `observed_at` (`cleared_at IS NULL` and `observed_at < active_until`) until a live path persists recovery. If the current usage snapshot satisfies `quota.SnapshotRecovered` for an active cooldown, the pool reports `cooldown.recovery_pending: true` and top-level `uncertainties` includes `cooldown_recovery_pending`. Expired uncleared cooldown rows are ignored and do not emit `cooldown_recovery_pending`.
