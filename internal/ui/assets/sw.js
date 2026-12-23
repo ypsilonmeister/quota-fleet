@@ -6,6 +6,7 @@
 
 // A tab waking from the background may take a moment to answer.
 const ANSWER_TIMEOUT_MS = 2000;
+const APPROVALS_PATH = "/ui/approvals";
 
 // The server replaces the placeholder with a hash of the embedded app shell.
 const SHELL_VERSION = "__QF_SHELL_VERSION__";
@@ -27,7 +28,7 @@ const SHELL_ASSETS = [
 
 // isShellPage mirrors the page routes of the UI handler (embed.go).
 function isShellPage(pathname) {
-  return ["/ui/", "/ui/jobs", "/ui/gate/held", "/ui/gate/decisions", "/ui/deliveries", "/ui/agents"]
+  return ["/ui/", "/ui/jobs", "/ui/gate/held", "/ui/gate/decisions", "/ui/deliveries", "/ui/agents", "/ui/approvals"]
     .includes(pathname) || /^\/ui\/(jobs|chains)\/[^/]+$/.test(pathname);
 }
 
@@ -184,6 +185,21 @@ async function openJob(jobID) {
   await self.clients.openWindow(url);
 }
 
+async function openApprovals() {
+  const url = new URL(APPROVALS_PATH, self.location.origin).href;
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const target = windows.find(function (client) { return client.url === url; });
+  if (target) {
+    try {
+      await target.focus();
+      return;
+    } catch (_err) {
+      // Fall through to a new window.
+    }
+  }
+  await self.clients.openWindow(url);
+}
+
 function readPush(data) {
   try {
     return (data && data.json()) || {};
@@ -201,6 +217,10 @@ self.addEventListener("push", function (event) {
     message.title : "quota-fleet: job notification";
   const options = { body: typeof message.body === "string" ? message.body : "" };
   const jobID = message.job_id;
+  // The only page a message without a job may open.
+  if (message.url === APPROVALS_PATH) {
+    options.data = { path: APPROVALS_PATH };
+  }
   if (Number.isInteger(jobID) && jobID > 0) {
     // The same data as a page notification, so that a click is handled alike.
     options.data = { jobId: jobID };
@@ -215,6 +235,10 @@ self.addEventListener("push", function (event) {
 self.addEventListener("notificationclick", function (event) {
   event.notification.close();
   const data = event.notification.data;
+  if (data && data.path === APPROVALS_PATH) {
+    event.waitUntil(openApprovals());
+    return;
+  }
   const jobID = data ? data.jobId : null;
   if (!Number.isInteger(jobID) || jobID <= 0) {
     return;

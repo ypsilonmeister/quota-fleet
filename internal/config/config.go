@@ -84,6 +84,9 @@ const (
 	ScopeWorker   = "worker"
 	ScopeAgents   = "agents"
 	ScopePublish  = "publish"
+	// ScopeApprove decides chain approval steps. It is never implied by operate and is not
+	// a default scope: agents may hold operate tokens.
+	ScopeApprove = "approve"
 
 	// LegacyTokenName is the audit name assigned to the legacy single api.token.
 	LegacyTokenName = "legacy"
@@ -99,12 +102,12 @@ var DefaultAPIScopes = []string{
 }
 
 // AllAPIScopes lists all valid API token scopes in canonical order.
-var AllAPIScopes = append(append([]string(nil), DefaultAPIScopes...), ScopePublish)
+var AllAPIScopes = append(append([]string(nil), DefaultAPIScopes...), ScopePublish, ScopeApprove)
 
 // ValidAPIScope reports whether s is a supported API token scope name.
 func ValidAPIScope(s string) bool {
 	switch s {
-	case ScopeRead, ScopeRegister, ScopeOperate, ScopeWorker, ScopeAgents, ScopePublish:
+	case ScopeRead, ScopeRegister, ScopeOperate, ScopeWorker, ScopeAgents, ScopePublish, ScopeApprove:
 		return true
 	default:
 		return false

@@ -75,7 +75,7 @@ func migrateChainPublish(ctx context.Context, db *sql.DB) error {
 		if err := c.QueryRowContext(ctx, "SELECT sql FROM sqlite_schema WHERE name='chain_notifications'").Scan(&ddl); err != nil {
 			return err
 		}
-		if !strings.Contains(ddl, ChainNotifyCancelled) {
+		if !strings.Contains(ddl, ChainNotifyApprovalRequested) {
 			const columns = "run_id, revision, kind, payload_json, attempts, last_error, next_attempt_at, sent_at, created_at"
 			if _, err := c.ExecContext(ctx, `DROP INDEX IF EXISTS idx_chain_notifications_pending;
     ALTER TABLE chain_notifications RENAME TO chain_notifications_v1;`+chainSchemaSQL+

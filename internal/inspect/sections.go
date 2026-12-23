@@ -462,7 +462,7 @@ func (b *builder) chain() {
 		out := map[string]any{"as_of": "recorded"}
 		for _, table := range []string{"chain_runs", "chain_steps", "chain_publish", "chain_publish_targets",
 			"chain_state_targets", "chain_state_heads", "chain_fix_heads", "chain_decision_resolutions",
-			"chain_notifications"} {
+			"chain_notifications", "chain_approvals"} {
 			out[table] = b.records(table, nil)
 		}
 		provenance := []map[string]any{}
@@ -528,6 +528,7 @@ func (b *builder) chain() {
 		{"chain_fix_heads", "seq", "detail", "notes"},
 		{"chain_resume_provenance", "run_id", "operator_reason", "notes"},
 		{"chain_notifications", "revision", "last_error", "notes"},
+		{"chain_approvals", "seq", "comment", "notes"},
 	} {
 		for i, row := range b.data.Tables[t.table] {
 			value := row.Text(t.column)

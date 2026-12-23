@@ -298,7 +298,7 @@ func verifyStepStateChecks(snap *ChainSnapshot, step string, p CreateJobParams) 
 			deferred = statecheck.RefReviewedCommit
 		case ChainStepFix:
 			deferred = statecheck.RefFixHead
-			if snap.Artifact != nil && snap.Artifact.Verdict == ChainBranchChangesNeeded {
+			if snap.Artifact != nil && snap.Artifact.EffectiveVerdict() == ChainBranchChangesNeeded {
 				v.ReviewedCommit = snap.Artifact.ReviewedCommit
 			}
 		}

@@ -253,6 +253,13 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// plan.EntryStep is final here: a reverify above may have moved a fix to review.
+	// The new run belongs to this token, which cannot approve its own run.
+	if len(chain.ReachableApprovals(def, plan.EntryStep)) > 0 && !s.cfg.HasApprover(p.name) {
+		writeResumeError(w, http.StatusConflict, "approver_unavailable", approverUnavailableMessage, nil)
+		return
+	}
+
+	// plan.EntryStep is final here: a reverify above may have moved a fix to review.
 	if guardBase != nil && plan.EntryStep == store.ChainStepReview &&
 		!s.verifyResumeChangeGuard(ctx, w, fa, def, guardBase, pr.Head) {
 		return
@@ -294,6 +301,10 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		}
 	case store.ChainStepDesignFix:
 		in.PrevRound = plan.Checkpoint.Round
+	}
+	if in.ApprovalComment, err = s.resumeApprovalComment(ctx, src, plan); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read the approval comment")
+		return
 	}
 	first, reject, err := chain.PlanStep(ctx, s.adm, def, in)
 	if err != nil {
@@ -369,6 +380,27 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	s.writeChainDetail(w, r, run.ID, status, boolPtr(created))
+}
+
+// resumeApprovalComment finds the human rejection the first step of a resumed run works from.
+func (s *Server) resumeApprovalComment(ctx context.Context, src *store.ChainResumeSource, plan *chain.ResumePlan) (string, error) {
+	cp := plan.Checkpoint
+	switch plan.EntryStep {
+	case store.ChainStepFix, store.ChainStepDesignFix:
+		return s.store.ChainReworkComment(ctx, src.Run.ID, cp.Seq)
+	case store.ChainStepReview:
+		if p := plan.PriorReview; p != nil && p.ApprovalState == store.ChainApprovalRejected {
+			return s.store.ChainReworkComment(ctx, p.RunID, p.Seq)
+		}
+	case store.ChainStepDesignReview:
+		if cp.Step == store.ChainStepDesignReview {
+			return s.store.ChainReworkComment(ctx, src.Run.ID, cp.Seq)
+		}
+		if cp.Step == store.ChainStepDesignFix {
+			return s.store.ChainDesignReworkComment(ctx, cp)
+		}
+	}
+	return "", nil
 }
 
 func (s *Server) writePlanError(w http.ResponseWriter, err error) {

@@ -67,7 +67,7 @@ func Decide(s store.ChainSnapshot, now time.Time, stallAfter time.Duration) stor
 		default:
 			return stop(store.ChainStopInternalInconsistency, fmt.Sprintf("job #%d has unknown status %q", job.ID, job.Status))
 		}
-		return decideDone(s, stop, wait)
+		return decideDone(s, now, stallAfter, stop, wait)
 	}
 
 	// Current step is a hold.
@@ -92,13 +92,36 @@ func Decide(s store.ChainSnapshot, now time.Time, stallAfter time.Duration) stor
 	return stop(store.ChainStopInternalInconsistency, fmt.Sprintf("held %s has unknown status %q", h.ID, h.Status))
 }
 
-func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDecision, wait func() store.ChainDecision) store.ChainDecision {
+func decideDone(s store.ChainSnapshot, now time.Time, stallAfter time.Duration, stop func(string, string) store.ChainDecision, wait func() store.ChainDecision) store.ChainDecision {
 	run, st := s.Run, s.Step
 	advance := func(next string, round int, branch string) store.ChainDecision {
 		if run.CurrentSeq+1 > run.MaxSteps {
 			return stop(store.ChainStopStepBudgetExceeded, fmt.Sprintf("seq %d would exceed max_steps %d", run.CurrentSeq+1, run.MaxSteps))
 		}
 		return store.ChainDecision{Action: store.ChainActionAdvance, NextStep: next, NextRound: round, Branch: branch}
+	}
+	// approval holds back an accepting verdict until a person decides. A rejection takes
+	// the changes_needed branch (rework).
+	approval := func(gate string, pass func() store.ChainDecision, rework func(comment string) store.ChainDecision) store.ChainDecision {
+		if !store.DeclaresApprovalGate(run.DefinitionJSON, gate) {
+			return pass()
+		}
+		g := s.Approval
+		if g == nil {
+			return store.ChainDecision{Action: store.ChainActionRequestApproval, NextStep: gate}
+		}
+		if g.Gate != gate || g.Seq != st.Seq || g.VerdictHash != s.Artifact.RawSHA256 {
+			return stop(store.ChainStopInternalInconsistency, "saved approval does not match the review verdict")
+		}
+		switch g.State {
+		case store.ChainApprovalPending:
+			return store.ChainDecision{Action: store.ChainActionWait, Stalled: stallAfter > 0 && now.Sub(g.RequestedAt) > stallAfter}
+		case store.ChainApprovalApproved:
+			return pass()
+		case store.ChainApprovalRejected:
+			return rework(fmt.Sprintf("; %s rejected by %s: %s", gate, g.DecidedBy, truncate(g.Comment, 1000)))
+		}
+		return stop(store.ChainStopInternalInconsistency, fmt.Sprintf("approval at seq %d is %s", st.Seq, g.State))
 	}
 	// A v1 run with state_target keeps one PR: the one saved with its implement step.
 	if run.DefinitionVersion != 2 && strings.Contains(run.DefinitionJSON, `"state_target"`) {
@@ -128,10 +151,7 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 		if a == nil || a.Status != store.ChainArtifactCaptured || a.RunID != run.ID || a.Seq != st.Seq || a.JobID != s.Job.ID {
 			return stop(store.ChainStopVerdictUnavailable, "design review did not capture a valid verdict")
 		}
-		switch a.Verdict {
-		case store.ChainBranchApproved:
-			return advance(store.ChainStepImplement, 0, store.ChainBranchApproved)
-		case store.ChainBranchChangesNeeded:
+		designFix := func(branch, why string) store.ChainDecision {
 			d, err := DecodeStored(run.DefinitionJSON)
 			if err != nil {
 				return stop(store.ChainStopInternalInconsistency, err.Error())
@@ -141,9 +161,19 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 			}
 			reviewCount := st.Round + 1
 			if reviewCount >= run.MaxRounds {
-				return stop(store.ChainStopMaxRoundsExceeded, fmt.Sprintf("design review count %d reached max_rounds %d", reviewCount, run.MaxRounds))
+				return stop(store.ChainStopMaxRoundsExceeded, fmt.Sprintf("design review count %d reached max_rounds %d", reviewCount, run.MaxRounds)+why)
 			}
-			return advance(store.ChainStepDesignFix, reviewCount, store.ChainBranchChangesNeeded)
+			return advance(store.ChainStepDesignFix, reviewCount, branch)
+		}
+		switch a.Verdict {
+		case store.ChainBranchApproved:
+			return approval(store.ChainGateDesign,
+				func() store.ChainDecision {
+					return advance(store.ChainStepImplement, 0, store.ChainBranchApproved)
+				},
+				func(why string) store.ChainDecision { return designFix(store.ChainBranchApprovalRejected, why) })
+		case store.ChainBranchChangesNeeded:
+			return designFix(store.ChainBranchChangesNeeded, "")
 		}
 		return stop(store.ChainStopVerdictUnavailable, "unknown design verdict")
 
@@ -195,23 +225,30 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 			// Round 1 has a previous review only in a resumed run (carried from its source).
 			if d.ReuseVerdictOnSameHead && (st.Round > 1 || s.PrevReview != nil) {
 				p := s.PrevReview
-				if p == nil || p.Repo != a.Repo || p.PR != a.PR || p.Verdict != store.ChainBranchChangesNeeded || !commitRe.MatchString(p.ReviewedCommit) {
+				if p == nil || p.Repo != a.Repo || p.PR != a.PR || p.EffectiveVerdict() != store.ChainBranchChangesNeeded || !commitRe.MatchString(p.ReviewedCommit) {
 					return stop(store.ChainStopVerdictUnavailable, "previous review verdict is unavailable")
 				}
-				if p.ReviewedCommit == a.ReviewedCommit && p.Verdict != a.Verdict {
+				if p.ReviewedCommit == a.ReviewedCommit && p.EffectiveVerdict() != a.Verdict {
 					return stop(store.ChainStopVerdictUnavailable, "verdict changed for the same reviewed commit")
 				}
 			}
 
 		}
+		fix := func(branch, why string) store.ChainDecision {
+			if run.Round+1 > run.MaxRounds {
+				return stop(store.ChainStopMaxRoundsExceeded, fmt.Sprintf("round %d reached max_rounds %d", run.Round, run.MaxRounds)+why) // R3
+			}
+			return advance(store.ChainStepFix, run.Round+1, branch) // R3
+		}
 		switch a.Verdict {
 		case store.ChainBranchOKToMerge:
-			return advance(store.ChainStepPublish, run.Round, store.ChainBranchOKToMerge) // R3
+			return approval(store.ChainGatePublish,
+				func() store.ChainDecision {
+					return advance(store.ChainStepPublish, run.Round, store.ChainBranchOKToMerge) // R3
+				},
+				func(why string) store.ChainDecision { return fix(store.ChainBranchApprovalRejected, why) })
 		case store.ChainBranchChangesNeeded:
-			if run.Round+1 > run.MaxRounds {
-				return stop(store.ChainStopMaxRoundsExceeded, fmt.Sprintf("round %d reached max_rounds %d", run.Round, run.MaxRounds)) // R3
-			}
-			return advance(store.ChainStepFix, run.Round+1, store.ChainBranchChangesNeeded) // R3
+			return fix(store.ChainBranchChangesNeeded, "")
 		}
 		return stop(store.ChainStopVerdictUnavailable, fmt.Sprintf("unknown verdict %q", a.Verdict)) // R4
 	}
@@ -220,7 +257,7 @@ func decideDone(s store.ChainSnapshot, stop func(string, string) store.ChainDeci
 
 // UnchangedFixReview returns prev when it is a review a fix head can be compared with.
 func UnchangedFixReview(prev *store.ChainArtifact) *store.ChainArtifact {
-	if prev == nil || prev.Verdict != store.ChainBranchChangesNeeded || !commitRe.MatchString(prev.ReviewedCommit) {
+	if prev == nil || prev.EffectiveVerdict() != store.ChainBranchChangesNeeded || !commitRe.MatchString(prev.ReviewedCommit) {
 		return nil
 	}
 	return prev

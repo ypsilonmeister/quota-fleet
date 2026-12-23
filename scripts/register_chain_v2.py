@@ -50,6 +50,8 @@ def main():
     parser.add_argument("--base-sha", help="verified base commit for --state-checks when the worker repository is remote")
     parser.add_argument("--change-guard", type=Path, metavar="FILE",
                         help="JSON object bounding what the chain may change (docs/28-change-guard.md)")
+    parser.add_argument("--approve-design", action="store_true", help="a person approves the design before implement (docs/29)")
+    parser.add_argument("--approve-publish", action="store_true", help="a person approves the reviewed head before publish (docs/29)")
     parser.add_argument("--render-only", action="store_true")
     args = parser.parse_args()
 
@@ -172,6 +174,12 @@ def main():
             steps[name]["instructions"] += guard_appendix(guard)
             if len(steps[name]["instructions"].encode("utf-8")) > MAX_INSTRUCTIONS_BYTES:
                 parser.error(f"{name} instructions with the change_guard exceed {MAX_INSTRUCTIONS_BYTES} bytes")
+    for enabled, gate, names in ((args.approve_design, "design_approval", ("design_fix", "design_review")),
+                                 (args.approve_publish, "publish_approval", ("fix", "review"))):
+        if enabled:
+            steps[gate] = {"action": "approval"}
+            for name in names:
+                steps[name]["instructions"] += " 人の差し戻しコメント(空なら差し戻しなし): {{approval.comment}}"
     rendered = json.dumps(definition, ensure_ascii=False, indent=2) + "\n"
     if args.change_guard and len(rendered.encode("utf-8")) > MAX_DEFINITION_BYTES:
         parser.error(f"the definition with the change_guard exceeds {MAX_DEFINITION_BYTES} bytes")

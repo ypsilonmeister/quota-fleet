@@ -1556,6 +1556,9 @@ function formatTime(iso) {
     if (p === "/ui/agents") {
       return { name: "agents" };
     }
+    if (p === "/ui/approvals") {
+      return { name: "approvals" };
+    }
     return { name: "not-found", path: p };
   }
 
@@ -1629,6 +1632,9 @@ function formatTime(iso) {
           break;
         case "agents":
           await renderAgentVersions();
+          break;
+        case "approvals":
+          await renderApprovals();
           break;
         default:
           dom.app.replaceChildren(
@@ -4059,6 +4065,84 @@ function formatTime(iso) {
         el("tbody", null, rows)
       ])
     ]);
+  }
+
+  // ==================== 9. Chain approvals (/ui/approvals) ====================
+  async function renderApprovals() {
+    setLoading(L("approvals.title"));
+    const meta = await apiFetch("/meta");
+    const canApprove = meta.ok && ((meta.data && meta.data.scopes) || []).includes("approve");
+    const runs = [];
+    let cursor = "";
+    do {
+      const res = await apiFetch("/chains?awaiting_approval=true" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+      if (!res.ok) {
+        throw i18nError(errorMessageFromResp(res, "approvals.fetchFailed"));
+      }
+      runs.push.apply(runs, (res.data && res.data.runs) || []);
+      cursor = res.data && res.data.has_more ? res.data.next_cursor : "";
+    } while (cursor && runs.length < 500);
+    if (location.pathname !== "/ui/approvals") {
+      return;
+    }
+    const cards = runs.filter((run) => run.pending_approval).map((run) => approvalCard(run, canApprove));
+    dom.app.replaceChildren.apply(dom.app, [
+      el("div", { className: "page-header" }, [el("h1", { text: L("approvals.title") })])
+    ].concat(cards.length ? cards : [el("div", { className: "card empty-state", text: L("approvals.empty") })]));
+  }
+
+  function approvalCard(run, canApprove) {
+    const a = run.pending_approval;
+    const minutes = Math.floor((a.waiting_seconds || 0) / 60);
+    const lines = [
+      el("h2", { text: run.title }),
+      el("p", null, navLink("/ui/chains/" + encodeURIComponent(run.id), run.id, "mono")),
+      el("p", { text: L("approvals.gate", { gate: a.gate, seq: a.seq, round: a.round }) }),
+      el("p", { className: a.stalled ? "alert alert-error" : "muted", text: L(a.stalled ? "approvals.stalled" : "approvals.waiting", { minutes: minutes }) }),
+      el("p", { className: "mono", text: a.pr ? a.repo + "#" + a.pr + " @ " + a.reviewed_commit : ".qf-chain/" + run.id + "/design.md" }),
+      el("p", { text: L("approvals.verdict", { verdict: a.verdict || "" }) })
+    ];
+    if (!a.approver_available) {
+      lines.push(el("p", { className: "alert alert-error", text: L("approvals.noApprover") }));
+    }
+    if (canApprove) {
+      const comment = el("textarea", { rows: 3, "aria-label": L("approvals.comment"), placeholder: L("approvals.comment") });
+      const buttons = [];
+      const decide = async function (decision) {
+        if (decision === "reject" && !comment.value.trim()) {
+          showBanner("error", L("approvals.commentRequired"));
+          return;
+        }
+        if (decision === "reject" && !a.rework_available && !window.confirm(t("approvals.rejectStops"))) {
+          return;
+        }
+        buttons.forEach((b) => { b.disabled = true; });
+        try {
+          const res = await apiFetch("/chains/" + encodeURIComponent(run.id) + "/approval", {
+            method: "POST",
+            body: JSON.stringify({ seq: a.seq, decision: decision, comment: comment.value })
+          });
+          if (!res.ok) {
+            showBanner("error", errorMessageFromResp(res, "approvals.decideFailed"));
+            buttons.forEach((b) => { b.disabled = false; });
+            return;
+          }
+          await renderApprovals();
+        } catch (_err) {
+          showBanner("error", L("approvals.decideFailed"));
+          buttons.forEach((b) => { b.disabled = false; });
+        }
+      };
+      buttons.push(el("button", { type: "button", className: "btn btn-primary btn-sm", text: L("approvals.approve"), onClick: () => decide("approve") }));
+      buttons.push(el("button", { type: "button", className: "btn btn-sm", text: L("approvals.reject"), onClick: () => decide("reject") }));
+      if (!a.rework_available) {
+        lines.push(el("p", { className: "alert alert-error", text: L("approvals.rejectStops") }));
+      }
+      lines.push(comment, el("div", { className: "btn-row" }, buttons));
+    } else {
+      lines.push(el("p", { className: "muted", text: L("approvals.needScope") }));
+    }
+    return el("div", { className: "card" }, lines);
   }
 
   // ==================== 8. Agent Versions (/ui/agents) ====================

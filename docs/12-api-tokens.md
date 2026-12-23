@@ -41,6 +41,7 @@ api:
 | worker | POST /jobs/{id}/claim、/complete、/fail、/cancel-claimed、/reject-invalid（実行系の内部用。MCP には公開しない） |
 | agents | 将来のエージェント管理用に予約（当面は operate に含まれる /agents/check のみ） |
 | publish | `POST /chains` の v2 登録・再送。専用の名前付きトークンに明示付与し、`register` と対象リポジトリへの publish App の導入も必要（[docs/22 §13](22-chain-runs.md#13-v2-の-publish)） |
+| approve | `POST /chains/{id}/approval`。人が使うトークンにだけ付ける。`operate`・既定スコープに含まれず、エージェントやワーカーに渡さない（[docs/29](29-chain-approval.md)） |
 
 - `POST /decision/review-verdict` は匿名では使えない。トークン未設定の場合は `require_auth: false` でも 401（[docs/18](18-review-gate.md)）。
 - 認証なし（トークン不一致・欠落）は従来どおり 401。認証は通ったがスコープ不足は 403 とし、不足したスコープ名だけを返す（トークンの情報は返さない）。

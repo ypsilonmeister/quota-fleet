@@ -168,6 +168,8 @@ type ChainArtifact struct {
 	RawSHA256          string
 	Reason             string
 	CapturedAt         time.Time
+	// ApprovalState is the state of the human approval of this review ("" = none).
+	ApprovalState string `json:",omitempty"`
 }
 
 // ChainNotification is a row of chain_notifications (docs/22 §8).
@@ -212,6 +214,9 @@ type ChainSnapshot struct {
 	// Artifact is the captured verdict of the step's job (review steps only).
 	Artifact   *ChainArtifact
 	PrevReview *ChainArtifact
+	// Approval is the approval row of the current review step; on a publish step, of the
+	// review it publishes.
+	Approval *ChainApproval
 	// FixHead is the settled head observation of the current fix step (nil while pending).
 	FixHead *ChainFixHead
 	// FixDeclared is what the current fix job's report declared ("" or "no_change").
@@ -251,6 +256,10 @@ func (s ChainSnapshot) OwnershipProblem() string {
 			a.Status != ChainArtifactCaptured || a.Repo != p.Repo || a.PR != p.PR || a.RawSHA256 != p.VerdictHash ||
 			a.ReviewedCommit != p.ExpectedSHA {
 			return fmt.Sprintf("invalid publish ownership at seq %d", st.Seq)
+		}
+		if g := s.Approval; DeclaresApprovalGate(s.Run.DefinitionJSON, ChainGatePublish) &&
+			(g == nil || g.State != ChainApprovalApproved || g.Gate != ChainGatePublish || g.Seq != p.ReviewSeq || g.VerdictHash != p.VerdictHash) {
+			return fmt.Sprintf("publish at seq %d has no approval", st.Seq)
 		}
 		return ""
 	}
@@ -352,7 +361,7 @@ func (s ChainSnapshot) Fingerprint() string {
 		b.WriteString("releasedjobmissing;")
 	}
 	if p := s.PrevReview; p != nil {
-		fmt.Fprintf(&b, "prev_review=%q:%q:%q:%d:%q;", p.RawSHA256, p.Verdict, p.Repo, p.PR, p.ReviewedCommit)
+		fmt.Fprintf(&b, "prev_review=%q:%q:%q:%d:%q:%q;", p.RawSHA256, p.Verdict, p.Repo, p.PR, p.ReviewedCommit, p.ApprovalState)
 	}
 	if h := s.FixHead; h != nil {
 		fmt.Fprintf(&b, "fix_head=%d:%q:%q:%q:%q;", h.Seq, h.Source, h.Result, h.ComparedCommit, h.HeadSHA)
@@ -362,6 +371,9 @@ func (s ChainSnapshot) Fingerprint() string {
 	}
 	if s.Artifact != nil {
 		fmt.Fprintf(&b, "artifact=%s:%s:%s:%d;", s.Artifact.Status, s.Artifact.RawSHA256, s.Artifact.RunID, s.Artifact.Seq)
+	}
+	if a := s.Approval; a != nil {
+		fmt.Fprintf(&b, "approval=%d:%q:%q:%q;", a.Seq, a.Gate, a.State, a.VerdictHash)
 	}
 	if s.Target != nil {
 		fmt.Fprintf(&b, "target=%+v;", *s.Target)
@@ -479,6 +491,8 @@ type ListChainRunsFilter struct {
 	Cursor             string
 	Limit              int
 	IncludeCurrentStep bool
+	// AwaitingApproval keeps only runs waiting for a human approval.
+	AwaitingApproval bool
 }
 
 // ListChainRunsPage is one page of chain runs ordered newest first.
@@ -486,6 +500,7 @@ type ListChainRunsPage struct {
 	Decisions    map[string]ChainDecisionStatus
 	Runs         []*ChainRun
 	CurrentSteps map[string]*ChainStepView
+	Approvals    map[string]*ChainPendingApproval
 	NextCursor   string
 	HasMore      bool
 }

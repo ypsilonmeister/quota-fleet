@@ -56,6 +56,16 @@ class RegisterChainTest(unittest.TestCase):
         }
         self.assertEqual(self.render().stdout, json.dumps(expected, ensure_ascii=False, indent=2) + "\n")
 
+    def test_approval_options(self):
+        plain = json.loads(self.render().stdout)["steps"]
+        self.assertNotIn("publish_approval", plain)
+        self.assertNotIn("design_approval", plain)
+        steps = json.loads(self.render("--approve-design", "--approve-publish").stdout)["steps"]
+        for gate in ("design_approval", "publish_approval"):
+            self.assertEqual(steps[gate], {"action": "approval"})
+        for name in ("design_fix", "design_review", "fix", "review"):
+            self.assertIn("{{approval.comment}}", steps[name]["instructions"])
+
     def test_pr_body_instructions(self):
         wanted = {
             "implement": ["## 未達・要判断", "<!-- qf-pr-body-head: pending -->", "replace its marker with pending"],

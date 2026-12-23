@@ -33,6 +33,10 @@ func runChain(args []string, stdout, stderr io.Writer) int {
 		return runChainShow(args[1:], stdout, stderr)
 	case "cancel":
 		return runChainCancel(args[1:], stdout, stderr)
+	case "approve":
+		return runChainDecide("approve", args[1:], stdout, stderr)
+	case "reject":
+		return runChainDecide("reject", args[1:], stdout, stderr)
 	case "resume":
 		return runChainResume(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
@@ -48,7 +52,9 @@ func runChain(args []string, stdout, stderr io.Writer) int {
 func printChainUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage (talks to the HTTP API; token from $QUOTA_FLEET_TOKEN, URL from $QUOTA_FLEET_API_URL or --url):")
 	fmt.Fprintln(w, "  quota-fleet chain create -f definition.(yaml|json) [--url URL]")
-	fmt.Fprintln(w, "  quota-fleet chain list [--status running|completed|stopped|cancelled] [--scope S] [--limit N] [--cursor C] [--url URL]")
+	fmt.Fprintln(w, "  quota-fleet chain list [--status running|completed|stopped|cancelled] [--scope S] [--limit N] [--cursor C] [--awaiting-approval] [--url URL]")
+	fmt.Fprintln(w, "  quota-fleet chain approve <run_id> --seq N [--comment ...] [--url URL]")
+	fmt.Fprintln(w, "  quota-fleet chain reject <run_id> --seq N --comment ... [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet chain show <run_id> [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet chain cancel <run_id> [--reason ...] [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet chain resume <source_run_id> --request-id KEY [--entry-step design_review|review|...] [--on-stale reject|reverify] [--max-rounds N] [--reason ...] [--url URL]")
@@ -147,10 +153,14 @@ func runChainList(args []string, stdout, stderr io.Writer) int {
 	scope := fs.String("scope", "", "scope filter")
 	limit := fs.Int("limit", 0, "page size")
 	cursor := fs.String("cursor", "", "cursor from a previous page")
+	awaiting := fs.Bool("awaiting-approval", false, "only runs waiting for a human approval")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
 	q := url.Values{}
+	if *awaiting {
+		q.Set("awaiting_approval", "true")
+	}
 	if *status != "" {
 		q.Set("status", *status)
 	}
@@ -207,6 +217,27 @@ func runChainCancel(args []string, stdout, stderr io.Writer) int {
 	}
 	body, _ := json.Marshal(map[string]string{"reason": *reason})
 	return newChainClient(*apiURL).do(http.MethodPost, "/chains/"+id+"/cancel", body, stdout, stderr)
+}
+
+// runChainDecide approves or rejects the approval a run waits for (docs/29).
+func runChainDecide(decision string, args []string, stdout, stderr io.Writer) int {
+	fs, apiURL := newChainFlagSet("chain "+decision, stderr)
+	seq := fs.Int("seq", 0, "seq of the pending approval (required)")
+	comment := fs.String("comment", "", "comment (required to reject)")
+	id, ok := chainIDArg(fs, args, stderr)
+	if !ok {
+		return 1
+	}
+	if *seq <= 0 {
+		fmt.Fprintf(stderr, "chain %s failed: --seq is required\n", decision)
+		return 1
+	}
+	if decision == "reject" && strings.TrimSpace(*comment) == "" {
+		fmt.Fprintln(stderr, "chain reject failed: --comment is required")
+		return 1
+	}
+	body, _ := json.Marshal(map[string]any{"seq": *seq, "decision": decision, "comment": *comment})
+	return newChainClient(*apiURL).do(http.MethodPost, "/chains/"+id+"/approval", body, stdout, stderr)
 }
 
 // runChainResume creates a new run from a stopped one (Issue #104). The same

@@ -124,6 +124,11 @@ var InspectColumns = map[string]map[string]string{
 	"chain_decision_resolutions": columnClasses(map[string]string{
 		"default": "stopped_run_id resolved_by_run_id checkpoint_run_id recorded_at",
 	}),
+	"chain_approvals": columnClasses(map[string]string{
+		"default": "run_id seq gate state verdict_hash reviewed_commit requested_at decided_at",
+		"notes":   "comment",
+		"never":   "decided_by",
+	}),
 	"chain_notifications": columnClasses(map[string]string{
 		"default": "run_id revision kind attempts next_attempt_at sent_at created_at",
 		"notes":   "last_error",
@@ -532,7 +537,7 @@ func (q *inspectTx) chain(id string) error {
 		return ErrInspectTargetNotFound
 	}
 	for _, table := range []string{"chain_steps", "chain_artifacts", "chain_publish", "chain_publish_targets",
-		"chain_state_targets", "chain_state_heads", "chain_fix_heads", "chain_notifications"} {
+		"chain_state_targets", "chain_state_heads", "chain_fix_heads", "chain_notifications", "chain_approvals"} {
 		if _, err := q.query(table, []string{"run_id"}, id); err != nil {
 			return err
 		}
