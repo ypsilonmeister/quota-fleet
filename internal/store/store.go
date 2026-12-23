@@ -189,6 +189,11 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("migrate gate_decisions: %w", err)
 	}
 
+	if err := ensureWorktreeSchema(ctx, writeDB); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate worktree allocations: %w", err)
+	}
+
 	if err := ensurePushTokenIDColumn(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate push_subscriptions.token_id: %w", err)
@@ -412,7 +417,13 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 			return err
 		}
 
-		job, err := s.insertJobTx(ctx, conn, changes, p, altPoolsJSON, worktreeSpecJSON, effort, "", 0)
+		// Work on a copy: the transaction may be retried.
+		params := p
+		params.WorktreeAllocationID = ""
+		if err := s.bindExplicitWorkdirTx(ctx, conn, &params); err != nil {
+			return err
+		}
+		job, err := s.insertJobTx(ctx, conn, changes, params, altPoolsJSON, worktreeSpecJSON, effort, "", 0)
 		if err != nil {
 			if isUniqueConstraintError(err) {
 				existing, rerr := queryJobByRequestID(ctx, conn, p.RequestID)
@@ -490,6 +501,11 @@ func (s *Store) insertJobTx(
 		chainSeqArg = chainSeq
 	}
 
+	allocID, err := s.jobAllocationTx(ctx, conn, &p, chainRunID)
+	if err != nil {
+		return nil, err
+	}
+
 	res, err := conn.ExecContext(ctx, `
 		INSERT INTO jobs (
 			request_id, title, status, agent, host, workdir, worktree_spec, target_ref,
@@ -497,21 +513,21 @@ func (s *Store) insertJobTx(
 			claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
 			created_at, updated_at, model, pool, alt_pools, session_id, created_by,
 			selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
-			effort, chain_run_id, chain_seq, on_rate_limit, session_source, session_endpoint, session_account, session_fallback
+			effort, chain_run_id, chain_seq, on_rate_limit, session_source, session_endpoint, session_account, session_fallback, worktree_allocation_id
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?,
 			'', NULL, 0, '', '', NULL,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?, ?, ?
+			?, ?, ?, ?, ?, ?, ?, ?, ?
 		)
 	`,
 		p.RequestID, p.Title, string(status), p.Agent, p.Host, p.Workdir, worktreeSpecJSON, p.TargetRef,
 		p.Instructions, p.AcceptanceCriteria, parentArg,
 		nowStr, nowStr, p.Model, p.Pool, altPoolsJSON, p.SessionID, strings.TrimSpace(p.CreatedBy),
 		p.SelectedAgent, p.SelectedModel, p.SelectedPool, p.SelectionReason, p.SelectionMode,
-		effort, chainRunArg, chainSeqArg, p.OnRateLimit, p.SessionSource, p.SessionEndpoint, p.SessionAccount, p.SessionFallback,
+		effort, chainRunArg, chainSeqArg, p.OnRateLimit, p.SessionSource, p.SessionEndpoint, p.SessionAccount, p.SessionFallback, allocID,
 	)
 	if err != nil {
 		return nil, err
@@ -633,6 +649,13 @@ func (s *Store) claim(ctx context.Context, maxClaimed int, forLaunch bool, skip 
 			return err
 		}
 
+		if forLaunch {
+			// Written before the first command reaches the worker (docs/28).
+			if err := markPrepareStartedTx(ctx, conn, candidateID, nowStr); err != nil {
+				return err
+			}
+		}
+
 		if key != nil && key.branch != "" {
 			if err := acquireWorkspace(ctx, conn, *key, candidateID, token, nowStr); err != nil {
 				return err
@@ -692,6 +715,14 @@ func (s *Store) ClaimByID(ctx context.Context, jobID int64, maxClaimed int) (*Jo
 		if Status(statusStr) != StatusQueued {
 			claimed = nil
 			return nil
+		}
+		// An external worker cannot prepare a managed worktree.
+		var allocID string
+		if err := conn.QueryRowContext(ctx, `SELECT worktree_allocation_id FROM jobs WHERE id = ?`, jobID).Scan(&allocID); err != nil {
+			return err
+		}
+		if allocID != "" {
+			return ErrManagedWorktree
 		}
 		if checked, err := hasJobPreconditions(ctx, conn, jobID); err != nil {
 			return err
@@ -1118,6 +1149,15 @@ func (s *Store) Requeue(ctx context.Context, jobID int64) (*Job, error) {
 			return fmt.Errorf("%w: %w: job %d belongs to chain run %s", ErrConflict, ErrChainManaged, jobID, chainRun.String)
 		}
 
+		var allocState string
+		if err := conn.QueryRowContext(ctx, `SELECT coalesce((SELECT state FROM worktree_allocations w WHERE w.id = jobs.worktree_allocation_id), '')
+			FROM jobs WHERE id = ?`, jobID).Scan(&allocState); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if (prev == StatusFailed || prev == StatusCancelled) && (allocState == WorktreeRemoving || allocState == WorktreeRemoved) {
+			return fmt.Errorf("%w: the managed worktree of job %d is %s", ErrConflict, jobID, allocState)
+		}
+
 		res, err := conn.ExecContext(ctx, `
 			UPDATE jobs
 			SET status = 'queued',
@@ -1182,6 +1222,7 @@ type resetOptions struct {
 	expectedPhase    *string
 	prepareRetry     bool
 	repair           bool
+	reason           string
 	// attemptOutcome, when set, is recorded on the launch_attempts row of the reset claim.
 	attemptOutcome string
 	// session, when set, is written to the job and its attempt row in the reset transaction,
@@ -1268,7 +1309,7 @@ func (s *Store) resetClaim(ctx context.Context, jobID int64, opts resetOptions) 
 		}
 
 		if opts.prepareRetry {
-			if err := recordPreparationFailure(ctx, conn, current, opts.repair, now); err != nil {
+			if err := recordPreparationFailure(ctx, conn, current, opts.repair, opts.reason, s.PrepareRetryEnabled(), now); err != nil {
 				return err
 			}
 		}
@@ -1765,7 +1806,11 @@ const jobColumns = `
 	rate_limit_retries, retry_after, on_rate_limit,
 	usage_start, usage_end,
 	coalesce((SELECT hold_id FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), ''),
-	coalesce((SELECT workdir FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), '')
+	coalesce((SELECT workdir FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), ''),
+	worktree_allocation_id,
+	coalesce((SELECT branch FROM worktree_allocations w WHERE w.id = jobs.worktree_allocation_id), ''),
+	coalesce((SELECT state FROM worktree_allocations w WHERE w.id = jobs.worktree_allocation_id), ''),
+	coalesce((SELECT archive_path FROM worktree_allocations w WHERE w.id = jobs.worktree_allocation_id), '')
 `
 
 func queryJobByID(ctx context.Context, q queryRower, jobID int64) (*Job, error) {
@@ -1815,6 +1860,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&j.RateLimitRetries, &retryAfter, &j.OnRateLimit,
 		&usageStartStr, &usageEndStr,
 		&j.WorkspaceHoldID, &j.LaunchWorkdir,
+		&j.WorktreeAllocationID, &j.AllocationBranch, &j.AllocationState, &j.AllocationArchive,
 	)
 	if err != nil {
 		return nil, err
@@ -2125,7 +2171,7 @@ func encodeWorktreeSpec(spec *WorktreeSpec) (string, error) {
 	if spec == nil {
 		return "", nil
 	}
-	if strings.TrimSpace(spec.RepoPath) == "" && strings.TrimSpace(spec.BaseRef) == "" && strings.TrimSpace(spec.Branch) == "" {
+	if strings.TrimSpace(spec.RepoPath) == "" && strings.TrimSpace(spec.BaseRef) == "" && strings.TrimSpace(spec.Branch) == "" && !spec.Managed {
 		return "", nil
 	}
 	b, err := json.Marshal(spec)

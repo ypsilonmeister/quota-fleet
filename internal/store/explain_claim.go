@@ -66,9 +66,12 @@ func (r explainRead) claim(d *ExplainSubject, j *Job, later bool) error {
 }
 
 func (r explainRead) hostReasons(d *ExplainSubject, dst *[]ExplainReason, j *Job, h HostGateState, later bool) error {
-	var failures int
-	var repair bool
-	err := r.tx.QueryRowContext(r.ctx, "SELECT failures,repair FROM host_gate_preparations WHERE job_id=?", j.ID).Scan(&failures, &repair)
+	var state prepState
+	var prepReason string
+	err := r.tx.QueryRowContext(r.ctx, "SELECT failures,repair,retry_at,reason FROM host_gate_preparations WHERE job_id=?", j.ID).
+		Scan(&state.failures, &state.repair, &state.retryAt, &prepReason)
+	state.managed = j.WorktreeAllocationID != ""
+	failures, repair := state.failures, state.repair
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -79,16 +82,23 @@ func (r explainRead) hostReasons(d *ExplainSubject, dst *[]ExplainReason, j *Job
 		}
 	}
 	e.Attempts, e.Repair = &failures, &repair
-	prep, _ := prepareGateReasonWith(h, failures, repair, r.now, r.prepareRetry)
+	prep, _ := prepareGateReasonWith(h, state, r.now, r.prepareRetry)
 	if prep == "prepare_review" {
 		evidence := e
 		evidence.Source, evidence.ObservedAt = "host_gate_preparations", nil
+		evidence.Classification = prepReason
 		addExplain(dst, "claim", prep, "operator_review", evidence)
 	}
 	backoff := r.prepareRetry && h.BackoffUntil > r.now.Unix()
 	if backoff {
 		evidence := e
 		evidence.ObservedAt, evidence.NotBefore = explainUnix(h.BackoffAt), explainUnix(h.BackoffUntil)
+		addExplain(dst, "claim", "prepare_backoff", "wait_dependency", evidence)
+	}
+	if state.managed && state.retryAt > r.now.Unix() {
+		evidence := e
+		evidence.Source, evidence.ObservedAt, evidence.NotBefore = "host_gate_preparations", nil, explainUnix(state.retryAt)
+		evidence.Classification = prepReason
 		addExplain(dst, "claim", "prepare_backoff", "wait_dependency", evidence)
 	}
 

@@ -204,6 +204,13 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 			return err
 		}
 	}
+	if settled, err := d.settleFixTree(ctx, snap, now); err != nil {
+		return err
+	} else if settled {
+		if snap, err = d.store.LoadChainSnapshot(ctx, runID); err != nil {
+			return err
+		}
+	}
 	decide := func(s store.ChainSnapshot) store.ChainDecision { return chain.Decide(s, now, d.stallAfter) }
 	planned := decide(*snap)
 
@@ -250,6 +257,9 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		if planned.NextStep == store.ChainStepReview || planned.NextStep == store.ChainStepDesignReview {
 			in.ReviewOf = snap.Job
 		}
+		if g := def.ConvergenceGuard; g != nil && planned.NextStep == store.ChainStepReview {
+			in.PrevFindings = chain.PreviousFindings(runID, snap.ReviewHistory, g.UnresolvedStreak)
+		}
 		if snap.StateTarget != nil {
 			in.StatePR = snap.StateTarget.PR
 		}
@@ -261,6 +271,14 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		}
 		if snap.Artifact != nil && (planned.NextStep == store.ChainStepFix || planned.NextStep == store.ChainStepPublish) {
 			in.ReviewedCommit = snap.Artifact.ReviewedCommit
+		}
+		alloc, err := d.store.ChainWorktree(ctx, snap.Run)
+		if err != nil {
+			return err
+		}
+		if alloc != nil {
+			ws := chain.ResolveWorkspace(def, alloc)
+			in.Workspace = &ws
 		}
 		w, reject, err := chain.PlanStep(ctx, d.adm, def, in)
 		if err != nil {
@@ -476,9 +494,35 @@ func chainNotificationMessage(n *store.ChainNotification) string {
 	return fmt.Sprintf("chain run %s: %s", n.RunID, n.Kind)
 }
 
+func writeNonConvergence(message *strings.Builder, limit *store.ChainRoundLimit, title string) {
+	fmt.Fprintf(message, "chain run %s (%q) 停止時点で判断待ち。%s seq %d、ジョブ #%d で非収束を検出し、次の工程は作りませんでした。",
+		limit.RunID, title, limit.Step, limit.Seq, limit.JobID)
+	c := limit.Convergence
+	if c == nil {
+		return
+	}
+	switch c.Rule {
+	case store.ChainRuleUnresolvedStreak:
+		fmt.Fprintf(message, "\n規則 %s: 指摘 %s が %d 回連続で未解消（閾値 %d）。", c.Rule, strings.Join(c.FindingIDs, ", "), c.Observed, c.Threshold)
+		for _, f := range c.Findings {
+			fmt.Fprintf(message, "\n- %s: %s", f.ID, f.Text)
+		}
+		for _, r := range c.Reviews {
+			fmt.Fprintf(message, "\n根拠: seq %d、ジョブ #%d、commit %s", r.Seq, r.JobID, r.Commit)
+		}
+	case store.ChainRuleTreeRepeat:
+		fmt.Fprintf(message, "\n規則 %s（%s）: fix 後の head %s の tree %s がレビュー済み commit と一致。", c.Rule, c.Kind, c.HeadSHA, c.TreeSHA)
+		if m := c.Match; m != nil {
+			fmt.Fprintf(message, "\n一致したレビュー: run %s、seq %d、commit %s", m.RunID, m.Seq, m.Commit)
+		}
+	}
+}
+
 func roundLimitMessage(limit *store.ChainRoundLimit, title string) string {
 	var message strings.Builder
-	if limit.Cause == store.ChainStopFixNoChange {
+	if limit.Cause == store.ChainStopNonConvergence {
+		writeNonConvergence(&message, limit, title)
+	} else if limit.Cause == store.ChainStopFixNoChange {
 		head := "head 未検証、fix の申告による"
 		if limit.FixHeadSource != "" && limit.FixHeadSource != store.ChainFixHeadUnavailable {
 			head = fmt.Sprintf("head %s はレビュー済み commit と同一、%s", limit.FixHeadSHA, limit.FixHeadSource)

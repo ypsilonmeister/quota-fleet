@@ -46,14 +46,21 @@ type ChainRunDTO struct {
 	UpdatedAt         time.Time     `json:"updated_at"`
 	ResumedFromRunID  string        `json:"resumed_from_run_id,omitempty"`
 	ResumedFromSeq    int           `json:"resumed_from_seq,omitempty"`
+	// Worktree is the managed worktree of the run (docs/28); only the ID in lists.
+	Worktree *WorktreeRefDTO `json:"worktree,omitempty"`
 }
 
 func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
 	if r == nil {
 		return nil
 	}
+	var worktree *WorktreeRefDTO
+	if r.WorktreeAllocationID != "" {
+		worktree = &WorktreeRefDTO{ID: r.WorktreeAllocationID}
+	}
 	return &ChainRunDTO{
-		ID: r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
+		Worktree: worktree,
+		ID:       r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
 		DefinitionHash: r.DefinitionHash, DefinitionVersion: r.DefinitionVersion,
 		Status: string(r.Status), Outcome: store.ChainOutcome(r.Status, r.StopReason), CurrentSeq: r.CurrentSeq, Revision: r.Revision, Round: r.Round,
 		MaxRounds: r.MaxRounds, MaxSteps: r.MaxSteps, StopReason: r.StopReason, StopDetail: r.StopDetail,
@@ -177,6 +184,8 @@ type ChainDetailResponse struct {
 	ResumedByRunIDs []string `json:"resumed_by_run_ids,omitempty"`
 	// ModelSelection is set when the server chose any step's model (docs/28).
 	ModelSelection *chain.ModelSelection `json:"model_selection,omitempty"`
+	// ConvergenceChecks are the convergence_guard rule evaluations (Issue #120).
+	ConvergenceChecks []store.ChainConvergenceCheck `json:"convergence_checks,omitempty"`
 }
 
 // ListChainsResponse is returned by GET /chains.
@@ -331,9 +340,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	// Issue #34: every step runs in workspace.workdir, so it is checked once here, before
 	// any run, hold or job is created. It comes after the request_id lookup so a resend of
 	// an existing run keeps its 200 / 409 result (docs/22, review r1).
-	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
-		return
+	if !def.Managed() {
+		if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
+			return
+		}
 	}
 
 	if def.ChangeGuard != nil && store.WorkdirOSForHost(s.cfg, def.Workspace.Host) == store.WorkdirOSWindows {
@@ -396,7 +407,25 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stub := &store.ChainRun{ID: runID, Scope: def.Scope, Owner: owner}
-	first, reject, err := chain.PlanStep(ctx, s.adm, effective, chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0})
+	in := chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0}
+	// The ID, path and branch are decided before the first step is expanded; nothing is
+	// written until CreateChainRun (docs/28).
+	var alloc *store.WorktreeAllocation
+	workspaceKey := store.ChainWorkspaceKey(def.Workspace.Host, def.Workspace.Workdir)
+	if def.Managed() {
+		stateBranch := ""
+		if def.StateTarget != nil {
+			stateBranch = def.StateTarget.Branch
+		}
+		if alloc, err = s.store.PlanWorktree(def.Workspace.Host, def.Workspace.WorktreeSpec, stateBranch); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		ws := chain.ResolveWorkspace(def, alloc)
+		in.Workspace = &ws
+		workspaceKey = store.ChainWorkspaceKey(ws.Host, ws.Workdir)
+	}
+	first, reject, err := chain.PlanStep(ctx, s.adm, effective, in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -415,7 +444,8 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		DefinitionVersion: def.EffectiveVersion(),
 		SelectionJSON:     selectionJSON,
 		PublishRepoID:     repoID,
-		WorkspaceKey:      store.ChainWorkspaceKey(def.Workspace.Host, def.Workspace.Workdir),
+		WorkspaceKey:      workspaceKey,
+		Worktree:          alloc,
 		MaxRounds:         def.MaxRounds,
 		MaxSteps:          def.StepBudget(),
 		RunID:             runID,
@@ -502,6 +532,12 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 		return
 	}
 	out := ChainDetailResponse{Run: toChainRunDTO(run), Steps: []ChainStepDTO{}, Notifications: []ChainNotificationDTO{}, Created: created}
+	if a, err := s.store.ChainWorktree(ctx, run); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if a != nil {
+		out.Run.Worktree = &WorktreeRefDTO{ID: a.ID, Path: a.Path, Branch: a.Branch, State: a.State}
+	}
 	out.Run.ChainDecisionStatus = outcome.ChainDecisionStatus
 	if out.ModelSelection, err = chain.DecodeSelection(run.SelectionJSON); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -557,6 +593,10 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 			}
 		}
 		out.Steps = append(out.Steps, dto)
+	}
+	if out.ConvergenceChecks, err = s.store.ListChainConvergenceChecks(ctx, run.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read convergence checks")
+		return
 	}
 	info, err := s.store.DescribeHostGate(ctx, jobs)
 	if err != nil {

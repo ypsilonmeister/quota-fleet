@@ -14,15 +14,16 @@ class RegisterChainTest(unittest.TestCase):
     def setUp(self):
         self.steps = json.loads(SCRIPT.with_name("chain_v2_template.json").read_text(encoding="utf-8"))
         self.pr_body = self.steps.pop("pr_body_instructions")
+        self.convergence = self.steps.pop("convergence_instructions")
         self.settings = {name: {"agent": "codex"} for name in self.steps if name != "publish"}
 
-    def render(self, *args, expected_code=0):
+    def render(self, *args, expected_code=0, location=("--workdir", "/work")):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "steps.json"
             path.write_text(json.dumps(self.settings), encoding="utf-8")
             result = subprocess.run([
                 sys.executable, str(SCRIPT), ISSUE, "--host", "worker",
-                "--workdir", "/work", "--repo-path", "/repo", "--base-ref", "main",
+                *location, "--repo-path", "/repo", "--base-ref", "main",
                 "--branch", "trial", "--trial", "1", "--step-settings", str(path),
                 "--render-only", *args,
             ], capture_output=True, encoding="utf-8")
@@ -56,6 +57,29 @@ class RegisterChainTest(unittest.TestCase):
         }
         self.assertEqual(self.render().stdout, json.dumps(expected, ensure_ascii=False, indent=2) + "\n")
 
+    def test_convergence_guard(self):
+        plain = self.render().stdout
+        self.assertEqual(self.render("--convergence-guard", "off").stdout, plain)
+        self.assertNotIn("finding_ids", plain)
+        for mode in ("record", "stop"):
+            for args in ((), ("--state-checks", "--base-sha", "a" * 40)):
+                with self.subTest(mode=mode, args=args):
+                    definition = json.loads(self.render("--convergence-guard", mode, *args).stdout)
+                    self.assertEqual(definition["convergence_guard"], {"mode": mode})
+                    self.assertNotIn("convergence_instructions", definition["steps"])
+                    review = definition["steps"]["review"]["instructions"]
+                    for text in (self.convergence["review"], "{{prev_review.finding_ids}}", "## Finding IDs"):
+                        self.assertIn(text, review)
+
+    def test_managed_worktree(self):
+        workspace = json.loads(self.render(location=("--managed-worktree",)).stdout)["workspace"]
+        self.assertNotIn("workdir", workspace)
+        self.assertTrue(workspace["worktree_spec"]["managed"])
+        guarded = self.render("--convergence-guard", "stop", location=("--managed-worktree",))
+        self.assertEqual(json.loads(guarded.stdout)["convergence_guard"], {"mode": "stop"})
+        self.render("--managed-worktree", expected_code=2)
+        self.render(expected_code=2, location=())
+
     def test_pr_body_instructions(self):
         wanted = {
             "implement": ["## 未達・要判断", "<!-- qf-pr-body-head: pending -->", "replace its marker with pending"],
@@ -87,6 +111,9 @@ class RegisterChainTest(unittest.TestCase):
             path.write_text(json.dumps(guard), encoding="utf-8")
             definition = json.loads(self.render("--change-guard", str(path)).stdout)
             self.assertEqual(definition["change_guard"], guard)
+            both = json.loads(self.render("--change-guard", str(path), "--convergence-guard", "stop").stdout)
+            self.assertEqual(both["change_guard"], guard)
+            self.assertEqual(both["convergence_guard"], {"mode": "stop"})
             for name, step in definition["steps"].items():
                 if name == "publish":
                     continue

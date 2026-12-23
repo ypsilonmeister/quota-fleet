@@ -125,6 +125,9 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 	if err := ensureTableColumn(ctx, db, "chain_runs", "selection_json", `ALTER TABLE chain_runs ADD COLUMN selection_json TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
+	if err := migrateChainConvergence(ctx, db); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_jobs_chain_run ON jobs(chain_run_id, chain_seq)`); err != nil {
 		return err
 	}
@@ -158,7 +161,7 @@ const chainRunColumns = `
 	id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 	status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
 	next_check_at, check_failures, created_at, updated_at, publish_repo_id,
-	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key, selection_json
+	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key, selection_json, worktree_allocation_id
 `
 
 const chainStepColumns = `
@@ -177,7 +180,7 @@ func scanChainRun(s rowScanner) (*ChainRun, error) {
 	if err := s.Scan(&r.ID, &r.RequestID, &r.Owner, &r.Title, &r.Scope, &r.DefinitionJSON, &r.DefinitionHash,
 		&r.DefinitionVersion, &status, &r.CurrentSeq, &r.Revision, &r.Round, &r.MaxRounds, &r.MaxSteps,
 		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt, &r.PublishRepoID,
-		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey, &r.StateTargetKey, &r.SelectionJSON); err != nil {
+		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey, &r.StateTargetKey, &r.SelectionJSON, &r.WorktreeAllocationID); err != nil {
 		return nil, err
 	}
 	r.Status = ChainRunStatus(status)
@@ -251,7 +254,7 @@ func queryChainStep(ctx context.Context, q queryRower, runID string, seq int) (*
 	return st, err
 }
 
-const chainArtifactColumns = `job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr, unresolved_findings_json`
+const chainArtifactColumns = `job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr, unresolved_findings_json, finding_ids_json`
 
 func queryChainArtifact(ctx context.Context, q queryRower, jobID int64) (*ChainArtifact, error) {
 	a, err := scanChainArtifact(q.QueryRowContext(ctx, `SELECT `+chainArtifactColumns+` FROM chain_artifacts WHERE job_id = ?`, jobID))
@@ -265,14 +268,18 @@ func scanChainArtifact(row rowScanner) (*ChainArtifact, error) {
 	var (
 		a          ChainArtifact
 		findings   sql.NullString
+		findingIDs sql.NullString
 		capturedAt string
 	)
-	err := row.Scan(&a.JobID, &a.RunID, &a.Seq, &a.Status, &a.Verdict, &a.ReviewedCommit, &a.RawSHA256, &a.Reason, &capturedAt, &a.Repo, &a.PR, &findings)
+	err := row.Scan(&a.JobID, &a.RunID, &a.Seq, &a.Status, &a.Verdict, &a.ReviewedCommit, &a.RawSHA256, &a.Reason, &capturedAt, &a.Repo, &a.PR, &findings, &findingIDs)
 	if err != nil {
 		return nil, err
 	}
 	if findings.Valid && json.Valid([]byte(findings.String)) {
 		a.UnresolvedFindings = json.RawMessage(findings.String)
+	}
+	if findingIDs.Valid && json.Valid([]byte(findingIDs.String)) {
+		a.FindingIDs = json.RawMessage(findingIDs.String)
 	}
 	if a.CapturedAt, err = parseTime(capturedAt); err != nil {
 		return nil, fmt.Errorf("parse captured_at: %w", err)
@@ -330,6 +337,9 @@ func loadChainSnapshot(ctx context.Context, q queryRower, runID string) (*ChainS
 		if err := loadChainFixEvidence(ctx, q, snap); err != nil {
 			return nil, err
 		}
+	}
+	if err := loadChainConvergence(ctx, q, snap); err != nil {
+		return nil, err
 	}
 	if step.Kind == ChainKindPublish {
 		snap.Publish, err = queryChainPublish(ctx, q, run.ID, step.Seq)
@@ -698,6 +708,9 @@ func (s *Store) insertChainStepTx(
 		heldArg any
 	)
 	if w.Hold {
+		if err := conn.QueryRowContext(ctx, `SELECT worktree_allocation_id FROM chain_runs WHERE id = ?`, run.ID).Scan(&p.WorktreeAllocationID); err != nil {
+			return 0, "", err
+		}
 		altJSON, err := encodeAltPools(w.HoldAltPools)
 		if err != nil {
 			return 0, "", fmt.Errorf("%w: encode alt_pools: %v", ErrInvalidInput, err)
@@ -713,6 +726,11 @@ func (s *Store) insertChainStepTx(
 		}, altJSON, string(payloadBytes), run.ID, seq)
 		if err != nil {
 			return 0, "", err
+		}
+		if p.WorktreeAllocationID != "" {
+			if _, err := conn.ExecContext(ctx, `UPDATE held_jobs SET worktree_allocation_id = ? WHERE id = ?`, p.WorktreeAllocationID, heldID); err != nil {
+				return 0, "", err
+			}
 		}
 		heldArg = heldID
 	} else {
@@ -817,9 +835,27 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			return err
 		}
 		nowStr := formatTime(time.Now().UTC())
+		// The allocation row, the run and its first step commit together (docs/28).
+		first := p.First
+		allocID := ""
+		if p.Worktree != nil {
+			alloc := *p.Worktree
+			if err := s.insertAllocationTx(ctx, conn, &alloc); err != nil {
+				return err
+			}
+			allocID = alloc.ID
+		} else {
+			bound := first.Params
+			bound.WorktreeAllocationID = ""
+			if err := s.bindExplicitWorkdirTx(ctx, conn, &bound); err != nil {
+				return err
+			}
+			allocID = bound.WorktreeAllocationID
+		}
+		first.Params.WorktreeAllocationID = allocID
 		run := &ChainRun{ID: runID, Owner: p.Owner, DefinitionVersion: p.DefinitionVersion, DefinitionJSON: p.DefinitionJSON, StateTargetKey: key}
 		if key != "" {
-			if err := verifyStepStateChecks(&ChainSnapshot{Run: run}, p.FirstStep, p.First.Params); err != nil {
+			if err := verifyStepStateChecks(&ChainSnapshot{Run: run}, p.FirstStep, first.Params); err != nil {
 				return err
 			}
 		}
@@ -836,7 +872,12 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			p.DefinitionHash, p.DefinitionVersion, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID, p.WorkspaceKey, key, p.SelectionJSON); err != nil {
 			return classifyChainStateTargetConflict(err)
 		}
-		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, 0, nil, nil, ChainBranchStart, p.First, nowStr); err != nil {
+		if allocID != "" {
+			if _, err := conn.ExecContext(ctx, `UPDATE chain_runs SET worktree_allocation_id = ? WHERE id = ?`, allocID, runID); err != nil {
+				return err
+			}
+		}
+		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, 0, nil, nil, ChainBranchStart, first, nowStr); err != nil {
 			return err
 		}
 		if err := s.fault(ChainFaultCreateAfterStep); err != nil {
@@ -999,6 +1040,17 @@ func (s *Store) AdvanceChain(ctx context.Context, p AdvanceChainParams) (*Advanc
 		run := snap.Run
 		nowStr := formatTime(time.Now().UTC())
 
+		// The checks are the ones evaluated inside this transaction.
+		if decision.Action == ChainActionStop || decision.Action == ChainActionAdvance {
+			effective := decision
+			if decision.Action == ChainActionAdvance && run.CurrentSeq+1 > run.MaxSteps {
+				effective = ChainDecision{Action: ChainActionStop, StopReason: ChainStopStepBudgetExceeded}
+			}
+			if err := insertChainChecksTx(ctx, conn, run.ID, run.CurrentSeq, effective, again.Checks, nowStr); err != nil {
+				return err
+			}
+		}
+
 		switch decision.Action {
 		case ChainActionStop:
 			ok, err := stopChainRunTx(ctx, conn, snap, decision.StopReason, decision.StopDetail, nowStr)
@@ -1006,8 +1058,8 @@ func (s *Store) AdvanceChain(ctx context.Context, p AdvanceChainParams) (*Advanc
 				return err
 			}
 			if !ok {
-				out.Skipped = "run moved on"
-				return nil
+				// Roll back the check rows written above.
+				return fmt.Errorf("%w: run %s moved on during stop", ErrConflict, run.ID)
 			}
 			if err := s.fault(ChainFaultStopAfterWrite); err != nil {
 				return err
@@ -1400,10 +1452,11 @@ func insertChainArtifactTx(ctx context.Context, conn *sql.Conn, jobID int64, art
 		return err
 	}
 	_, err := conn.ExecContext(ctx, `
-		INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr, unresolved_findings_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO chain_artifacts (job_id, run_id, seq, status, verdict, reviewed_commit, raw_sha256, reason, captured_at, repo, pr, unresolved_findings_json, finding_ids_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, jobID, artifact.RunID, artifact.Seq, artifact.Status, artifact.Verdict, artifact.ReviewedCommit,
-		artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR, sql.NullString{String: string(artifact.UnresolvedFindings), Valid: artifact.Status == ChainArtifactCaptured && len(artifact.UnresolvedFindings) > 0})
+		artifact.RawSHA256, truncateBytes(artifact.Reason, maxHeldErrorBytes), formatTime(capturedAt), artifact.Repo, artifact.PR, sql.NullString{String: string(artifact.UnresolvedFindings), Valid: artifact.Status == ChainArtifactCaptured && len(artifact.UnresolvedFindings) > 0},
+		sql.NullString{String: string(artifact.FindingIDs), Valid: artifact.Status == ChainArtifactCaptured && len(artifact.FindingIDs) > 0})
 	return err
 }
 

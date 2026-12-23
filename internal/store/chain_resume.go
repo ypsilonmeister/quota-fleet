@@ -175,6 +175,9 @@ type ChainReportDigest struct {
 	Name   string
 	SHA256 string
 	Size   int64
+	// FindingTable lists the IDs of a review report's "## Finding IDs" section. It is only
+	// used while the job is being completed and is not stored.
+	FindingTable []string `json:"-"`
 	// FixOutcome is what a fix report declared; it survives prepared_json.
 	FixOutcome string `json:",omitempty"`
 }
@@ -292,6 +295,10 @@ type CreateResumedChainRunParams struct {
 	Provenance                ChainResumeProvenance
 	// InheritTarget, when set, is recorded as the new run's frozen publish target (seq 0).
 	InheritTarget *ChainPublishTarget
+	// WorktreeAllocationID / WorktreeGeneration are the source run's managed worktree as
+	// observed before the worker was touched; the commit re-checks them (docs/28).
+	WorktreeAllocationID string
+	WorktreeGeneration   int64
 }
 
 // CreateResumedChainRun creates the resumed run, its provenance, the inherited target and
@@ -367,6 +374,21 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 			return resumeConflict("workspace_changed", "chain activity in this workspace changed during verification; send the request again")
 		}
 
+		if src.WorktreeAllocationID != p.WorktreeAllocationID {
+			return resumeConflict("workspace_changed", "the managed worktree of the source run changed; send the request again")
+		}
+		if p.WorktreeAllocationID != "" {
+			alloc, err := queryAllocation(ctx, conn, p.WorktreeAllocationID)
+			if err != nil {
+				return err
+			}
+			if err := alloc.ResumeConflict(); err != nil {
+				return err
+			}
+			if alloc.Generation != p.WorktreeGeneration {
+				return resumeConflict("workspace_changed", "the managed worktree changed during verification; send the request again")
+			}
+		}
 		key, err := chainStateTargetKey(p.DefinitionVersion, p.DefinitionJSON)
 		if err != nil {
 			return err
@@ -385,6 +407,11 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 			p.DefinitionHash, p.DefinitionVersion, p.InitialRound, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID,
 			src.ID, p.Provenance.SourceStoppedSeq, p.ResumeRequestHash, p.WorkspaceKey, key, p.SelectionJSON); err != nil {
 			return classifyChainStateTargetConflict(err)
+		}
+		if p.WorktreeAllocationID != "" {
+			if _, err := conn.ExecContext(ctx, `UPDATE chain_runs SET worktree_allocation_id = ? WHERE id = ?`, p.WorktreeAllocationID, p.RunID); err != nil {
+				return err
+			}
 		}
 
 		pv := p.Provenance

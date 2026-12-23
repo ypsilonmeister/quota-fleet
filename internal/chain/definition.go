@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -91,9 +92,26 @@ type Workspace struct {
 	WorktreeSpec *store.WorktreeSpec `json:"worktree_spec,omitempty"`
 }
 
+// Convergence guard modes and limits (Issue #120).
+const (
+	ConvergenceRecord       = "record"
+	ConvergenceStop         = "stop"
+	DefaultUnresolvedStreak = 2
+	minUnresolvedStreak     = 2
+	maxUnresolvedStreak     = 10
+)
+
+// ConvergenceGuard stops (or only records) a review/fix loop that does not converge.
+type ConvergenceGuard struct {
+	Mode             string `json:"mode"`
+	UnresolvedStreak int    `json:"unresolved_streak"`
+}
+
 // Definition is the POST /chains body (docs/22 §3.1).
 type Definition struct {
-	ReuseVerdictOnSameHead bool `json:"reuse_verdict_on_same_head,omitempty"`
+	// ConvergenceGuard is optional; omitted it leaves the canonical form unchanged.
+	ConvergenceGuard       *ConvergenceGuard `json:"convergence_guard,omitempty"`
+	ReuseVerdictOnSameHead bool              `json:"reuse_verdict_on_same_head,omitempty"`
 	// StopOnUnchangedFix (v2) stops a run for a decision when a fix left the head unchanged.
 	StopOnUnchangedFix bool      `json:"stop_on_unchanged_fix,omitempty"`
 	Version            int       `json:"definition_version,omitempty"`
@@ -150,13 +168,14 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 	}
 	// Check the action object before normalization so even empty job fields are rejected.
 	var wire struct {
-		Version json.RawMessage            `json:"definition_version"`
-		Target  json.RawMessage            `json:"state_target"`
-		Reuse   json.RawMessage            `json:"reuse_verdict_on_same_head"`
-		StopFix json.RawMessage            `json:"stop_on_unchanged_fix"`
-		Repo    json.RawMessage            `json:"publish_repo"`
-		Steps   map[string]json.RawMessage `json:"steps"`
-		Guard   json.RawMessage            `json:"change_guard"`
+		Version  json.RawMessage            `json:"definition_version"`
+		Target   json.RawMessage            `json:"state_target"`
+		Reuse    json.RawMessage            `json:"reuse_verdict_on_same_head"`
+		StopFix  json.RawMessage            `json:"stop_on_unchanged_fix"`
+		Repo     json.RawMessage            `json:"publish_repo"`
+		Converge json.RawMessage            `json:"convergence_guard"`
+		Steps    map[string]json.RawMessage `json:"steps"`
+		Guard    json.RawMessage            `json:"change_guard"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, ErrInvalidDefinition
@@ -253,10 +272,39 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 			return nil, fmt.Errorf("%w: state_target must be an object", ErrInvalidDefinition)
 		}
 	}
+	if len(wire.Converge) != 0 {
+		if err := validateConvergenceGuard(&d, raw, wire.Converge); err != nil {
+			return nil, fmt.Errorf("%w: convergence_guard: %v", ErrInvalidDefinition, err)
+		}
+	}
 	if err := d.normalize(maxRoundsCap); err != nil {
 		return nil, err
 	}
 	return &d, nil
+}
+
+func validateConvergenceGuard(d *Definition, raw, guard []byte) error {
+	if d.Version != 2 || !d.StopOnUnchangedFix {
+		return errors.New("requires v2 and stop_on_unchanged_fix: true")
+	}
+	if err := statecheck.RejectDuplicateKeys(raw); err != nil {
+		return err
+	}
+	fields, err := decodeStrictObject(guard, []string{"mode", "unresolved_streak"})
+	if err != nil || d.ConvergenceGuard == nil {
+		return fmt.Errorf("must be an object with mode and optional unresolved_streak: %v", err)
+	}
+	g := d.ConvergenceGuard
+	if g.Mode != ConvergenceRecord && g.Mode != ConvergenceStop {
+		return errors.New(`mode must be "record" or "stop"`)
+	}
+	v, ok := fields["unresolved_streak"]
+	if !ok {
+		g.UnresolvedStreak = DefaultUnresolvedStreak
+	} else if string(bytes.TrimSpace(v)) == "null" || g.UnresolvedStreak < minUnresolvedStreak || g.UnresolvedStreak > maxUnresolvedStreak {
+		return fmt.Errorf("unresolved_streak must be between %d and %d", minUnresolvedStreak, maxUnresolvedStreak)
+	}
+	return nil
 }
 
 // JobSteps lists the job templates required by the selected start and version.
@@ -318,7 +366,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		ws.RepoPath = strings.TrimSpace(ws.RepoPath)
 		ws.BaseRef = strings.TrimSpace(ws.BaseRef)
 		ws.Branch = strings.TrimSpace(ws.Branch)
-		if ws.RepoPath == "" && ws.BaseRef == "" && ws.Branch == "" {
+		if ws.RepoPath == "" && ws.BaseRef == "" && ws.Branch == "" && !ws.Managed {
 			d.Workspace.WorktreeSpec = nil
 		}
 	}
@@ -326,7 +374,17 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	// resolved per job by the adapter (WorkdirRoot/job-<id>), so worktree_spec alone would
 	// give each step its own worktree; the shared workdir is therefore required, and
 	// worktree_spec only says how to create it the first time (later steps reuse it).
-	if d.Workspace.Workdir == "" {
+	if d.Managed() {
+		ws := d.Workspace.WorktreeSpec
+		switch {
+		case d.Workspace.Workdir != "":
+			return fmt.Errorf("%w: workspace.workdir must be empty with worktree_spec.managed", ErrInvalidDefinition)
+		case d.Workspace.Host == "":
+			return fmt.Errorf("%w: workspace.host is required with worktree_spec.managed", ErrInvalidDefinition)
+		case !path.IsAbs(ws.RepoPath):
+			return fmt.Errorf("%w: worktree_spec.repo_path must be an absolute path with managed", ErrInvalidDefinition)
+		}
+	} else if d.Workspace.Workdir == "" {
 		if d.Workspace.WorktreeSpec != nil {
 			return fmt.Errorf("%w: workspace.workdir is required with workspace.worktree_spec (without it each step would get its own worktree)", ErrInvalidDefinition)
 		}
@@ -378,7 +436,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		for _, field := range []struct{ name, text string }{
 			{"title", t.Title}, {"instructions", t.Instructions}, {"acceptance_criteria", t.AcceptanceCriteria},
 		} {
-			if _, err := Expand(field.text, placeholderVars(name, d.Version, d.StateTarget != nil)); err != nil {
+			if _, err := Expand(field.text, placeholderVars(name, d.Version, d.StateTarget != nil, d.ConvergenceGuard != nil, d.Managed())); err != nil {
 				return fmt.Errorf("%w: steps.%s.%s: %v", ErrInvalidDefinition, name, field.name, err)
 			}
 		}
@@ -489,8 +547,11 @@ func allowedVars(step string) []string {
 	return vars
 }
 
-func placeholderVars(step string, version int, stateTarget bool) map[string]string {
+func placeholderVars(step string, version int, stateTarget, guard, managed bool) map[string]string {
 	out := map[string]string{}
+	if managed {
+		out["workspace.workdir"], out["workspace.branch"] = "x", "x"
+	}
 	if stateTarget && version != 2 {
 		switch step {
 		case store.ChainStepImplement:
@@ -511,6 +572,11 @@ func placeholderVars(step string, version int, stateTarget bool) map[string]stri
 			out["prev_review.verdict"] = "x"
 			out["prev_review.unresolved_findings"] = "x"
 			out["prev_review.reviewed_commit"] = "x"
+			if guard {
+				for _, v := range findingVarNames {
+					out[v] = "x"
+				}
+			}
 			fallthrough
 		case store.ChainStepFix:
 			if step == store.ChainStepFix && stateTarget {
@@ -558,9 +624,36 @@ type StepInput struct {
 	PublishPR      int
 	PrevRound      int
 	PrevReview     *store.ChainArtifact
+	// PrevFindings carries the previous review's finding IDs (guarded runs only).
+	PrevFindings *PrevFindings
 	// StatePR is the saved state target PR number (v1 runs with state_target).
 	StatePR    int
 	LatestHead string
+	// Workspace is the resolved workspace of a run with a managed worktree.
+	Workspace *EffectiveWorkspace
+}
+
+// Managed reports whether the fleet allocates the run's worktree (docs/28).
+func (d *Definition) Managed() bool {
+	return d.Workspace.WorktreeSpec != nil && d.Workspace.WorktreeSpec.Managed
+}
+
+// EffectiveWorkspace is where the steps of one run work.
+type EffectiveWorkspace struct {
+	Host, Workdir, Branch, AllocationID string
+}
+
+// ResolveWorkspace returns the workspace of a run: its managed worktree when it has one,
+// otherwise what the definition says.
+func ResolveWorkspace(d *Definition, alloc *store.WorktreeAllocation) EffectiveWorkspace {
+	if alloc != nil {
+		return EffectiveWorkspace{Host: alloc.Host, Workdir: alloc.Path, Branch: alloc.Branch, AllocationID: alloc.ID}
+	}
+	ws := EffectiveWorkspace{Host: d.Workspace.Host, Workdir: d.Workspace.Workdir}
+	if wt := d.Workspace.WorktreeSpec; wt != nil {
+		ws.Branch = strings.TrimSpace(wt.Branch)
+	}
+	return ws
 }
 
 // BuildStepParams expands the step template into job parameters. RequestID and ParentID
@@ -597,6 +690,9 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 				}
 				vars["prev_review.reviewed_commit"] = in.PrevReview.ReviewedCommit
 			}
+			if d.ConvergenceGuard != nil {
+				in.PrevFindings.addVars(vars)
+			}
 			fallthrough
 		case store.ChainStepFix:
 			if in.Step == store.ChainStepFix && d.StateTarget != nil {
@@ -605,6 +701,23 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 			}
 			vars["publish.repo"] = d.PublishRepo
 			vars["publish.pr"] = strconv.Itoa(in.PublishPR)
+		}
+	}
+	workdir := d.Workspace.Workdir
+	if in.Workspace != nil {
+		workdir = in.Workspace.Workdir
+	}
+	if d.Managed() {
+		branch := ""
+		if in.Workspace != nil {
+			branch = in.Workspace.Branch
+		}
+		if workdir == "" { // a dry run allocates nothing
+			workdir, branch = "<allocated>", "<allocated>"
+		}
+		vars["workspace.workdir"], vars["workspace.branch"] = workdir, branch
+		if in.Workspace == nil {
+			workdir = ""
 		}
 	}
 	switch in.Step {
@@ -681,7 +794,7 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		Pool:               t.Pool,
 		AltPools:           append([]string(nil), t.AltPools...),
 		Host:               d.Workspace.Host,
-		Workdir:            d.Workspace.Workdir,
+		Workdir:            workdir,
 		WorktreeSpec:       wt,
 		TargetRef:          t.TargetRef,
 		Instructions:       instr,

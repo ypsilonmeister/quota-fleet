@@ -39,6 +39,7 @@ func TestChainModelSelectionAPI(t *testing.T) {
 		p := quota.PoolSnapshot{WeeklyRemainingPercent: remaining, WeeklyResetAt: &reset, MeasuredAt: now}
 		return &quota.Snapshot{MeasuredAt: now, Pools: map[string]quota.PoolSnapshot{"claude": p, "codex": p}}, nil
 	}
+	cfg.Hosts = map[string]config.HostConfig{"h1": {OS: "linux", Transport: "local", WorkdirRoot: "/srv/wt"}}
 	_, st, ts := newTestServer(t, Options{Config: cfg, Tokens: tokens, Pools: pools, SnapshotLoader: load,
 		Now:           func() time.Time { return now },
 		PublishGrants: &fakeGrants{repos: map[string]string{"owner/repo": "repo-node"}}})
@@ -115,6 +116,24 @@ func TestChainModelSelectionAPI(t *testing.T) {
 	stored, err := st.GetChainRun(context.Background(), plain.Run.ID)
 	if err != nil || stored.SelectionJSON != "" {
 		t.Fatalf("selection_json: %q %v", stored.SelectionJSON, err)
+	}
+
+	// A managed worktree gets the selected model and keeps both on the run.
+	managed := body("managed")
+	managed["workspace"] = map[string]any{"host": "h1", "worktree_spec": map[string]any{"repo_path": "/srv/repo", "managed": true}}
+	remaining = 80
+	wt := post(managed, http.StatusCreated)
+	if wt.Run.Worktree == nil || wt.ModelSelection == nil {
+		t.Fatalf("managed: %+v %+v", wt.Run.Worktree, wt.ModelSelection)
+	}
+	wtRun, err := st.GetChainRun(context.Background(), wt.Run.ID)
+	if err != nil || wtRun.WorktreeAllocationID != wt.Run.Worktree.ID || wtRun.SelectionJSON == "" {
+		t.Fatalf("managed run: %+v %v", wtRun, err)
+	}
+	wtJob, err := st.GetJob(context.Background(), *wt.Steps[0].JobID)
+	if err != nil || wtJob.Model != wt.ModelSelection.Steps[0].Model || wtJob.Workdir != wt.Run.Worktree.Path ||
+		wtJob.WorktreeAllocationID != wt.Run.Worktree.ID {
+		t.Fatalf("managed job: %+v %v", wtJob, err)
 	}
 
 	// Switching off: the existing run is still answered, a new open definition is not.

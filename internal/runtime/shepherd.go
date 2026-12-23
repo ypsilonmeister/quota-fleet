@@ -386,6 +386,7 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 					}
 					artifact.Reason = fmt.Sprintf("artifact could not be read after %d attempts: %v", count, capErr)
 				}
+				dropUnlistedFindingIDs(artifact, reports)
 				s.clearCaptureFailure(job.ID)
 				// Check B catches what the acceptance commands changed and the
 				// commits the artifacts report.
