@@ -53,6 +53,7 @@ def main():
     parser.add_argument("--base-sha", help="verified base commit for --state-checks when the worker repository is remote")
     parser.add_argument("--change-guard", type=Path, metavar="FILE",
                         help="JSON object bounding what the chain may change (docs/28-change-guard.md)")
+    parser.add_argument("--project", help="project for quota attribution and caps (docs/29)")
     parser.add_argument("--render-only", action="store_true")
     args = parser.parse_args()
 
@@ -167,6 +168,8 @@ def main():
         definition["workspace"]["worktree_spec"]["managed"] = True
     if args.state_checks:
         definition["state_target"] = {"repo": repo, "branch": args.branch}
+    if args.project:
+        definition["project"] = args.project
     if args.change_guard:
         try:
             guard = json.loads(args.change_guard.read_text(encoding="utf-8"))

@@ -110,6 +110,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		targetRef    string
 		model        string
 		pool         string
+		project      string
 		draft        bool
 		direct       bool
 		apiURL       string
@@ -132,6 +133,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&model, "model", "", "model name")
 	fs.StringVar(&pool, "pool", "", "quota pool name")
 	fs.BoolVar(&draft, "draft", false, "create job in draft status")
+	fs.StringVar(&project, "project", "", "project the quota consumption is attributed to (inherited from --parent)")
 
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -167,6 +169,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		AcceptanceCriteria: acceptance,
 		Model:              model,
 		Pool:               pool,
+		Project:            project,
 	}
 	if parentID > 0 {
 		p := parentID
@@ -213,6 +216,24 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// docs/29: same rules as POST /jobs for an explicit and an inherited project.
+	if params.Project != "" {
+		declared := false
+		if localCfg != nil {
+			_, declared = localCfg.Projects[params.Project]
+		}
+		if !declared {
+			if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
+				fmt.Fprintf(stderr, "job create failed: unknown project %q (declare it in projects)\n", params.Project)
+				return 1
+			}
+		}
+	} else if params.ParentID != nil {
+		if parent, gerr := st.GetJob(ctx, *params.ParentID); gerr == nil {
+			params.Project = parent.Project
+		}
+	}
+
 	fmt.Fprintln(stderr, "WARNING: --direct writes to the local SQLite store and bypasses the Quota Gate and Selector")
 	job, created, err := st.CreateJob(ctx, params)
 	if err != nil {
@@ -235,7 +256,7 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		Agent: params.Agent, Host: params.Host, Workdir: params.Workdir,
 		TargetRef: params.TargetRef, Instructions: params.Instructions,
 		AcceptanceCriteria: params.AcceptanceCriteria, ParentID: params.ParentID,
-		Model: params.Model, Pool: params.Pool,
+		Model: params.Model, Pool: params.Pool, Project: params.Project,
 	})
 	if err != nil {
 		return err
@@ -726,6 +747,9 @@ func printJobDetails(w io.Writer, j *store.Job) {
 	}
 	if j.Pool != "" {
 		fmt.Fprintf(w, "pool:        %s\n", j.Pool)
+	}
+	if j.Project != "" {
+		fmt.Fprintf(w, "project:     %s\n", j.Project)
 	}
 	if len(j.AltPools) > 0 {
 		fmt.Fprintf(w, "alt_pools:   %s\n", strings.Join(j.AltPools, ", "))

@@ -215,6 +215,7 @@ func Select(in Input) Result {
 		anyUnmeas bool
 
 		exhaustedIdx   = -1
+		budgetIdx      = -1
 		coolingCount   int
 		evaluatedPools []string
 		seenEvalPool   = map[string]struct{}{}
@@ -255,6 +256,15 @@ func Select(in Input) Result {
 			notes = append(notes, excluded[len(notes)]+", excluded")
 			if exhaustedIdx < 0 {
 				exhaustedIdx = i
+			}
+		case quota.PoolBudget:
+			// Kept like an exhausted pool so the Gate holds it, instead of abstaining
+			// into a default outside the role's row (docs/29).
+			noteOf[i] = len(notes)
+			excluded[len(notes)] = fmt.Sprintf("%s: project_budget(used=%.1f%%, cap=%g%%)", c.Pool, ev.Budget.Used, ev.Budget.Cap)
+			notes = append(notes, excluded[len(notes)]+", excluded")
+			if budgetIdx < 0 {
+				budgetIdx = i
 			}
 		case quota.PoolUnmeasured:
 			anyUnmeas = true
@@ -307,11 +317,11 @@ func Select(in Input) Result {
 			EvaluatedPools: evaluatedPools,
 		}
 	}
-	if lightReview {
+	if lightReview && budgetIdx < 0 {
 		return Result{ReviewBlocked: true, Reason: fmt.Sprintf("%s; no available light review candidate; %s", head, strings.Join(notes, ", ")), EvaluatedPools: evaluatedPools}
 	}
 
-	if allUnmeas || coolingCount > 0 && exhaustedIdx < 0 {
+	if allUnmeas || coolingCount > 0 && exhaustedIdx < 0 && budgetIdx < 0 {
 		if coolingCount > 0 {
 			return Result{Abstain: true, Reason: fmt.Sprintf("%s; no selectable pool; %s", head, strings.Join(notes, ", ")), EvaluatedPools: evaluatedPools}
 		}
@@ -332,7 +342,10 @@ func Select(in Input) Result {
 	// are adopted only when nothing else exists (the Gate bypasses them).
 	ki := 0
 	adopt := "kept for the Gate to judge (it holds exhausted pools)"
-	if exhaustedIdx >= 0 {
+	if budgetIdx >= 0 {
+		ki = budgetIdx
+		adopt = "kept for the Gate to judge (it holds project_budget pools)"
+	} else if exhaustedIdx >= 0 {
 		ki = exhaustedIdx
 	}
 	c := cands[ki]
@@ -340,6 +353,9 @@ func Select(in Input) Result {
 	why := "all candidate pools exhausted"
 	if anyUnmeas {
 		why = "all candidate pools exhausted or unmeasured"
+	}
+	if budgetIdx >= 0 {
+		why = "no candidate pool is available (project_budget)"
 	}
 	return Result{
 		Candidate:      in.complete(c),

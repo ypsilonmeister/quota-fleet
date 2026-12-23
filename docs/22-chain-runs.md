@@ -94,6 +94,10 @@ codex の `exec resume` は `--model` がないとセッションのモデルで
 - `agent.launch` の4フィールド形式は、段階4までの旧バイナリでは不正（`LaunchRecordInvalid`）として扱われ、その attempt のセッションと起動時モデルは信用されず消去される。ロールバック時の注意。
 - 既知の制限: 同じパスのまま中身（ログイン先）だけを入れ替えたアカウントは検出しない（CLI の拒否と fallback に任せる）。endpoint 不一致の fresh が ID を回収できなければ古い `session_id` / `session_endpoint` が残り、次の attempt も fresh になる。サンプラーは、主会話を開く前（起動から約2秒）に中断された attempt と、10 分を超えて会話を開く CLI の cand を持たない。comm が同じまま argv の先頭2つにコマンド名を持たない形から持つ形へ exec するラッパーはサンプラーに見落とされる。
 
+### プロジェクト（Issue #110）
+
+定義のトップレベル `project` は全ジョブ工程に適用します。工程別の指定はありません。resume は元 run の値を引き継ぎます。上限に達した次工程は `project_budget` で hold され、run は `running` のままです（[29-project-budget.md](29-project-budget.md)）。
+
 ## 3. 工程キーと予約接頭辞
 
 - 工程のジョブ・保持の `request_id` は `chain:<run_id>:<seq>`。分岐名や round を含めないので、同じ seq に 2 つの工程はできない（`chain_steps` の主キー `(run_id, seq)` と `request_id` の UNIQUE）。

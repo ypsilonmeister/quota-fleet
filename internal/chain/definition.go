@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/changeguard"
+	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
@@ -106,6 +107,8 @@ type Definition struct {
 	StateTarget *StateTarget `json:"state_target,omitempty"`
 	// ChangeGuard bounds every job step (docs/28-change-guard.md).
 	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
+	// Project attributes every job step's consumption (docs/29).
+	Project string `json:"project,omitempty"`
 }
 
 // Step returns the template for a step name.
@@ -268,6 +271,9 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	d.Title = strings.TrimSpace(d.Title)
 	d.Scope = strings.TrimSpace(d.Scope)
 	d.Start = strings.TrimSpace(d.Start)
+	if d.Project != "" && !config.ValidProjectName(d.Project) {
+		return fmt.Errorf("%w: invalid project %q", ErrInvalidDefinition, d.Project)
+	}
 	if d.RequestID == "" {
 		return fmt.Errorf("%w: request_id must not be empty", ErrInvalidDefinition)
 	}
@@ -724,6 +730,7 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		Preconditions:      preconditions,
 		PreconditionBy:     preconditionBy,
 		ChangeGuard:        d.ChangeGuard,
+		Project:            d.Project,
 	}, nil
 }
 

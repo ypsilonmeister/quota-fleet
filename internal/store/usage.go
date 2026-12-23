@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -73,11 +75,18 @@ func (s *Store) RecordUsageStart(ctx context.Context, job *Job, m *UsageMeasurem
 		if err := verifyHostClaim(ctx, conn, job); err != nil {
 			return err
 		}
-		_, err := conn.ExecContext(ctx,
+		res, err := conn.ExecContext(ctx,
 			`UPDATE jobs SET usage_start = ?, usage_end = '' WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
 			string(raw), job.ID, job.ClaimedBy,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			// An orphan ledger row would distort the attribution of other attempts.
+			return cmp.Or(err, fmt.Errorf("%w: job %d is no longer claimed", ErrConflict, job.ID))
+		}
+		return s.openUsageAttemptTx(ctx, conn, job, cp, string(raw))
 	})
 	if err != nil {
 		return err
@@ -103,11 +112,17 @@ func (s *Store) RecordUsageEnd(ctx context.Context, job *Job, m *UsageMeasuremen
 		if err := verifyHostClaim(ctx, conn, job); err != nil {
 			return err
 		}
-		_, err := conn.ExecContext(ctx,
+		res, err := conn.ExecContext(ctx,
 			`UPDATE jobs SET usage_end = ? WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
 			string(raw), job.ID, job.ClaimedBy,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return cmp.Or(err, fmt.Errorf("%w: job %d is no longer claimed", ErrConflict, job.ID))
+		}
+		return s.closeUsageAttemptTx(ctx, conn, job, cp, string(raw))
 	})
 	if err != nil {
 		return err

@@ -179,6 +179,9 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 				return err
 			}
 		}
+		if err := MatchProject(job.Project, params); err != nil {
+			return err
+		}
 		// Preconditions gate the launch, so an adopted job must carry exactly the hold's.
 		if err := matchJobPreconditions(ctx, conn, job.ID, params); err != nil {
 			return err

@@ -131,6 +131,9 @@ type Job struct {
 	// Effort is the per-job reasoning effort (docs/21). Empty means the agent's default.
 	Effort string
 
+	// Project is what the job's quota consumption is attributed to (docs/29).
+	Project string
+
 	// ChainRunID / ChainSeq identify the chain run step this job belongs to (docs/22).
 	// Empty / 0 for jobs outside a chain run.
 	ChainRunID string
@@ -260,6 +263,9 @@ type CreateJobParams struct {
 
 	// ChangeGuard bounds what the job may change (docs/28-change-guard.md).
 	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
+
+	// Project is what the job's quota consumption is attributed to (docs/29).
+	Project string `json:"project,omitempty"`
 }
 
 // CompleteResult holds the outcome of Complete.

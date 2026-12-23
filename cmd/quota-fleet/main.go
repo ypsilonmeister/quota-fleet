@@ -43,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runJob(args[1:], stdout, stderr)
 	case "gate":
 		return runGate(args[1:], stdout, stderr)
+	case "projects":
+		return runProjects(args[1:], stdout, stderr)
 	case "usage":
 		return runUsage(args[1:], stdout, stderr)
 	case "agents":
@@ -77,6 +79,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet job <create|list|get|cancel|requeue> [options]")
 	fmt.Fprintln(w, "  quota-fleet gate <check|decisions|held|release> [options]")
 	fmt.Fprintln(w, "  quota-fleet usage validate [options]")
+	fmt.Fprintln(w, "  quota-fleet projects [--json] [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet agents [check|events] [options]")
 	fmt.Fprintln(w, "  quota-fleet chain <create|list|show|cancel> [options]")
 	fmt.Fprintln(w, "  quota-fleet worktree <list|show|cleanup|forget> [options]")

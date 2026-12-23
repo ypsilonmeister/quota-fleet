@@ -13,6 +13,8 @@ import (
 // EvalOptions controls gate evaluation timing, staleness threshold, format, and pool metadata.
 type EvalOptions struct {
 	Cooldowns map[string]CooldownState
+	// Budgets are the pools in which the request's project reached its cap.
+	Budgets map[string]BudgetState
 	// PreserveCooldown keeps saved cooldowns effective until recovery is persisted.
 	PreserveCooldown bool
 	// Now is the evaluation timestamp. Defaults to time.Now().UTC() when zero.
@@ -72,6 +74,22 @@ func IsStale(measuredAt, now time.Time, staleAfter time.Duration) bool {
 // When opts.Format is "v1", it applies the strict Schema v1 priority rules (§3.4 ranks 1..11).
 // Otherwise it preserves the exact legacy behavior (§3.6).
 func EvaluatePool(pool string, snap *Snapshot, opts EvalOptions) PoolEvaluation {
+	ev := evaluatePoolCooldown(pool, snap, opts)
+	b, ok := opts.Budgets[ev.Pool]
+	if !ok || !b.ResetAt.After(opts.effectiveNow()) {
+		return ev
+	}
+	ev.Budget = &b
+	if ev.Status != PoolExhausted && ev.Status != PoolCooldown {
+		ev.Status = PoolBudget
+		ev.BlockedBy = BlockedByBudget
+		ev.Reason = b.Reason()
+		ev.Detail, ev.PoolError, ev.Unmeasured = "", "", false
+	}
+	return ev
+}
+
+func evaluatePoolCooldown(pool string, snap *Snapshot, opts EvalOptions) PoolEvaluation {
 	var ev PoolEvaluation
 	if opts.effectiveFormat() == FormatV1 {
 		ev = evaluatePoolV1(pool, snap, opts)
@@ -420,7 +438,7 @@ func evaluateGateLegacy(primaryPool string, altPools []string, snap *Snapshot, o
 			healthy = append(healthy, ev)
 		case PoolUnmeasured:
 			unmeasured = append(unmeasured, ev)
-		case PoolExhausted, PoolCooldown:
+		case PoolExhausted, PoolCooldown, PoolBudget:
 			exhausted = append(exhausted, ev)
 		default:
 			unknowns = append(unknowns, ev)
@@ -451,7 +469,7 @@ func evaluateGateLegacy(primaryPool string, altPools []string, snap *Snapshot, o
 		if len(unknowns) == 0 {
 			break
 		}
-		if ev.Status == PoolCooldown {
+		if ev.Status == PoolCooldown || ev.Status == PoolBudget {
 			res.Decision = DecisionWouldHold
 			res.BlockedBy = ev.BlockedBy
 			res.Reason = ev.Reason
@@ -471,7 +489,7 @@ func evaluateGateLegacy(primaryPool string, altPools []string, snap *Snapshot, o
 	res.Decision = DecisionWouldHold
 	if len(exhausted) > 0 {
 		res.BlockedBy = exhausted[0].BlockedBy
-		if exhausted[0].Status == PoolCooldown {
+		if exhausted[0].Status == PoolCooldown || exhausted[0].Status == PoolBudget {
 			res.Reason = exhausted[0].Reason
 		}
 	}
@@ -626,7 +644,7 @@ func evaluateGateV1(primaryPool string, altPools []string, snap *Snapshot, opts 
 			healthy = append(healthy, ev)
 		case PoolUnmeasured:
 			unmeasured = append(unmeasured, ev)
-		case PoolExhausted, PoolCooldown:
+		case PoolExhausted, PoolCooldown, PoolBudget:
 			exhausted = append(exhausted, ev)
 		default:
 			unknowns = append(unknowns, ev)
@@ -672,7 +690,7 @@ func evaluateGateV1(primaryPool string, altPools []string, snap *Snapshot, opts 
 	res.Decision = DecisionWouldHold
 	if len(exhausted) > 0 {
 		res.BlockedBy = exhausted[0].BlockedBy
-		if exhausted[0].Status == PoolCooldown {
+		if exhausted[0].Status == PoolCooldown || exhausted[0].Status == PoolBudget {
 			res.Reason = exhausted[0].Reason
 		}
 	}
@@ -776,7 +794,7 @@ func EvaluateFromFile(usageFile, primaryPool string, altPools []string, opts Eva
 	snap, err := LoadUsageFileWithFormat(usageFile, format)
 	if err != nil {
 		eval := EvaluateGate(primaryPool, altPools, nil, opts)
-		if !eval.Bypassed && eval.BlockedBy != "cooldown" {
+		if !eval.Bypassed && !eval.LocallyBlocked() {
 			eval.Decision = DecisionUnknown
 			if format == FormatV1 {
 				eval.Reason = ReasonSnapshotError
@@ -816,7 +834,7 @@ func ShouldHoldOnEnforce(eval GateEvaluation) bool {
 		return false
 	}
 	for _, p := range eval.Pools {
-		if p.Status == PoolExhausted || p.Status == PoolCooldown {
+		if p.Status == PoolExhausted || p.Status == PoolCooldown || p.Status == PoolBudget {
 			continue
 		}
 		if p.Status == PoolUnknown && (p.Reason == ReasonStale || p.Reason == ReasonShortWindowMissing) {
@@ -851,9 +869,48 @@ func CompareLegacyWithV1(primaryPool string, altPools []string, snap *Snapshot, 
 	return diffs
 }
 
+// LocallyBlocked reports a verdict that comes from fleet state (cooldown, project budget)
+// rather than the usage snapshot, so a snapshot read error must not replace it.
+func (eval GateEvaluation) LocallyBlocked() bool {
+	return eval.BlockedBy == "cooldown" || eval.BlockedBy == BlockedByBudget
+}
+
+// EvaluateWithBudgets runs eval with the project budgets applied according to mode: enforce
+// applies them, shadow keeps the verdict and only notes what they would have changed.
+func EvaluateWithBudgets(mode string, budgets map[string]BudgetState, opts EvalOptions, eval func(EvalOptions) GateEvaluation) GateEvaluation {
+	opts.Budgets = nil
+	if mode == config.ProjectBudgetEnforce {
+		opts.Budgets = budgets
+	}
+	res := eval(opts)
+	if mode != config.ProjectBudgetShadow || len(budgets) == 0 {
+		return res
+	}
+	opts.Budgets = budgets
+	shadow := eval(opts)
+	const prefix = "project_budget_shadow: "
+	switch {
+	case ShouldHoldOnEnforce(shadow) && !ShouldHoldOnEnforce(res):
+		res.BudgetShadow = prefix + "would_hold " + budgetReasons(shadow)
+	case !ShouldHoldOnEnforce(shadow) && shadow.SelectedPool != res.SelectedPool:
+		res.BudgetShadow = prefix + "would_select=" + shadow.SelectedPool + " " + budgetReasons(shadow)
+	}
+	return res
+}
+
+func budgetReasons(eval GateEvaluation) string {
+	var out []string
+	for _, p := range eval.Pools {
+		if p.Budget != nil {
+			out = append(out, p.Budget.Reason())
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
 // FormatHoldReason builds a concise machine- and human-readable hold reason from eval.
 func FormatHoldReason(eval GateEvaluation) string {
-	if eval.BlockedBy == "cooldown" {
+	if eval.LocallyBlocked() {
 		return eval.Reason
 	}
 	if eval.Decision == DecisionWouldHold {
@@ -878,6 +935,13 @@ func FormatHoldReason(eval GateEvaluation) string {
 // FormatDecisionReason formats the reason stored on gate_decisions rows so diagnostic detail
 // (e.g. format_mismatch, snapshot_stale, pool_stale, sanitized collector error) is preserved.
 func FormatDecisionReason(eval GateEvaluation) string {
+	if note := eval.BudgetShadow; note != "" {
+		eval.BudgetShadow = ""
+		if reason := FormatDecisionReason(eval); reason != "" {
+			return reason + "; " + note
+		}
+		return note
+	}
 	if eval.Reason == "" {
 		return ""
 	}

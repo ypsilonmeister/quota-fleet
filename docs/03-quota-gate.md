@@ -57,6 +57,12 @@ A periodic gatekeeper (15 minutes in the reference deployment):
 - A failed release stays held, records `last_error`, and is reported once —
   the same error is never reported twice.
 
+## Project budgets
+
+`quota.project_budget` caps a project's share of a pool's weekly window. A candidate pool over the
+cap is unusable for that project (`blocked_by=project_budget`), like a cooling one. See
+[29-project-budget.md](29-project-budget.md).
+
 ## Reactive pool cooldown
 
 Enable cooldown per fleet with `quota.cooldown.enabled: true`. For a setup

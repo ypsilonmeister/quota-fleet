@@ -32,7 +32,7 @@ var InspectColumns = map[string]map[string]string{
 		"evaluation": "result_text last_error",
 		"parsed":     "usage_start usage_end",
 		"match":      "claimed_by session_id workdir worktree_spec session_account session_endpoint",
-		"never":      "created_by",
+		"never":      "created_by project",
 	}),
 	"held_jobs": columnClasses(map[string]string{
 		"default": "id status pool alt_pools released_job_id released_pool released_at cancelled_at created_at updated_at " +
@@ -158,6 +158,7 @@ var InspectColumns = map[string]map[string]string{
 		"claim_token code reason generation failures observed_at next_attempt_at waiting_since waiting_generation " +
 		"checking_since reported_key"}),
 	"job_precondition_evidence": columnClasses(map[string]string{"never": "job_id generation evidence_json"}),
+	"usage_attempts":            columnClasses(map[string]string{"never": "job_id claim_nonce project pool started_at ended_at start_json end_json"}),
 	"job_change_guards":         columnClasses(map[string]string{"never": "job_id guard_json base_sha repo_root recorded_at"}),
 	"chain_change_bases": columnClasses(map[string]string{"never": "run_id base_sha repo_root source_job_id " +
 		"inherited_from_run_id recorded_at"}),

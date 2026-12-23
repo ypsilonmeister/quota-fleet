@@ -190,6 +190,11 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("migrate worktree allocations: %w", err)
 	}
 
+	if err := ensureProjectBudgetSchema(ctx, writeDB); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate project budgets: %w", err)
+	}
+
 	if err := ensurePushTokenIDColumn(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate push_subscriptions.token_id: %w", err)
@@ -509,21 +514,21 @@ func (s *Store) insertJobTx(
 			claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
 			created_at, updated_at, model, pool, alt_pools, session_id, created_by,
 			selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
-			effort, chain_run_id, chain_seq, on_rate_limit, session_source, session_endpoint, session_account, session_fallback, worktree_allocation_id
+			effort, chain_run_id, chain_seq, on_rate_limit, session_source, session_endpoint, session_account, session_fallback, worktree_allocation_id, project
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?,
 			'', NULL, 0, '', '', NULL,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?, ?, ?, ?
+			?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 		)
 	`,
 		p.RequestID, p.Title, string(status), p.Agent, p.Host, p.Workdir, worktreeSpecJSON, p.TargetRef,
 		p.Instructions, p.AcceptanceCriteria, parentArg,
 		nowStr, nowStr, p.Model, p.Pool, altPoolsJSON, p.SessionID, strings.TrimSpace(p.CreatedBy),
 		p.SelectedAgent, p.SelectedModel, p.SelectedPool, p.SelectionReason, p.SelectionMode,
-		effort, chainRunArg, chainSeqArg, p.OnRateLimit, p.SessionSource, p.SessionEndpoint, p.SessionAccount, p.SessionFallback, allocID,
+		effort, chainRunArg, chainSeqArg, p.OnRateLimit, p.SessionSource, p.SessionEndpoint, p.SessionAccount, p.SessionFallback, allocID, p.Project,
 	)
 	if err != nil {
 		return nil, err
@@ -1786,7 +1791,8 @@ const jobColumns = `
 	worktree_allocation_id,
 	coalesce((SELECT branch FROM worktree_allocations w WHERE w.id = jobs.worktree_allocation_id), ''),
 	coalesce((SELECT state FROM worktree_allocations w WHERE w.id = jobs.worktree_allocation_id), ''),
-	coalesce((SELECT archive_path FROM worktree_allocations w WHERE w.id = jobs.worktree_allocation_id), '')
+	coalesce((SELECT archive_path FROM worktree_allocations w WHERE w.id = jobs.worktree_allocation_id), ''),
+	project
 `
 
 func queryJobByID(ctx context.Context, q queryRower, jobID int64) (*Job, error) {
@@ -1837,6 +1843,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&usageStartStr, &usageEndStr,
 		&j.WorkspaceHoldID, &j.LaunchWorkdir,
 		&j.WorktreeAllocationID, &j.AllocationBranch, &j.AllocationState, &j.AllocationArchive,
+		&j.Project,
 	)
 	if err != nil {
 		return nil, err

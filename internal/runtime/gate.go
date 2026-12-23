@@ -160,6 +160,7 @@ func (g *GateChecker) CheckOnce(ctx context.Context) error {
 		cursor       string
 		paceLoad     map[string]int
 		paceLoadRead bool
+		budgets      *store.ProjectBudgets
 		seenIDs      = make(map[string]struct{})
 	)
 	if g.store.CooldownsEnabled() {
@@ -175,6 +176,17 @@ func (g *GateChecker) CheckOnce(ctx context.Context) error {
 			return err
 		}
 		defer g.NotifyLauncher()
+	}
+
+	if g.store.ProjectBudgetMode() == config.ProjectBudgetEnforce {
+		// A window reset frees queued jobs without any event, so wake the launcher.
+		defer g.NotifyLauncher()
+	}
+	if g.store.ProjectBudgetMode() != config.ProjectBudgetOff {
+		var err error
+		if budgets, err = g.store.ProjectBudgets(ctx, g.now()); err != nil {
+			return fmt.Errorf("project budgets: %w", err)
+		}
 	}
 
 	for {
@@ -198,7 +210,7 @@ func (g *GateChecker) CheckOnce(ctx context.Context) error {
 			// Periodic snapshot skip is scoped to Schema v1 (§4.2.C); Legacy periodic sweeps
 			// always load the snapshot once when any held job exists so unmeasured-primary
 			// releases keep recording gate_decisions.measured_at and snapshot-error bypass warnings.
-			skipSnap := g.usageFormat == config.UsageFormatV1 && g.shouldSkipSnapshotForHeld(held)
+			skipSnap := g.usageFormat == config.UsageFormatV1 && g.shouldSkipSnapshotForHeld(held, budgets)
 			if !skipSnap {
 				if !snapRead {
 					snap, snapErr = g.loadSnapshot()
@@ -210,7 +222,7 @@ func (g *GateChecker) CheckOnce(ctx context.Context) error {
 				paceLoad = g.readPaceLoad(ctx)
 				paceLoadRead = true
 			}
-			res, _ := g.tryReleaseHeld(ctx, held, heldSnap, heldSnapErr, true, paceLoad)
+			res, _ := g.tryReleaseHeld(ctx, held, heldSnap, heldSnapErr, true, paceLoad, budgets)
 			if res != nil && res.Released {
 				g.clearWarn(held.ID)
 			}
@@ -242,25 +254,39 @@ func (g *GateChecker) ReleaseByID(ctx context.Context, heldID string) (*ReleaseR
 		snap    *quota.Snapshot
 		snapErr error
 	)
-	if !g.shouldSkipSnapshotForHeld(held) {
+	var budgets *store.ProjectBudgets
+	if g.store.ProjectBudgetMode() != config.ProjectBudgetOff {
+		if budgets, err = g.store.ProjectBudgets(ctx, g.now()); err != nil {
+			return nil, fmt.Errorf("project budgets: %w", err)
+		}
+	}
+	if !g.shouldSkipSnapshotForHeld(held, budgets) {
 		snap, snapErr = g.loadSnapshot()
 	}
 	var paceLoad map[string]int
 	if g.pace.ShadowEnabled() && snap != nil && snapErr == nil {
 		paceLoad = g.readPaceLoad(ctx)
 	}
-	res, relErr := g.tryReleaseHeld(ctx, held, snap, snapErr, false, paceLoad)
+	res, relErr := g.tryReleaseHeld(ctx, held, snap, snapErr, false, paceLoad, budgets)
 	if res != nil && res.Released {
 		g.clearWarn(held.ID)
 	}
 	return res, relErr
 }
 
-func (g *GateChecker) shouldSkipSnapshotForHeld(held *store.HeldJob) bool {
+func (g *GateChecker) shouldSkipSnapshotForHeld(held *store.HeldJob, budgets *store.ProjectBudgets) bool {
 	if held == nil {
 		return true
 	}
 	primary := strings.TrimSpace(held.Pool)
+	// An unmeasured primary over its budget needs the snapshot to judge a measured alt.
+	if _, over := budgets.Reached(held.Payload.Project)[primary]; over && g.isUnmeasured(primary) && g.store.ProjectBudgetMode() == config.ProjectBudgetEnforce {
+		for _, alt := range held.AltPools {
+			if p, ok := g.pools[strings.TrimSpace(alt)]; ok && !p.Unmeasured {
+				return false
+			}
+		}
+	}
 	if g.store.CooldownsEnabled() && g.isUnmeasured(primary) {
 		if _, enabled := g.store.CooldownPolicy(primary); enabled {
 			for _, alt := range held.AltPools {
@@ -334,6 +360,7 @@ func (g *GateChecker) tryReleaseHeld(
 	snapErr error,
 	periodic bool,
 	paceLoad map[string]int,
+	budgets *store.ProjectBudgets,
 ) (*ReleaseResult, error) {
 	opts := (quota.EvalOptions{
 		Now:        g.now(),
@@ -348,8 +375,14 @@ func (g *GateChecker) tryReleaseHeld(
 		return nil, err
 	}
 
-	eval := quota.EvaluateGate(held.Pool, held.AltPools, snap, opts)
-	if snapErr != nil && eval.BlockedBy != "cooldown" {
+	reached := budgets.Reached(held.Payload.Project)
+	eval := quota.EvaluateWithBudgets(g.store.ProjectBudgetMode(), reached, opts, func(o quota.EvalOptions) quota.GateEvaluation {
+		return quota.EvaluateGate(held.Pool, held.AltPools, snap, o)
+	})
+	if g.store.ProjectBudgetMode() == config.ProjectBudgetEnforce {
+		opts.Budgets = reached // the pace ranking below judges the same pools
+	}
+	if snapErr != nil && !eval.LocallyBlocked() {
 		if !eval.Bypassed {
 			if g.usageFormat == config.UsageFormatV1 {
 				if eval.Reason != quota.ReasonPoolNotConfigured && eval.Reason != quota.ReasonNoCandidatePools {
@@ -549,6 +582,9 @@ func formatNotReleasableReason(eval quota.GateEvaluation, staleAfter time.Durati
 					return fmt.Sprintf("pool %s is in cooldown until %s (remaining %s); clear cooldown to force release", p.Pool, p.Cooldown.ActiveUntil.Format(time.RFC3339Nano), p.Cooldown.ActiveUntil.Sub(eval.DecidedAt).Round(time.Second))
 				}
 			}
+		}
+		if eval.BlockedBy == quota.BlockedByBudget {
+			return eval.Reason
 		}
 		if eval.BlockedBy != "" {
 			return fmt.Sprintf("all candidate pools exhausted (blocked_by=%s)", eval.BlockedBy)
