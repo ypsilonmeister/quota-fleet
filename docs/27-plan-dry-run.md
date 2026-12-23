@@ -40,7 +40,7 @@ All other `POST` routes in quota-fleet require `register`, `worker`, or `operate
 - **`execution_seconds`**: `end - claimed_at`, where `end` is `jobs.completed_at` (set once by `completeTx`, never overwritten by `MarkDelivered`), falling back for pre-migration rows only to a valid `usage_end.MeasuredAt` matching the claim nonce. `jobs.updated_at` is never used.
 - **`queue_wait_seconds`**: `claimed_at - queued_at`, where `queued_at` is the earliest `signal_outbox` row for the job with `event='queued' AND src IN ('create', 'promote')`. This covers both direct `queued` jobs (including children whose parent was already `done`) and promoted waiting children.
 - **Sample threshold**: `>= 3` returns `status: "ok"` with `min`/`p25`/`median`/`p75`/`max`; `1..2` returns `insufficient_history` with `null` stats; `0` returns `unmeasurable`.
-- **`usage_consumption` (#108)**: uses `store.ComputeUsageDelta`, respects per-window skip reasons, and conservatively excludes any job whose wide interval `[min(claimed_at, usage_start), max(completed_at, usage_end)]` overlaps another job on the same pool. Status is `ok` only when at least 3 non-overlapping comparable samples exist for a window.
+- **`usage_consumption` (#108)**: uses the same overlap detection and sample selection as `GET /usage/consumption` ([docs/29](29-usage-consumption.md)). A job is left out if it was retried or its delta is not comparable (both counted in `non_comparable_count`), or if it overlaps another job on the same pool (`overlap_excluded_count`). Windows whose remaining value did not change are not samples. Status is `ok` only when at least 3 comparable samples exist for a window.
 
 ## Input Validation & Errors
 

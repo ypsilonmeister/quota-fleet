@@ -150,7 +150,8 @@ var InspectColumns = map[string]map[string]string{
 		"default": "job_id expires_at created_at updated_at",
 		"match":   "claim_token holder",
 	}),
-	"meta": columnClasses(map[string]string{"match": "key value", "never": "updated_at"}),
+	"usage_intervals": columnClasses(map[string]string{"never": "job_id claim_nonce pool started_at ended_at"}),
+	"meta":            columnClasses(map[string]string{"match": "key value", "never": "updated_at"}),
 
 	// Paths, the repository and the endpoint of managed worktrees are not collected.
 	"worktree_allocations": columnClasses(map[string]string{"never": "id host endpoint_json root path repo_path branch " +

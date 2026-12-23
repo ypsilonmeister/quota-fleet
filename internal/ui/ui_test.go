@@ -23,6 +23,7 @@ func TestUIShellRoutesReturn200WithStrictCSP(t *testing.T) {
 		"/ui/gate/decisions",
 		"/ui/deliveries",
 		"/ui/agents",
+		"/ui/usage",
 	}
 
 	for _, path := range routes {

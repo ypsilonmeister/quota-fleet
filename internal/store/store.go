@@ -160,6 +160,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate jobs.completed_at: %w", err)
 	}
+	if _, err := writeDB.ExecContext(ctx, usageIntervalSchemaSQL); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate usage intervals: %w", err)
+	}
 	if _, err := writeDB.ExecContext(ctx, stateCheckSchemaSQL); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate state checks: %w", err)
