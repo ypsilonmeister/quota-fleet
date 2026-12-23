@@ -132,6 +132,7 @@ type Config struct {
 	Selector            SelectorConfig         `yaml:"selector"`
 	Chains              ChainsConfig           `yaml:"chains"`
 	StateChecks         StateChecksConfig      `yaml:"state_checks"`
+	Worktrees           WorktreesConfig        `yaml:"worktrees"`
 }
 
 // Chain run defaults (docs/22).
@@ -891,6 +892,9 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if err := c.Worktrees.validate(); err != nil {
+		errs = append(errs, err)
+	}
 	if err := c.validateCooldown(); err != nil {
 		errs = append(errs, err)
 	}

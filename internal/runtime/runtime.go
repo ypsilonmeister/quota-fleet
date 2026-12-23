@@ -68,6 +68,8 @@ type Runtime struct {
 	AgentChecker *AgentVersionChecker
 	ModelProber  *AgentModelProber
 	ChainDriver  *ChainDriver
+	// Worktrees is nil when the adapter cannot reach workers (docs/28).
+	Worktrees *WorktreeJanitor
 
 	hostChecker *hostChecker
 	recorder    *snapshotRecorder
@@ -288,8 +290,14 @@ func New(opts Options) (*Runtime, error) {
 		recorder = newSnapshotRecorder(opts, logger)
 	}
 
+	var janitor *WorktreeJanitor
+	if cleaner, ok := opts.Adapter.(adapter.WorktreeCleaner); ok {
+		janitor = NewWorktreeJanitor(opts.Store, cleaner, opts.Config, notifier, logger)
+	}
+
 	return &Runtime{
 		recorder:     recorder,
+		Worktrees:    janitor,
 		hostChecker:  checker,
 		Dispatcher:   dispatcher,
 		Launcher:     launcher,
@@ -337,6 +345,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 			name string
 			fn   func(context.Context) error
 		}{"chain-driver", r.ChainDriver.Run})
+	}
+	if r.Worktrees != nil {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"worktree-janitor", r.Worktrees.Run})
 	}
 	if r.GateChecker != nil && r.GateChecker.Enabled() {
 		components = append(components, struct {

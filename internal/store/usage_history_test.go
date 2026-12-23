@@ -30,7 +30,7 @@ func historyStore(t *testing.T, path string, enabled bool) *Store {
 	return st
 }
 
-func queryStrings(t *testing.T, st *Store, q string) []string {
+func historyStrings(t *testing.T, st *Store, q string) []string {
 	t.Helper()
 	rows, err := st.writeDB.Query(q)
 	if err != nil {
@@ -122,7 +122,7 @@ func TestCooldownEvents(t *testing.T) {
 
 	want := []string{"triggered//1", "extended//1", "cleared/manual/0",
 		"triggered//1", "cleared/success/0", "triggered//1", "cleared/snapshot_recovered/0"}
-	if got := queryStrings(t, st, cooldownEventSummary); !slices.Equal(got, want) {
+	if got := historyStrings(t, st, cooldownEventSummary); !slices.Equal(got, want) {
 		t.Fatalf("events = %v, want %v", got, want)
 	}
 }
@@ -135,7 +135,7 @@ func TestCooldownEventsDisabledThenReconciled(t *testing.T) {
 	if err := off.ReconcileCooldownEvents(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if got := queryStrings(t, off, cooldownEventSummary); len(got) != 0 {
+	if got := historyStrings(t, off, cooldownEventSummary); len(got) != 0 {
 		t.Fatalf("disabled history wrote %v", got)
 	}
 
@@ -145,7 +145,7 @@ func TestCooldownEventsDisabledThenReconciled(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, want := queryStrings(t, on, cooldownEventSummary), []string{"observed//1"}; !slices.Equal(got, want) {
+	if got, want := historyStrings(t, on, cooldownEventSummary), []string{"observed//1"}; !slices.Equal(got, want) {
 		t.Fatalf("events = %v, want %v", got, want)
 	}
 	if _, err := off.ClearCooldown(ctx, "p"); err != nil {
@@ -156,7 +156,7 @@ func TestCooldownEventsDisabledThenReconciled(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, want := queryStrings(t, on, cooldownEventSummary), []string{"observed//1", "observed/manual/0"}; !slices.Equal(got, want) {
+	if got, want := historyStrings(t, on, cooldownEventSummary), []string{"observed//1", "observed/manual/0"}; !slices.Equal(got, want) {
 		t.Fatalf("events = %v, want %v", got, want)
 	}
 }
@@ -203,10 +203,10 @@ func TestPruneHistoryBoundaries(t *testing.T) {
 	if err := st.PruneHistory(ctx, cutoff); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := queryStrings(t, st, `SELECT CAST(id AS TEXT) FROM usage_snapshot_history ORDER BY id`), []string{"3", "4", "5"}; !slices.Equal(got, want) {
+	if got, want := historyStrings(t, st, `SELECT CAST(id AS TEXT) FROM usage_snapshot_history ORDER BY id`), []string{"3", "4", "5"}; !slices.Equal(got, want) {
 		t.Errorf("snapshot rows = %v, want %v", got, want)
 	}
-	got := queryStrings(t, st, `SELECT pool || '/' || consecutive_hits FROM cooldown_events ORDER BY id`)
+	got := historyStrings(t, st, `SELECT pool || '/' || consecutive_hits FROM cooldown_events ORDER BY id`)
 	if want := []string{"open/2", "new/1"}; !slices.Equal(got, want) {
 		t.Errorf("cooldown events = %v, want %v", got, want)
 	}

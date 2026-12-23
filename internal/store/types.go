@@ -66,10 +66,20 @@ type WorktreeSpec struct {
 	RepoPath string `json:"repo_path"`
 	BaseRef  string `json:"base_ref,omitempty"`
 	Branch   string `json:"branch,omitempty"`
+	// Managed lets the fleet allocate and own the worktree (docs/28).
+	Managed bool `json:"managed,omitempty"`
 }
 
 // Job represents a single row in the jobs table.
 type Job struct {
+	// WorktreeAllocationID is set for a job of a managed worktree (docs/28). Branch, state
+	// and archive path are read together with the job; Allocation is set at launch time.
+	WorktreeAllocationID string              `json:"-"`
+	AllocationBranch     string              `json:"-"`
+	AllocationState      string              `json:"-"`
+	AllocationArchive    string              `json:"-"`
+	Allocation           *WorktreeAllocation `json:"-"`
+
 	LaunchTracked      bool   `json:"-"`
 	WorkspaceHoldID    string `json:"-"`
 	LaunchWorkdir      string `json:"-"`
@@ -244,6 +254,9 @@ type CreateJobParams struct {
 	StateChecks  statecheck.List `json:"state_checks,omitempty"`
 	StateCheckBy string          `json:"state_check_by,omitempty"`
 
+	// WorktreeAllocationID carries the allocation of a held or chain job. It is never
+	// taken from an API request.
+	WorktreeAllocationID string `json:"worktree_allocation_id,omitempty"`
 	// Preconditions are judged right before the CLI is launched (docs/28).
 	// PreconditionBy is the token name that registered them.
 	Preconditions  statecheck.Preconditions `json:"preconditions,omitempty"`

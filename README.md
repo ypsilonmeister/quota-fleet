@@ -726,6 +726,7 @@ the missing control plane around them.
 - `docs/29-simulate.md` — replay input history (`quota.history`) for the planned `quota-fleet simulate`
 - `docs/28-change-guard.md` — `change_guard`: allowed/forbidden paths and change-size limits checked against a saved base commit
 - `docs/23-usage-snapshot.md` — Schema v1 usage snapshot contract, validation CLI, and atomic deployment
+- `docs/28-managed-worktrees.md` — fleet-allocated git worktrees (`worktree_spec.managed`) and their cleanup (off by default)
 
 ## License
 

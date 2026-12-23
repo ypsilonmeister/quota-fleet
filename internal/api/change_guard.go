@@ -77,11 +77,8 @@ func (s *Server) resumeGuardBase(ctx context.Context, w http.ResponseWriter, def
 // verifyResumeChangeGuard judges the changes before a resume that starts at review, which
 // would otherwise spend a reviewer on a violation. A fix is left to its own completion.
 func (s *Server) verifyResumeChangeGuard(ctx context.Context, w http.ResponseWriter, fa adapter.FileAccess, def *chain.Definition,
-	base *store.ChangeBase, prHead string) bool {
-	branch := ""
-	if ws := def.Workspace.WorktreeSpec; ws != nil {
-		branch = ws.Branch
-	}
+	base *store.ChangeBase, branch, prHead string) bool {
+	// branch is the run's resolved one: a managed worktree's branch is not in the definition.
 	if branch == "" && def.StateTarget != nil {
 		branch = def.StateTarget.Branch
 	}
