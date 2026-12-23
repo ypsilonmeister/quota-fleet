@@ -65,6 +65,8 @@ type Runtime struct {
 	AgentChecker *AgentVersionChecker
 	ModelProber  *AgentModelProber
 	ChainDriver  *ChainDriver
+	// ReviewOutcomes is nil unless chains.outcomes is enabled.
+	ReviewOutcomes *ReviewOutcomeChecker
 
 	hostChecker *hostChecker
 	notifyCh    chan struct{}
@@ -291,6 +293,8 @@ func New(opts Options) (*Runtime, error) {
 		ChainDriver:  chainDriver,
 		notifyCh:     notifyCh,
 		logger:       logger,
+
+		ReviewOutcomes: NewReviewOutcomeChecker(opts.Config, opts.Store, opts.Now, logger),
 	}, nil
 }
 
@@ -327,6 +331,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 			name string
 			fn   func(context.Context) error
 		}{"chain-driver", r.ChainDriver.Run})
+	}
+	if r.ReviewOutcomes != nil {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"review-outcomes", r.ReviewOutcomes.Run})
 	}
 	if r.GateChecker != nil && r.GateChecker.Enabled() {
 		components = append(components, struct {

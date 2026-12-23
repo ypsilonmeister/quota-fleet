@@ -156,7 +156,12 @@ var InspectColumns = map[string]map[string]string{
 	"job_change_guards":         columnClasses(map[string]string{"never": "job_id guard_json base_sha repo_root recorded_at"}),
 	"chain_change_bases": columnClasses(map[string]string{"never": "run_id base_sha repo_root source_job_id " +
 		"inherited_from_run_id recorded_at"}),
-	"change_guard_results": columnClasses(map[string]string{"never": "job_id claim_token passed evidence_json checked_at"}),
+	"pr_outcomes": columnClasses(map[string]string{
+		"default": "pr repo state head_sha decided_at observed_at next_check_at failures last_error",
+		"never":   "repo_id",
+	}),
+	"review_outcome_changes": columnClasses(map[string]string{"default": "job_id change_after"}),
+	"change_guard_results":   columnClasses(map[string]string{"never": "job_id claim_token passed evidence_json checked_at"}),
 }
 
 func columnClasses(groups map[string]string) map[string]string {

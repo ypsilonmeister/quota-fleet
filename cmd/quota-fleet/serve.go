@@ -256,6 +256,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		Agents:           cfg.AllAgents(),
 		Config:           cfg,
 		GateReleaser:     gateReleaserAdapter{checker: rt.GateChecker},
+		ReviewOutcomesEnabled: cfg.Chains.Outcomes.Enabled,
 		Chains: api.ChainOptions{
 			MaxRoundsCap:     cfg.Chains.EffectiveMaxRoundsCap(),
 			DriverStaleAfter: 3 * cfg.EffectiveChainSweepInterval(),

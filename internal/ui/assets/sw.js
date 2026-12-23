@@ -27,7 +27,7 @@ const SHELL_ASSETS = [
 
 // isShellPage mirrors the page routes of the UI handler (embed.go).
 function isShellPage(pathname) {
-  return ["/ui/", "/ui/jobs", "/ui/gate/held", "/ui/gate/decisions", "/ui/deliveries", "/ui/agents"]
+  return ["/ui/", "/ui/jobs", "/ui/gate/held", "/ui/gate/decisions", "/ui/deliveries", "/ui/agents", "/ui/review-outcomes"]
     .includes(pathname) || /^\/ui\/(jobs|chains)\/[^/]+$/.test(pathname);
 }
 

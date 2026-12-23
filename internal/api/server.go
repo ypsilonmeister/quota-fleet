@@ -109,6 +109,9 @@ type Options struct {
 	Now func() time.Time
 	// SnapshotLoader optionally overrides loading usage snapshots from QuotaUsageFile in tests.
 	SnapshotLoader func() (*quota.Snapshot, error)
+	// ReviewOutcomesEnabled reports chains.outcomes.enabled in GET /review-outcomes
+	// (docs/29). Stored results are served either way.
+	ReviewOutcomesEnabled bool
 	// Chains configures the chain run endpoints (docs/22).
 	Chains ChainOptions
 	// PRReader reads pull requests (read only) for POST /chains/{id}/resume. Without it a
@@ -212,6 +215,8 @@ type Server struct {
 	workdirAccess    adapter.WorkdirFileAccessProvider
 	jobLogs          jobLogReads
 
+	reviewOutcomesEnabled bool
+
 	explainAutoRelease     func() string
 	planAfterFirstReadHook func() // test-only hook invoked after planTx pins its first read
 }
@@ -293,6 +298,8 @@ func NewServer(st *store.Store, opts Options) *Server {
 		reviewGateEnabled: opts.ReviewGateEnabled,
 		reviewJudge:       opts.ReviewJudge,
 
+		reviewOutcomesEnabled: opts.ReviewOutcomesEnabled,
+
 		store:            st,
 		instanceID:       opts.InstanceID,
 		maxClaimed:       maxClaimed,
@@ -364,6 +371,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /chains", s.requireScope(config.ScopeRegister, s.handleCreateChain))
 	mux.HandleFunc("GET /chains", s.requireScope(config.ScopeRead, s.handleListChains))
 	mux.HandleFunc("GET /chains/{id}", s.requireScope(config.ScopeRead, s.handleGetChain))
+	mux.HandleFunc("GET /review-outcomes", s.requireScope(config.ScopeRead, s.handleReviewOutcomes))
 	// operate, or the token that registered the run (checked in the handler, docs/22 §9).
 	mux.HandleFunc("POST /chains/{id}/cancel", s.handleCancelChain)
 	// operate, or the token that registered the run, plus register+publish (Issue #104).

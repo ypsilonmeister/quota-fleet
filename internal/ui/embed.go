@@ -140,6 +140,7 @@ func NewHandler() http.Handler {
 	mux.HandleFunc("GET /ui/gate/decisions", serveShell)
 	mux.HandleFunc("GET /ui/deliveries", serveShell)
 	mux.HandleFunc("GET /ui/agents", serveShell)
+	mux.HandleFunc("GET /ui/review-outcomes", serveShell)
 
 	// The service worker is served from /ui/ rather than /ui/assets/ because its path
 	// limits its scope, and it has to cover the UI pages.

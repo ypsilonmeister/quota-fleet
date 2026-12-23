@@ -268,7 +268,8 @@ func TestUIServiceWorkerCacheWithNode(t *testing.T) {
 	}
 	// The worker's page routes must be exactly those the handler serves the shell for.
 	pages := []string{"/ui/", "/ui/jobs", "/ui/jobs/new", "/ui/jobs/42", "/ui/chains/example-run", "/ui/gate/held",
-		"/ui/gate/decisions", "/ui/deliveries", "/ui/agents"}
+		"/ui/gate/decisions", "/ui/deliveries", "/ui/agents",
+		"/ui/review-outcomes"}
 	for _, path := range pages {
 		if rec := get(t, path); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), indexHTML) {
 			t.Fatalf("GET %s does not serve the shell (status %d)", path, rec.Code)
@@ -414,7 +415,7 @@ async function main() {
   // whether the network is up or not.
   const api = ["/jobs", "/jobs?status=queued", "/jobs/1", "/status", "/meta", "/deliveries",
     "/gate/held", "/gate/decisions", "/agents", "/agents/events", "/events", "/mcp", "/mcp/", "/", "/ui",
-    "/push/vapid-public-key", "/push/subscriptions"];
+    "/push/vapid-public-key", "/push/subscriptions", "/review-outcomes"];
   for (const offline of [false, true]) {
     const x = load({ offline, caches: [CACHE] });
     // Even a matching cache entry must not be used.

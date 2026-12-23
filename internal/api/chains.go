@@ -174,6 +174,8 @@ type ChainDetailResponse struct {
 	ResumeProvenance *store.ChainResumeProvenance `json:"resume_provenance,omitempty"`
 	// ResumedByRunIDs lists the runs created from this run by a resume.
 	ResumedByRunIDs []string `json:"resumed_by_run_ids,omitempty"`
+	// PROutcome is the last observed state of the run's pull request (docs/29).
+	PROutcome *PROutcomeDTO `json:"pr_outcome,omitempty"`
 }
 
 // ListChainsResponse is returned by GET /chains.
@@ -470,6 +472,10 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 			writeError(w, http.StatusInternalServerError, "could not read resume provenance")
 			return
 		}
+	}
+	if out.PROutcome, err = s.chainPROutcome(ctx, run.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read pull request outcome")
+		return
 	}
 	jobs := make([]*store.Job, 0, len(steps))
 	for _, st := range steps {

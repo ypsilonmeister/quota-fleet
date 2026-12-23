@@ -1556,6 +1556,9 @@ function formatTime(iso) {
     if (p === "/ui/agents") {
       return { name: "agents" };
     }
+    if (p === "/ui/review-outcomes") {
+      return { name: "review-outcomes" };
+    }
     return { name: "not-found", path: p };
   }
 
@@ -1629,6 +1632,9 @@ function formatTime(iso) {
           break;
         case "agents":
           await renderAgentVersions();
+          break;
+        case "review-outcomes":
+          await renderReviewOutcomes();
           break;
         default:
           dom.app.replaceChildren(
@@ -2820,6 +2826,7 @@ function formatTime(iso) {
     dom.app.replaceChildren(
       el("h1", { text: detail?.run?.title || runID }),
       renderChainStatus(detail),
+      detail?.pr_outcome ? prOutcomeLine(detail.pr_outcome) : el("span", { hidden: true }),
       el("ul", null, steps.filter((step) => step.job_id).map((step) =>
         el("li", null, navLink("/ui/jobs/" + step.job_id, step.step + " #" + step.job_id, "mono"))))
     );
@@ -4062,6 +4069,189 @@ function formatTime(iso) {
   }
 
   // ==================== 8. Agent Versions (/ui/agents) ====================
+  const PR_STATE_KEYS = {
+    unobserved: "reviewOutcomes.stateUnobserved",
+    open: "reviewOutcomes.stateOpen",
+    merged: "reviewOutcomes.stateMerged",
+    closed: "reviewOutcomes.stateClosed"
+  };
+  const OUTCOME_CLASS_KEYS = {
+    agree_ok: "reviewOutcomes.agreeOk",
+    ok_then_changed: "reviewOutcomes.okThenChanged",
+    ok_then_closed: "reviewOutcomes.okThenClosed",
+    overruled: "reviewOutcomes.overruled",
+    agree_rejected: "reviewOutcomes.agreeRejected",
+    fix_followed: "reviewOutcomes.fixFollowed",
+    undetermined: "reviewOutcomes.undetermined"
+  };
+  const PAIRING_KEYS = {
+    same: "reviewOutcomes.pairingSame",
+    cross: "reviewOutcomes.pairingCross",
+    unknown: "reviewOutcomes.pairingUnknown"
+  };
+  const DECISION_COUNT_KEYS = {
+    ok_passed: "reviewOutcomes.okPassed",
+    ok_not_passed: "reviewOutcomes.okNotPassed",
+    changes_passed: "reviewOutcomes.changesPassed",
+    changes_not_passed: "reviewOutcomes.changesNotPassed",
+    excluded: "reviewOutcomes.excluded"
+  };
+
+  function keyedLabel(keys, value) {
+    return keys[value] ? L(keys[value]) : String(value);
+  }
+
+  function prOutcomeLine(outcome) {
+    return el("p", {
+      text: () => t("reviewOutcomes.chainLine", {
+        state: i18n.resolve(keyedLabel(PR_STATE_KEYS, outcome.state)),
+        at: formatTime(outcome.decided_at || outcome.observed_at)
+      })
+    });
+  }
+
+  // agreementNodes shows a rate next to its counts, marked when the sample is small.
+  function agreementNodes(row) {
+    const value = typeof row.agreement === "number" ? (row.agreement * 100).toFixed(1) + "%" : "-";
+    return [
+      el("span", { className: "mono", text: value + " (" + row.agreed + "/" + row.evaluated + ")" }),
+      row.reference_only ? el("span", { className: "badge badge-warn", text: L("reviewOutcomes.reference") }) : null
+    ];
+  }
+
+  function outcomeTable(headings, rows) {
+    return el("div", { className: "table-wrap" }, el("table", null, [
+      el("thead", null, el("tr", null, headings.map((text) => el("th", { text: text })))),
+      el("tbody", null, rows.map((cells) => el("tr", null, cells.map((cell) => el("td", null, cell)))))
+    ]));
+  }
+
+  function groupTable(heading, groups, name) {
+    const classes = Object.keys(OUTCOME_CLASS_KEYS);
+    return outcomeTable(
+      [heading, L("reviewOutcomes.agreement")].concat(classes.map((c) => L(OUTCOME_CLASS_KEYS[c]))),
+      groups.map((g) => [name(g), agreementNodes(g)].concat(classes.map((c) => String(g.counts[c])))));
+  }
+
+  function decisionDetails(stats) {
+    const bands = stats.bands.filter((b) => b.passed + b.not_passed + b.excluded > 0);
+    return [
+      el("ul", null, Object.keys(DECISION_COUNT_KEYS).map((key) => el("li", {
+        text: () => t(DECISION_COUNT_KEYS[key]) + ": " + stats.counts[key]
+      }))),
+      stats.after_decision_only > 0
+        ? el("p", { className: "muted small", text: L("reviewOutcomes.afterOnly", { count: stats.after_decision_only }) })
+        : null,
+      bands.length === 0 ? null : outcomeTable(
+        [L("reviewOutcomes.band"), L("reviewOutcomes.passed"), L("reviewOutcomes.notPassed"), L("reviewOutcomes.excluded")],
+        bands.map((b) => [b.from.toFixed(1) + "-" + b.to.toFixed(1), String(b.passed), String(b.not_passed), String(b.excluded)]))
+    ];
+  }
+
+  function decisionSection(judge) {
+    return el("section", { className: "card section" }, [
+      el("h3", { className: "mono", text: judge.model }),
+      el("p", null, agreementNodes(judge))
+    ].concat(decisionDetails(judge), judge.by_reviewer.map((row) =>
+      el("details", { className: "advanced-box" }, [
+        el("summary", null, [el("span", { className: "mono", text: row.agent + " / " + row.family + " " })]
+          .concat(agreementNodes(row)))
+      ].concat(decisionDetails(row))))));
+  }
+
+  // prLink links the pull request URL the server built; anything else stays text.
+  function prLink(m) {
+    const label = m.repo + "#" + m.pr;
+    let url = null;
+    try {
+      url = m.pr_url ? new URL(m.pr_url) : null;
+    } catch (_err) {
+      url = null;
+    }
+    return url && url.protocol === "https:" && url.hostname === "github.com"
+      ? el("a", { href: url.href, rel: "noopener noreferrer", target: "_blank", className: "mono", text: label })
+      : el("span", { className: "mono", text: label });
+  }
+
+  function mismatchTable(mismatches) {
+    return outcomeTable(
+      ["PR", "Run", L("reviewOutcomes.job"), L("reviewOutcomes.reviewer"), L("reviewOutcomes.kind"), L("reviewOutcomes.decidedAt")],
+      mismatches.map((m) => [
+        prLink(m),
+        navLink("/ui/chains/" + encodeURIComponent(m.run_id), m.run_id, "mono"),
+        navLink("/ui/jobs/" + Number(m.job_id), "#" + m.job_id, "mono"),
+        m.agent + " / " + m.family,
+        el("span", { text: keyedLabel(OUTCOME_CLASS_KEYS, m.class) }),
+        formatTime(m.decided_at)
+      ]));
+  }
+
+  async function renderReviewOutcomes() {
+    const seq = state.renderSeq;
+    setLoading(L("reviewOutcomes.title"));
+    const res = await apiFetch("/review-outcomes");
+    if (seq !== state.renderSeq || dom.app.hidden) return;
+    if (!res.ok) {
+      throw i18nError(errorMessageFromResp(res, "reviewOutcomes.fetchFailed"));
+    }
+    const data = res.data;
+    const totals = data.totals;
+    const counts = totals.counts;
+    const line = (key, value) => el("li", { text: () => t(key) + ": " + value });
+    const section = (title, body) => el("section", { className: "section" }, [
+      el("h2", { className: "section-title", text: title }), body
+    ]);
+    const empty = (key) => el("div", { className: "card empty-state", text: L(key) });
+
+    const nodes = [
+      el("div", { className: "page-header" }, [el("h1", { text: L("reviewOutcomes.title") })]),
+      el("p", { className: "muted", text: L("reviewOutcomes.period", { from: formatTime(data.from), to: formatTime(data.to) }) })
+    ];
+    if (!data.enabled) {
+      nodes.push(el("div", { className: "alert alert-warn", text: L("reviewOutcomes.disabled") }));
+    }
+    if (data.unsettled.failing > 0) {
+      nodes.push(el("div", { className: "alert alert-warn", text: L("reviewOutcomes.failing", { count: data.unsettled.failing }) }));
+    }
+    nodes.push(el("section", { className: "card section" }, [
+      el("p", null, [el("span", { text: () => t("reviewOutcomes.agreement") + ": " })].concat(agreementNodes(totals))),
+      el("ul", null, [
+        line("reviewOutcomes.okThenChanged", counts.ok_then_changed),
+        line("reviewOutcomes.okThenClosed", counts.ok_then_closed),
+        line("reviewOutcomes.sendBacks", counts.ok_then_changed + counts.ok_then_closed),
+        line("reviewOutcomes.overruled", counts.overruled),
+        line("reviewOutcomes.agreeOk", counts.agree_ok),
+        line("reviewOutcomes.agreeRejected", counts.agree_rejected),
+        line("reviewOutcomes.fixFollowed", counts.fix_followed),
+        line("reviewOutcomes.undetermined", counts.undetermined)
+      ]),
+      el("p", { className: "muted small", text: L("reviewOutcomes.estimateNote") }),
+      el("p", { className: "muted small", text: L("reviewOutcomes.unsettled", {
+        open: data.unsettled.open, unobserved: data.unsettled.unobserved
+      }) })
+    ]));
+    if (totals.evaluated + counts.fix_followed + counts.undetermined === 0) {
+      nodes.push(empty("reviewOutcomes.empty"));
+    } else {
+      nodes.push(
+        section(L("reviewOutcomes.byReviewer"),
+          groupTable(L("reviewOutcomes.reviewer"), data.by_reviewer, (g) => g.agent + " / " + g.family)),
+        section(L("reviewOutcomes.byPairing"),
+          groupTable(L("reviewOutcomes.pairing"), data.by_pairing,
+            (g) => el("span", { text: keyedLabel(PAIRING_KEYS, g.pairing) }))));
+    }
+    nodes.push(section("Decision 1", data.decision1.length === 0
+      ? empty("reviewOutcomes.noDecisions")
+      : el("div", null, data.decision1.map(decisionSection))));
+    nodes.push(section(L("reviewOutcomes.mismatches"), data.mismatches.length === 0
+      ? empty("reviewOutcomes.noMismatches")
+      : mismatchTable(data.mismatches)));
+    if (data.mismatches_truncated) {
+      nodes.push(el("p", { className: "muted small", text: L("reviewOutcomes.truncated") }));
+    }
+    dom.app.replaceChildren.apply(dom.app, nodes);
+  }
+
   async function renderAgentVersions() {
     setLoading(L("agents.title"));
     const [agentsRes, eventsRes] = await Promise.all([
