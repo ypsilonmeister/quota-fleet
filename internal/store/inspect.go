@@ -26,7 +26,8 @@ var InspectColumns = map[string]map[string]string{
 	"jobs": columnClasses(map[string]string{
 		"default": "id status agent host parent_id attempts claimed_at completed_at delivered_at created_at updated_at " +
 			"model launched_model pool alt_pools selected_agent selected_model selected_pool selection_reason selection_mode " +
-			"effort session_source session_fallback rate_limit_retries retry_after on_rate_limit chain_run_id chain_seq",
+			"effort session_source session_fallback rate_limit_retries retry_after on_rate_limit chain_run_id chain_seq " +
+			"worktree_allocation_id",
 		"prompt":     "request_id title target_ref instructions acceptance_criteria",
 		"evaluation": "result_text last_error",
 		"parsed":     "usage_start usage_end",
@@ -35,7 +36,7 @@ var InspectColumns = map[string]map[string]string{
 	}),
 	"held_jobs": columnClasses(map[string]string{
 		"default": "id status pool alt_pools released_job_id released_pool released_at cancelled_at created_at updated_at " +
-			"error_count version chain_run_id chain_seq",
+			"error_count version chain_run_id chain_seq worktree_allocation_id",
 		"prompt": "request_id",
 		"notes":  "reason last_error cancel_reason",
 		"parsed": "payload_json snapshot_summary",
@@ -61,7 +62,7 @@ var InspectColumns = map[string]map[string]string{
 		"match":   "token",
 		"never":   "reconciled_epoch",
 	}),
-	"host_gate_preparations": columnClasses(map[string]string{"default": "job_id failures repair"}),
+	"host_gate_preparations": columnClasses(map[string]string{"default": "job_id failures repair retry_at reason"}),
 	"signal_outbox": columnClasses(map[string]string{
 		"default": "id job_id src event created_at dispatched_at",
 		"never":   "event_id env hop",
@@ -80,7 +81,7 @@ var InspectColumns = map[string]map[string]string{
 	"state_check_evidence": columnClasses(map[string]string{"default": "job_id generation attempt", "parsed": "evidence_json"}),
 	"chain_runs": columnClasses(map[string]string{
 		"default": "id definition_hash definition_version status current_seq revision round max_rounds max_steps stop_reason " +
-			"created_at updated_at next_check_at check_failures resumed_from_run_id resumed_from_seq",
+			"created_at updated_at next_check_at check_failures resumed_from_run_id resumed_from_seq worktree_allocation_id",
 		"prompt": "request_id title scope",
 		"notes":  "stop_detail",
 		"parsed": "definition_json",
@@ -140,6 +141,10 @@ var InspectColumns = map[string]map[string]string{
 	}),
 	"meta": columnClasses(map[string]string{"match": "key value", "never": "updated_at"}),
 
+	// Paths, the repository and the endpoint of managed worktrees are not collected.
+	"worktree_allocations": columnClasses(map[string]string{"never": "id host endpoint_json root path repo_path branch " +
+		"base_ref base_sha state removing_from prepare_started_at generation attention last_check archive_path " +
+		"created_at updated_at removed_at"}),
 	"host_gate": columnClasses(map[string]string{"never": "host connection generation paused_at observed_at responded " +
 		"diagnostic successes failures incident_at unknown isolated isolation_epoch backoff_at backoff_until"}),
 	"agent_models":           columnClasses(map[string]string{"never": "host agent models_json source status error_detail checked_at updated_at"}),

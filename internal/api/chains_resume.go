@@ -166,7 +166,23 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		writeResumeError(w, http.StatusConflict, "stop_reason_not_resumable", err.Error(), nil)
 		return
 	}
-	workspaceKey := store.ChainWorkspaceKey(srcDef.Workspace.Host, srcDef.Workspace.Workdir)
+	// A managed worktree is checked before the worker is touched, and again in the commit.
+	alloc, err := s.store.ChainWorktree(ctx, srcRun)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if alloc != nil {
+		if err := alloc.ResumeConflict(); err != nil {
+			var ce *store.ChainResumeError
+			if errors.As(err, &ce) {
+				writeResumeError(w, http.StatusConflict, ce.Code, ce.Message, ce.Details)
+				return
+			}
+		}
+	}
+	location := chain.ResolveWorkspace(srcDef, alloc)
+	workspaceKey := store.ChainWorkspaceKey(location.Host, location.Workdir)
 	activity, err := s.store.ChainWorkspaceActivity(ctx, workspaceKey)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -216,12 +232,12 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		writeResumeError(w, http.StatusServiceUnavailable, "host_access_unavailable", "worker host access is not configured", nil)
 		return
 	}
-	fa, err := s.workdirAccess.FileAccessForWorkdir(def.Workspace.Host, def.Workspace.Workdir)
+	fa, err := s.workdirAccess.FileAccessForWorkdir(location.Host, location.Workdir)
 	if err != nil {
 		writeResumeError(w, http.StatusServiceUnavailable, "host_unavailable", err.Error(), nil)
 		return
 	}
-	st, err := fa.Stat(ctx, def.Workspace.Workdir)
+	st, err := fa.Stat(ctx, location.Workdir)
 	if err != nil {
 		writeResumeError(w, http.StatusServiceUnavailable, "host_unavailable", err.Error(), nil)
 		return
@@ -254,7 +270,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 
 	// plan.EntryStep is final here: a reverify above may have moved a fix to review.
 	if guardBase != nil && plan.EntryStep == store.ChainStepReview &&
-		!s.verifyResumeChangeGuard(ctx, w, fa, def, guardBase, pr.Head) {
+		!s.verifyResumeChangeGuard(ctx, w, fa, def, guardBase, location.Branch, pr.Head) {
 		return
 	}
 
@@ -276,6 +292,9 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	in := chain.StepInput{Run: stub, Step: plan.EntryStep, Seq: 1, Round: plan.InitialRound, ReviewOf: plan.ReviewOf}
 	if plan.CheckpointJob != nil {
 		in.PrevJobID = plan.CheckpointJob.ID
+	}
+	if alloc != nil {
+		in.Workspace = &location
 	}
 	if plan.NeedsCode {
 		in.PublishPR = src.Target.PR
@@ -343,6 +362,9 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		params.Provenance.VerifiedHeadSHA = pr.Head
 		params.Provenance.VerifiedRepo = def.PublishRepo
 		params.Provenance.VerifiedPR = t.PR
+	}
+	if alloc != nil {
+		params.WorktreeAllocationID, params.WorktreeGeneration = alloc.ID, alloc.Generation
 	}
 	run, created, err := s.store.CreateResumedChainRun(ctx, params)
 	if err != nil || !created {

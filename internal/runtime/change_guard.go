@@ -104,7 +104,14 @@ func (s *Shepherd) loadChangeGuard(ctx context.Context, job *store.Job) (*change
 		return nil, err
 	}
 	g := &changeGuardCheck{decl: decl}
-	if job.WorktreeSpec != nil {
+	if job.WorktreeAllocationID != "" {
+		// A managed worktree's branch is decided by the allocation, not the job's spec.
+		alloc, err := s.store.GetWorktree(ctx, job.WorktreeAllocationID)
+		if err != nil {
+			return nil, err
+		}
+		g.branch = alloc.Branch
+	} else if job.WorktreeSpec != nil {
 		g.branch = job.WorktreeSpec.Branch
 	}
 	if g.branch == "" && job.ChainRunID != "" {

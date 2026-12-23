@@ -131,12 +131,21 @@ func (h HostGateState) recovered(now time.Time) bool {
 	return h.fresh(now) && h.Responded && h.Successes >= config.HostGateRecoveryThreshold && now.Unix() >= h.BackoffUntil
 }
 
-func (s *Store) hostGateReason(h HostGateState, failures int, repair bool, now time.Time, report bool) (string, int64) {
-	return hostGateReasonWith(h, failures, repair, now, report, s.HostGateMode(), s.PrepareRetryEnabled())
+// prepState is the preparation record of one queued job. A managed worktree job
+// (docs/28) is retried, limited and reported whatever host_gate.prepare_retry says.
+type prepState struct {
+	failures int
+	repair   bool
+	retryAt  int64
+	managed  bool
 }
 
-func hostGateReasonWith(h HostGateState, failures int, repair bool, now time.Time, report bool, hostGateMode string, prepareRetry bool) (string, int64) {
-	if reason, at := prepareGateReasonWith(h, failures, repair, now, prepareRetry); reason != "" {
+func (s *Store) hostGateReason(h HostGateState, prep prepState, now time.Time, report bool) (string, int64) {
+	return hostGateReasonWith(h, prep, now, report, s.HostGateMode(), s.PrepareRetryEnabled())
+}
+
+func hostGateReasonWith(h HostGateState, prep prepState, now time.Time, report bool, hostGateMode string, prepareRetry bool) (string, int64) {
+	if reason, at := prepareGateReasonWith(h, prep, now, prepareRetry); reason != "" {
 		return reason, at
 	}
 	if h.Host == "" || (!report && hostGateMode != "enforce") {
@@ -155,17 +164,15 @@ func hostGateReasonWith(h HostGateState, failures int, repair bool, now time.Tim
 	return "", 0
 }
 
-func (s *Store) prepareGateReason(h HostGateState, failures int, repair bool, now time.Time) (string, int64) {
-	return prepareGateReasonWith(h, failures, repair, now, s.PrepareRetryEnabled())
-}
-
-func prepareGateReasonWith(h HostGateState, failures int, repair bool, now time.Time, prepareRetry bool) (string, int64) {
-	if prepareRetry {
+func prepareGateReasonWith(h HostGateState, prep prepState, now time.Time, prepareRetry bool) (string, int64) {
+	if prepareRetry || prep.managed {
 		switch {
-		case repair || failures >= config.HostGatePrepareLimit:
+		case prep.repair || prep.failures >= config.HostGatePrepareLimit:
 			return "prepare_review", 0
-		case h.BackoffUntil > now.Unix():
+		case prepareRetry && h.BackoffUntil > now.Unix():
 			return "prepare_backoff", h.BackoffAt
+		case prep.managed && prep.retryAt > now.Unix():
+			return "prepare_backoff", 0
 		}
 	}
 	return "", 0
@@ -284,14 +291,15 @@ func (s *Store) describeHostGate(ctx context.Context, db hostGateReader, jobs []
 		return out, nil
 	}
 	type observation struct {
-		failures        int
-		repair, unknown bool
-		epoch           int64
+		prep    prepState
+		unknown bool
+		epoch   int64
 	}
 	observed := make(map[int64]observation, len(keys)/2)
 	rows, err := db.QueryContext(ctx, `
 		WITH selected(job_id, token) AS (VALUES `+strings.Repeat("(?,?),", len(keys)/2-1)+`(?,?))
-		SELECT j.job_id, coalesce(p.failures,0), coalesce(p.repair,0),
+		SELECT j.job_id, coalesce(p.failures,0), coalesce(p.repair,0), coalesce(p.retry_at,0),
+			coalesce((SELECT worktree_allocation_id <> '' FROM jobs WHERE id=j.job_id),0),
 			coalesce(a.unknown,0), coalesce(a.reconciled_epoch,0)
 		FROM selected j LEFT JOIN host_gate_preparations p ON p.job_id=j.job_id
 		LEFT JOIN host_gate_attempts a ON a.job_id=j.job_id AND a.token=j.token`, keys...)
@@ -302,7 +310,7 @@ func (s *Store) describeHostGate(ctx context.Context, db hostGateReader, jobs []
 	for rows.Next() {
 		var id int64
 		var state observation
-		if err := rows.Scan(&id, &state.failures, &state.repair, &state.unknown, &state.epoch); err != nil {
+		if err := rows.Scan(&id, &state.prep.failures, &state.prep.repair, &state.prep.retryAt, &state.prep.managed, &state.unknown, &state.epoch); err != nil {
 			return nil, err
 		}
 		observed[id] = state
@@ -323,12 +331,12 @@ func (s *Store) describeHostGate(ctx context.Context, db hostGateReader, jobs []
 		switch job.Status {
 		case StatusQueued:
 			state := observed[job.ID]
-			info.Reason, info.HeldSince = s.hostGateReason(h, state.failures, state.repair, now, true)
-			applied, _ := s.hostGateReason(h, state.failures, state.repair, now, false)
+			info.Reason, info.HeldSince = s.hostGateReason(h, state.prep, now, true)
+			applied, _ := s.hostGateReason(h, state.prep, now, false)
 			info.Applied = applied != ""
 			if info.Reason != "" {
 				if info.Reason == "prepare_backoff" {
-					info.NextCheckAt = h.BackoffUntil
+					info.NextCheckAt = max(h.BackoffUntil, state.prep.retryAt)
 				}
 				if info.Reason == "prepare_review" || info.Reason == "paused" {
 					info.NextCheckAt = 0
@@ -350,8 +358,8 @@ func (s *Store) describeHostGate(ctx context.Context, db hostGateReader, jobs []
 
 func (s *Store) HostIncidentJobs(ctx context.Context, h HostGateState, now time.Time) (held, unresolved []int64, err error) {
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT j.id, j.status, coalesce(p.failures,0), coalesce(p.repair,0),
-			coalesce(a.unknown,0), coalesce(a.reconciled_epoch,0)
+		SELECT j.id, j.status, coalesce(p.failures,0), coalesce(p.repair,0), coalesce(p.retry_at,0),
+			j.worktree_allocation_id <> '', coalesce(a.unknown,0), coalesce(a.reconciled_epoch,0)
 		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
 		LEFT JOIN host_gate_attempts a ON a.job_id=j.id AND a.token=j.claimed_by
 		WHERE j.host=? AND j.status IN ('queued','claimed') ORDER BY j.id`, h.Host)
@@ -362,13 +370,13 @@ func (s *Store) HostIncidentJobs(ctx context.Context, h HostGateState, now time.
 	for rows.Next() {
 		var id, epoch int64
 		var status Status
-		var failures int
-		var repair, unknown bool
-		if err := rows.Scan(&id, &status, &failures, &repair, &unknown, &epoch); err != nil {
+		var prep prepState
+		var unknown bool
+		if err := rows.Scan(&id, &status, &prep.failures, &prep.repair, &prep.retryAt, &prep.managed, &unknown, &epoch); err != nil {
 			return nil, nil, err
 		}
 		if status == StatusQueued {
-			if reason, _ := s.hostGateReason(h, failures, repair, now, true); reason != "" {
+			if reason, _ := s.hostGateReason(h, prep, now, true); reason != "" {
 				held = append(held, id)
 			}
 		} else if h.unreconciled(unknown, epoch) {
@@ -381,15 +389,13 @@ func (s *Store) HostIncidentJobs(ctx context.Context, h HostGateState, now time.
 // PendingPreparationLimitReports groups unreported preparation limits by host.
 func (s *Store) PendingPreparationLimitReports(ctx context.Context) (map[string][]PreparationLimitReport, error) {
 	pending := make(map[string][]PreparationLimitReport)
-	if !s.PrepareRetryEnabled() {
-		return pending, nil
-	}
 	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT j.host, j.id, 'host-gate:prepare-limit:' || j.id || ':' || j.updated_at AS report_key
 		FROM jobs j JOIN host_gate_preparations p ON p.job_id=j.id
-		WHERE j.status='queued' AND p.failures>=?
+		WHERE j.status='queued' AND ((? AND p.failures>=?)
+			OR (j.worktree_allocation_id<>'' AND (p.failures>=? OR p.repair)))
 		AND NOT EXISTS (SELECT 1 FROM reconciler_dedup d WHERE d.dedup_key=report_key)
-		ORDER BY j.id`, config.HostGatePrepareLimit)
+		ORDER BY j.id`, s.PrepareRetryEnabled(), config.HostGatePrepareLimit, config.HostGatePrepareLimit)
 	if err != nil {
 		return nil, err
 	}
