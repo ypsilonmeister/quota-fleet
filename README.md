@@ -105,6 +105,13 @@ preceded the Go implementation here ([full case study](docs/05-case-study.md)):
   manual verification on a real device, confirming two semantic decisions on pull
   requests, merging, and giving the release go.
 
+Articles by the maintainer (in Japanese):
+
+- [AIに実装させ、別のAIにレビューさせる。最後に判断するのは人間。](https://qiita.com/ypsilonmeister/items/16837183d6fc14d84cf3)
+  — review as a pipeline step (10 December 2026)
+- [Claude Codeの利用枠を計算資源として扱うジョブスケジューラを作った](https://qiita.com/ypsilonmeister/items/c3fa78afc5f775be8f9e)
+  — treating flat-rate quota as a compute resource (20 December 2026)
+
 ## Status
 
 **Implemented and running in the maintainer's own deployment:** the
