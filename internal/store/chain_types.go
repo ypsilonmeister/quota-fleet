@@ -69,6 +69,9 @@ const (
 	ChainStopAdmissionRejected     = "admission_rejected"
 	ChainStopInternalInconsistency = "internal_inconsistency"
 	ChainStopFixNoChange           = "fix_no_change"
+	// The secret scan before publish (docs/28). Both wait for a decision.
+	ChainStopSecretDetected   = "secret_detected"
+	ChainStopSecretIncomplete = "secret_scan_incomplete"
 )
 
 // Chain notification kinds.
@@ -157,19 +160,21 @@ type ChainStep struct {
 // the same transaction that completed the review job (docs/22 §7).
 type ChainArtifact struct {
 	UnresolvedFindings json.RawMessage
-	Repo               string
-	PR                 int
-	PublishTarget      bool
-	HeadSHA            string `json:",omitempty"`
-	JobID              int64
-	RunID              string
-	Seq                int
-	Status             string
-	Verdict            string
-	ReviewedCommit     string
-	RawSHA256          string
-	Reason             string
-	CapturedAt         time.Time
+	// FindingIDs are the review's finding IDs (guarded runs); empty means unknown.
+	FindingIDs     json.RawMessage `json:",omitempty"`
+	Repo           string
+	PR             int
+	PublishTarget  bool
+	HeadSHA        string `json:",omitempty"`
+	JobID          int64
+	RunID          string
+	Seq            int
+	Status         string
+	Verdict        string
+	ReviewedCommit string
+	RawSHA256      string
+	Reason         string
+	CapturedAt     time.Time
 	// ApprovalState is the state of the human approval of this review ("" = none).
 	ApprovalState string `json:",omitempty"`
 }
@@ -219,6 +224,10 @@ type ChainSnapshot struct {
 	// Approval is the approval row of the current review step; on a publish step, of the
 	// review it publishes.
 	Approval *ChainApproval
+	// ReviewHistory and FixTree are loaded for runs with a convergence_guard only. FixTree
+	// is the settled tree observation of the current fix step.
+	ReviewHistory []ChainReviewRecord
+	FixTree       *ChainFixTree
 	// FixHead is the settled head observation of the current fix step (nil while pending).
 	FixHead *ChainFixHead
 	// FixDeclared is what the current fix job's report declared ("" or "no_change").
@@ -368,6 +377,12 @@ func (s ChainSnapshot) Fingerprint() string {
 	if h := s.FixHead; h != nil {
 		fmt.Fprintf(&b, "fix_head=%d:%q:%q:%q:%q;", h.Seq, h.Source, h.Result, h.ComparedCommit, h.HeadSHA)
 	}
+	for _, r := range s.ReviewHistory {
+		fmt.Fprintf(&b, "review=%d:%d:%q:%q:%q:%q;", r.Seq, r.Round, r.Commit, r.VerdictSHA256, r.FindingIDs, r.ReportSHA256)
+	}
+	if t := s.FixTree; t != nil {
+		fmt.Fprintf(&b, "fix_tree=%d:%q:%q:%q:%q:%q;", t.Seq, t.Result, t.Kind, t.HeadSHA, t.TreeSHA, t.MatchedCommit)
+	}
 	if s.FixDeclared != "" {
 		fmt.Fprintf(&b, "fix_declared=%q;", s.FixDeclared)
 	}
@@ -415,6 +430,8 @@ type ChainDecision struct {
 	LinkJobID  int64
 	// Stalled is set with ChainActionWait when the current step exceeded stall_after.
 	Stalled bool
+	// Checks are the convergence rule evaluations made with this decision.
+	Checks []ChainConvergenceCheck
 }
 
 // Key identifies the decision for the in-transaction re-check (time-dependent fields such
@@ -545,6 +562,9 @@ type ReleaseHeldOutcome struct {
 	// CancelledForChain is true when the hold was cancelled because its run is no longer
 	// running.
 	CancelledForChain bool
+	// SupersededReason is set when the hold was cancelled instead, because a newer
+	// registration has its supersede_key (docs/20).
+	SupersededReason string
 	// PermanentErr is set when the job could not be created for a reason a retry will not
 	// fix (parent missing/terminal, invalid payload). It was recorded on the hold.
 	PermanentErr error

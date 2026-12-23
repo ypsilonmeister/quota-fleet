@@ -126,6 +126,19 @@ func (s *Server) matchExistingJob(w http.ResponseWriter, ctx context.Context, jo
 		writeError(w, http.StatusConflict, err.Error())
 		return false
 	}
+	job, err := s.store.GetJob(ctx, jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	if err := s.store.MatchJobSupersedeKey(ctx, job, params); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrConflict) {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err.Error())
+		return false
+	}
 	return true
 }
 

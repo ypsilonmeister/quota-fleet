@@ -199,6 +199,23 @@ func decideDone(s store.ChainSnapshot, now time.Time, stallAfter time.Duration, 
 					return stop(store.ChainStopFixNoChange, fmt.Sprintf("fix round %d made no change: head not verified, declared by the fix report", st.Round))
 				}
 			}
+			if g := d.ConvergenceGuard; g != nil && d.StopOnUnchangedFix {
+				h := s.FixHead
+				if h == nil || (s.FixTree == nil && h.Result != store.ChainFixUnchanged) {
+					return wait() // the Driver has not observed the tree yet
+				}
+				if s.FixTree != nil {
+					check := treeRepeatCheck(s.FixTree, g.Mode)
+					if check.Result == store.ChainCheckMatch && g.Mode == ConvergenceStop {
+						dec := stop(store.ChainStopNonConvergence, treeRepeatDetail(st.Round, s.FixTree))
+						dec.Checks = []store.ChainConvergenceCheck{check}
+						return dec
+					}
+					dec := advance(store.ChainStepReview, run.Round, store.ChainBranchDone)
+					dec.Checks = []store.ChainConvergenceCheck{check}
+					return dec
+				}
+			}
 		}
 		return advance(store.ChainStepReview, run.Round, store.ChainBranchDone) // R2
 	case store.ChainStepPublish:
@@ -214,8 +231,12 @@ func decideDone(s store.ChainSnapshot, now time.Time, stallAfter time.Duration, 
 		if a.RunID != run.ID || a.Seq != st.Seq {
 			return stop(store.ChainStopVerdictUnavailable, "captured verdict belongs to another step") // R4
 		}
+		var guard *ConvergenceGuard
 		if run.DefinitionVersion == 2 {
 			d, err := DecodeStored(run.DefinitionJSON)
+			if err == nil {
+				guard = d.ConvergenceGuard
+			}
 			if err != nil || s.Target == nil || s.Target.Status != store.ChainArtifactCaptured || a.Repo != d.PublishRepo || a.PR != s.Target.PR {
 				return stop(store.ChainStopVerdictUnavailable, "verdict does not match frozen publish target")
 			}
@@ -235,10 +256,28 @@ func decideDone(s store.ChainSnapshot, now time.Time, stallAfter time.Duration, 
 
 		}
 		fix := func(branch, why string) store.ChainDecision {
-			if run.Round+1 > run.MaxRounds {
-				return stop(store.ChainStopMaxRoundsExceeded, fmt.Sprintf("round %d reached max_rounds %d", run.Round, run.MaxRounds)+why) // R3
+			// convergence_guard judges the reviewer's verdicts. A human rejection of an
+			// accepted review is never evaluated, so it cannot stop as non_convergence.
+			var (
+				checks []store.ChainConvergenceCheck
+				streak StreakResult
+			)
+			evaluate := guard != nil && branch == store.ChainBranchChangesNeeded
+			if evaluate {
+				streak = EvaluateUnresolvedStreak(s.ReviewHistory, guard.UnresolvedStreak)
+				checks = []store.ChainConvergenceCheck{streak.check(guard.Mode)}
 			}
-			return advance(store.ChainStepFix, run.Round+1, branch) // R3
+			var dec store.ChainDecision
+			switch {
+			case run.Round+1 > run.MaxRounds:
+				dec = stop(store.ChainStopMaxRoundsExceeded, fmt.Sprintf("round %d reached max_rounds %d", run.Round, run.MaxRounds)+why) // R3
+			case evaluate && guard.Mode == ConvergenceStop && streak.Match:
+				dec = stop(store.ChainStopNonConvergence, streak.detail())
+			default:
+				dec = advance(store.ChainStepFix, run.Round+1, branch) // R3
+			}
+			dec.Checks = checks
+			return dec
 		}
 		switch a.Verdict {
 		case store.ChainBranchOKToMerge:

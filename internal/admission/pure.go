@@ -2,6 +2,8 @@ package admission
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -73,12 +75,16 @@ func (p Policy) findUndefinedPools(primary string, altPools []string) []string {
 	return missing
 }
 
+func (p Policy) definedPools() string {
+	return strings.Join(slices.Sorted(maps.Keys(p.Pools)), ", ")
+}
+
 func (p Policy) validateRequest(req Request) error {
 	if p.SelectorMode != config.SelectorModeOff && !selector.ValidRole(strings.TrimSpace(req.Role)) {
-		return fmt.Errorf("%w: role %q is not supported (implement|review|judge|fix|publish|misc)", store.ErrInvalidInput, req.Role)
+		return fmt.Errorf("%w: role is not supported (implement|review|judge|fix|publish|misc)", store.ErrInvalidInput)
 	}
 	if p.SelectorMode != config.SelectorModeOff && !selector.ValidWeight(strings.TrimSpace(req.Weight)) {
-		return fmt.Errorf("%w: weight %q is not supported (light|standard|heavy)", store.ErrInvalidInput, req.Weight)
+		return fmt.Errorf("%w: weight is not supported (light|standard|heavy)", store.ErrInvalidInput)
 	}
 	return nil
 }
@@ -89,7 +95,7 @@ func (p Policy) validateExplicitPools(pool string, altPools []string) error {
 	}
 	missing := p.findUndefinedPools(pool, altPools)
 	if len(missing) > 0 {
-		return fmt.Errorf("%w: unknown_pool: %s", store.ErrInvalidInput, strings.Join(missing, ", "))
+		return fmt.Errorf("%w: unknown_pool (defined: %s)", store.ErrInvalidInput, p.definedPools())
 	}
 	return nil
 }
@@ -190,6 +196,32 @@ func checkReviewWith(checkModelLaunch func(*store.Job) error, params *store.Crea
 	return nil
 }
 
+// admissionRequest copies the client's values from req. An unsupported role or weight is
+// accepted when the Selector is off; it is free text, so it is not stored.
+func admissionRequest(req Request) *store.AdmissionRequest {
+	p := req.Params
+	out := &store.AdmissionRequest{
+		Role:       strings.TrimSpace(req.Role),
+		Weight:     strings.TrimSpace(req.Weight),
+		Agent:      strings.TrimSpace(p.Agent),
+		Model:      strings.TrimSpace(p.Model),
+		Pool:       strings.TrimSpace(p.Pool),
+		AltPools:   slices.Clone(p.AltPools),
+		Effort:     strings.TrimSpace(p.Effort),
+		HasSession: p.SessionID != "",
+	}
+	if !selector.ValidRole(out.Role) {
+		out.Role, out.InvalidHint = "", true
+	}
+	if !selector.ValidWeight(out.Weight) {
+		out.Weight, out.InvalidHint = "", true
+	}
+	if req.ReviewOf != nil {
+		out.ReviewOfJobID = req.ReviewOf.ID
+	}
+	return out
+}
+
 // SelectPure runs the pure Selector decision logic on pre-loaded inputs.
 // params.Pool must already hold Policy.resolvePool's result.
 // It returns (selectResult, parentUsed, err).
@@ -197,6 +229,9 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 	p := in.Policy.normalized()
 	now := in.Now.UTC()
 	parentUsed := false
+	// Recorded before anything below fills or replaces params (docs/29). Every
+	// registration path goes through here.
+	params.AdmissionRequest = admissionRequest(in.Request)
 
 	parent := in.Request.ReviewOf
 	if parent != nil {
@@ -502,7 +537,7 @@ func DecidePure(in DecideInput) PureOutput {
 		}
 		d.SnapshotErr = in.SnapshotErr
 		if p.UsageFormat == config.UsageFormatV1 && eval.Reason == quota.ReasonPoolNotConfigured {
-			rejErr := fmt.Errorf("%w: unknown_pool: %s", store.ErrInvalidInput, strings.Join(eval.UndefinedPools, ", "))
+			rejErr := fmt.Errorf("%w: unknown_pool (defined: %s)", store.ErrInvalidInput, p.definedPools())
 			out.Decision = Decision{Kind: KindReject, Reject: rejErr}
 			finalizeRecovered()
 			return out

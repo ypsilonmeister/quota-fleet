@@ -65,7 +65,7 @@ async function openJob(jobDoc) {
   globalThis.sessionStorage = storage({ quota_fleet_auth_mode: "none" });
   globalThis.history = { state: null, pushState() {}, replaceState() {} };
   globalThis.window = {
-    location: { href: ORIGIN + "/ui/jobs/" + jobDoc.id },
+    location: { href: ORIGIN + (jobDoc.report ? "/ui/usage" : "/ui/jobs/" + jobDoc.id) },
     addEventListener() {},
     focus() {}
   };
@@ -84,6 +84,9 @@ async function openJob(jobDoc) {
   globalThis.fetch = async (url) => {
     if (url === "/jobs/" + jobDoc.id) {
       return { ok: true, status: 200, text: async () => JSON.stringify(jobDoc) };
+    }
+    if (url === "/usage/consumption") {
+      return { ok: true, status: 200, text: async () => JSON.stringify(jobDoc.report) };
     }
     if (url.startsWith("/jobs")) {
       return { ok: true, status: 200, text: async () => JSON.stringify({ jobs: [] }) };
@@ -179,6 +182,41 @@ async function openJob(jobDoc) {
     usage_start: { pool: "agy-gemini", status: "ok", measured_at: "2026-12-13T01:00:00Z", weekly_remaining_pct: 95.5 }
   });
   assert(txt4.includes("終了測定なし"), txt4);
+  assert(!txt1.includes("計測不能") && !txt1.includes("重複区間あり"), txt1);
+  assert(txt1.includes("週次 0% / 短期 1%"), txt1);
+
+  // Case 5: unchanged window and overlapping jobs
+  const txt5 = await openJob({
+    id: 14, request_id: "r5", title: "job14", status: "done", agent: "codex", host: "local", pool: "codex",
+    created_at: "2026-12-13T01:00:00Z", updated_at: "2026-12-13T01:01:00Z",
+    usage_delta: {
+      duration_seconds: 60, weekly_used_pct: 0, short_used_pct: 2, weekly_unchanged: true,
+      overlap: { overlapped: true, job_ids: [2981, 2984], job_count: 23 }
+    }
+  });
+  assert(txt5.includes("週次 計測不能（変化なし） / 短期 2%"), txt5);
+  assert(txt5.includes("重複区間あり: #2981, #2984 ほか 21 件"), txt5);
+
+  // Case 6: aggregation page
+  const window = (status, count, extra) => Object.assign(
+    { status: status, sample_count: count, unchanged_count: 1, skipped: {}, median: null, min: null, max: null }, extra);
+  const txt6 = await openJob({
+    report: {
+      scanned_done_jobs: 9, measured_jobs: 4,
+      groups: [{
+        key: { step: "", agent: "codex", model: "m1", pool: "codex", effort: "high" }, job_count: 4,
+        excluded: { retried: 1, not_comparable: 0, overlapped: 2 },
+        weekly: window("ok", 3, { median: 2, min: 1, max: 4 }),
+        short: window("unmeasurable", 2, { skipped: { reset_crossed: 1 } })
+      }]
+    }
+  });
+  for (const want of ["利用枠の消費", "チェーン外", "2% (1–4%)", "標本不足（2件）", "標本 3 / 変化なし 1",
+    "reset_crossed 1", "再試行 1 / 比較不可 0 / 重複 2"]) {
+    assert(txt6.includes(want), want + ": " + txt6);
+  }
+  const txt7 = await openJob({ report: { groups: [] } });
+  assert(txt7.includes("usage_plugin を設定してください"), txt7);
   process.exit(0);
 })().catch((err) => {
   console.error(err);

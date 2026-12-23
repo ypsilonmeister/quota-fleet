@@ -167,12 +167,25 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		approvalPush = sender.NotifyApproval
 	}
 
+	// docs/28: env_files are read once, and serve does not start without them.
+	scanOptions, err := cfg.SecretScanOptions()
+	if err != nil {
+		fmt.Fprintf(stderr, "serve failed: %v\n", err)
+		return 1
+	}
+	secretScanner, err := st.NewSecretScanner(ctx, scanOptions)
+	if err != nil {
+		fmt.Fprintf(stderr, "serve failed: secret scan: %v\n", err)
+		return 1
+	}
+
 	rt, err := runtime.New(runtime.Options{
 		Store:               st,
 		Adapter:             execAdapter,
 		Evaluator:           jobEvaluator,
 		Notifier:            jobNotifier,
 		Config:              cfg,
+		SecretScanner:       secretScanner,
 		InstanceID:          cfg.InstanceID,
 		StateDir:            stateDir,
 		DeliveriesDir:       deliveriesDir,
@@ -190,6 +203,8 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		QuotaUsageFormat:    cfg.Quota.EffectiveUsageFormat(),
 		QuotaStaleAfter:     cfg.Quota.EffectiveStaleAfter(),
 		GateCheckInterval:   cfg.Quota.EffectiveGateCheckInterval(),
+		HistoryEnabled:      cfg.Quota.History.IsEnabled(),
+		HistoryRetention:    cfg.Quota.History.EffectiveRetention(),
 		AgentsCheckInterval: cfg.EffectiveAgentsCheckInterval(),
 		ModelsCheckInterval: cfg.EffectiveModelsCheckInterval(),
 		Pools:               cfg.Pools,
@@ -239,6 +254,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		worktrees = rt.Worktrees
 	}
 	apiSrv := api.NewServer(st, api.Options{
+		SecretScanner:     secretScanner,
 		Worktrees:         worktrees,
 		ReviewGateEnabled: cfg.ReviewGate.Enabled,
 		ReviewJudge:       decisionClient,

@@ -32,6 +32,7 @@ const (
 	DefaultSignalMaxBytes         = int64(1 << 20) // 1 MiB
 	DefaultQuotaStaleAfter        = 45 * time.Minute
 	DefaultQuotaGateCheckInterval = 1 * time.Minute
+	DefaultQuotaHistoryRetention  = 90 * 24 * time.Hour
 	DefaultAgentsCheckInterval    = 6 * time.Hour
 	DefaultModelsCheckInterval    = 24 * time.Hour
 
@@ -134,6 +135,7 @@ type Config struct {
 	Selector            SelectorConfig         `yaml:"selector"`
 	Chains              ChainsConfig           `yaml:"chains"`
 	StateChecks         StateChecksConfig      `yaml:"state_checks"`
+	SecretScan          SecretScanConfig       `yaml:"secret_scan"`
 	Worktrees           WorktreesConfig        `yaml:"worktrees"`
 }
 
@@ -408,6 +410,22 @@ type QuotaConfig struct {
 	StaleAfter        string         `yaml:"stale_after"`
 	GateMode          string         `yaml:"gate_mode"`
 	GateCheckInterval string         `yaml:"gate_check_interval"`
+	History           HistoryConfig  `yaml:"history"`
+}
+
+// HistoryConfig controls the input history kept for replay (docs/29).
+type HistoryConfig struct {
+	// Enabled defaults to true.
+	Enabled   *bool  `yaml:"enabled"`
+	Retention string `yaml:"retention"`
+}
+
+// IsEnabled reports whether the history is recorded.
+func (h HistoryConfig) IsEnabled() bool { return h.Enabled == nil || *h.Enabled }
+
+// EffectiveRetention returns the configured retention or DefaultQuotaHistoryRetention (90 days).
+func (h HistoryConfig) EffectiveRetention() time.Duration {
+	return parseDurationOrDefault(h.Retention, DefaultQuotaHistoryRetention)
 }
 
 // EffectiveUsageFormat returns the configured usage snapshot format, defaulting to "legacy".
@@ -763,6 +781,7 @@ var sessionLogGlobRe = regexp.MustCompile(`^[A-Za-z0-9/._*?~-]+$`)
 type PoolConfig struct {
 	WeeklyHours             float64        `yaml:"weekly_hours"`
 	ReservePercent          float64        `yaml:"reserve_percent"`
+	Schedule                *PoolSchedule  `yaml:"schedule,omitempty"`
 	Cooldown                CooldownConfig `yaml:"cooldown"`
 	Requeue                 RequeueConfig  `yaml:"requeue"`
 	Provider                string         `yaml:"provider"`
@@ -890,6 +909,9 @@ func (c *Config) Validate() error {
 	if err := c.validateStateChecks(); err != nil {
 		errs = append(errs, err)
 	}
+	if err := c.validateSecretScan(); err != nil {
+		errs = append(errs, err)
+	}
 	if err := c.validateRequeue(); err != nil {
 		errs = append(errs, err)
 	}
@@ -992,6 +1014,9 @@ func (c *Config) Validate() error {
 	if err := validatePositiveDuration("quota.gate_check_interval", c.Quota.GateCheckInterval); err != nil {
 		errs = append(errs, err)
 	}
+	if err := validatePositiveDuration("quota.history.retention", c.Quota.History.Retention); err != nil {
+		errs = append(errs, err)
+	}
 	if mode := strings.TrimSpace(c.Quota.GateMode); mode != "" && mode != GateModeOff && mode != GateModeDryRun && mode != GateModeEnforce {
 		errs = append(errs, fmt.Errorf("quota.gate_mode %q is not supported (allowed: %q, %q, %q)", mode, GateModeOff, GateModeDryRun, GateModeEnforce))
 	}
@@ -1023,6 +1048,9 @@ func (c *Config) Validate() error {
 		}
 		if v := pool.ReservePercent; math.IsNaN(v) || v < 0 || v > 100 {
 			errs = append(errs, fmt.Errorf("pools.%s.reserve_percent must be between 0 and 100 (got %v)", name, v))
+		}
+		if pool.Schedule != nil {
+			errs = append(errs, pool.Schedule.validate("pools."+name+".schedule")...)
 		}
 		if strings.ContainsAny(pool.UsagePlugin, "\x00\r\n") {
 			errs = append(errs, fmt.Errorf("pools.%s.usage_plugin must not contain NUL or newline characters", name))

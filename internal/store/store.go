@@ -160,6 +160,14 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate jobs.completed_at: %w", err)
 	}
+	if err := ensureJobsColumn(ctx, writeDB, "admission_request", `ALTER TABLE jobs ADD COLUMN admission_request TEXT NOT NULL DEFAULT ''`); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate jobs.admission_request: %w", err)
+	}
+	if _, err := writeDB.ExecContext(ctx, usageIntervalSchemaSQL); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate usage intervals: %w", err)
+	}
 	if _, err := writeDB.ExecContext(ctx, stateCheckSchemaSQL); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate state checks: %w", err)
@@ -171,6 +179,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 	if _, err := writeDB.ExecContext(ctx, changeGuardSchemaSQL); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate change guards: %w", err)
+	}
+	if _, err := writeDB.ExecContext(ctx, supersedeSchemaSQL); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate supersede registrations: %w", err)
 	}
 	if err := ensureHeldJobsColumns(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
@@ -392,6 +404,10 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 	if err := ValidateOnRateLimit(p.OnRateLimit); err != nil {
 		return nil, false, err
 	}
+	if err := ValidateSupersede(p); err != nil {
+		return nil, false, err
+	}
+	p.SupersedeKey = strings.TrimSpace(p.SupersedeKey)
 
 	var (
 		result  *Job
@@ -405,11 +421,18 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 			if err := matchJobStateChecks(ctx, conn, existing.ID, p); err != nil {
 				return err
 			}
+			if err := matchRegisteredSupersedeKey(ctx, conn, existing.RequestID, p); err != nil {
+				return err
+			}
 			result = existing
 			created = false
 			return nil
 		}
 		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+
+		if err := checkHeldBeforeCreate(ctx, conn, p); err != nil {
 			return err
 		}
 
@@ -427,11 +450,17 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 					if err := matchJobStateChecks(ctx, conn, existing.ID, p); err != nil {
 						return err
 					}
+					if err := matchRegisteredSupersedeKey(ctx, conn, existing.RequestID, p); err != nil {
+						return err
+					}
 					result = existing
 					created = false
 					return nil
 				}
 			}
+			return err
+		}
+		if err := registerSupersedeTx(ctx, conn, changes, params, &job.ID, ""); err != nil {
 			return err
 		}
 		result = job
@@ -497,6 +526,10 @@ func (s *Store) insertJobTx(
 		chainSeqArg = chainSeq
 	}
 
+	admissionRequest, err := encodeAdmissionRequest(p.AdmissionRequest)
+	if err != nil {
+		return nil, err
+	}
 	allocID, err := s.jobAllocationTx(ctx, conn, &p, chainRunID)
 	if err != nil {
 		return nil, err
@@ -509,14 +542,16 @@ func (s *Store) insertJobTx(
 			claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
 			created_at, updated_at, model, pool, alt_pools, session_id, created_by,
 			selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
-			effort, chain_run_id, chain_seq, on_rate_limit, session_source, session_endpoint, session_account, session_fallback, worktree_allocation_id
+			effort, chain_run_id, chain_seq, on_rate_limit, session_source, session_endpoint, session_account, session_fallback, worktree_allocation_id,
+			admission_request
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?,
 			'', NULL, 0, '', '', NULL,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?, ?, ?, ?
+			?, ?, ?, ?, ?, ?, ?, ?, ?,
+			?
 		)
 	`,
 		p.RequestID, p.Title, string(status), p.Agent, p.Host, p.Workdir, worktreeSpecJSON, p.TargetRef,
@@ -524,6 +559,7 @@ func (s *Store) insertJobTx(
 		nowStr, nowStr, p.Model, p.Pool, altPoolsJSON, p.SessionID, strings.TrimSpace(p.CreatedBy),
 		p.SelectedAgent, p.SelectedModel, p.SelectedPool, p.SelectionReason, p.SelectionMode,
 		effort, chainRunArg, chainSeqArg, p.OnRateLimit, p.SessionSource, p.SessionEndpoint, p.SessionAccount, p.SessionFallback, allocID,
+		admissionRequest,
 	)
 	if err != nil {
 		return nil, err
@@ -907,7 +943,7 @@ func (s *Store) completeTx(ctx context.Context, conn *sql.Conn, changes *[]statu
 				return err
 			}
 			if err == nil && job.ClaimedAt.After(c.TriggeredAt) {
-				if _, err := clearCooldown(ctx, conn, pool, "success", time.Now(), ""); err != nil {
+				if _, err := s.clearCooldown(ctx, conn, pool, "success", time.Now(), ""); err != nil {
 					return err
 				}
 			}
@@ -1182,6 +1218,10 @@ func (s *Store) Requeue(ctx context.Context, jobID int64) (*Job, error) {
 		}
 
 		if err := resetPreconditionsTx(ctx, conn, jobID); err != nil {
+			return err
+		}
+		// A person's requeue wins over superseding; the history stays (docs/20).
+		if _, err := conn.ExecContext(ctx, `UPDATE supersede_registrations SET superseded_by_seq = NULL WHERE job_id = ?`, jobID); err != nil {
 			return err
 		}
 		if err := s.insertOutboxTx(ctx, conn, jobID, "requeue", "queued", nowStr); err != nil {
@@ -1780,7 +1820,7 @@ const jobColumns = `
 	selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
 	effort, chain_run_id, chain_seq,
 	rate_limit_retries, retry_after, on_rate_limit,
-	usage_start, usage_end,
+	usage_start, usage_end, admission_request,
 	coalesce((SELECT hold_id FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), ''),
 	coalesce((SELECT workdir FROM workspace_holds WHERE job_id = jobs.id AND claim_token = jobs.claimed_by AND jobs.status = 'claimed'), ''),
 	worktree_allocation_id,
@@ -1824,6 +1864,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		retryAfter      sql.NullString
 		usageStartStr   string
 		usageEndStr     string
+		admissionStr    string
 	)
 	err := s.Scan(
 		&j.ID, &j.RequestID, &j.Title, &statusStr,
@@ -1834,7 +1875,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&j.SelectedAgent, &j.SelectedModel, &j.SelectedPool, &j.SelectionReason, &j.SelectionMode,
 		&j.Effort, &chainRunID, &chainSeq,
 		&j.RateLimitRetries, &retryAfter, &j.OnRateLimit,
-		&usageStartStr, &usageEndStr,
+		&usageStartStr, &usageEndStr, &admissionStr,
 		&j.WorkspaceHoldID, &j.LaunchWorkdir,
 		&j.WorktreeAllocationID, &j.AllocationBranch, &j.AllocationState, &j.AllocationArchive,
 	)
@@ -1842,6 +1883,9 @@ func scanJob(s rowScanner) (*Job, error) {
 		return nil, err
 	}
 	j.Status = Status(statusStr)
+	if j.AdmissionRequest, err = decodeAdmissionRequest(admissionStr); err != nil {
+		return nil, fmt.Errorf("parse admission_request: %w", err)
+	}
 	j.ChainRunID = chainRunID.String
 	j.ChainSeq = int(chainSeq.Int64)
 	if parentID.Valid {
@@ -2141,6 +2185,25 @@ func decodeAltPools(raw string) ([]string, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func encodeAdmissionRequest(r *AdmissionRequest) (string, error) {
+	if r == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(r)
+	return string(b), err
+}
+
+func decodeAdmissionRequest(raw string) (*AdmissionRequest, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var r AdmissionRequest
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
 }
 
 func encodeWorktreeSpec(spec *WorktreeSpec) (string, error) {

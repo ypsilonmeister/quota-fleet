@@ -131,6 +131,10 @@ type Job struct {
 	// Effort is the per-job reasoning effort (docs/21). Empty means the agent's default.
 	Effort string
 
+	// AdmissionRequest is nil for jobs registered without admission or before it was
+	// recorded (docs/29).
+	AdmissionRequest *AdmissionRequest `json:"-"`
+
 	// ChainRunID / ChainSeq identify the chain run step this job belongs to (docs/22).
 	// Empty / 0 for jobs outside a chain run.
 	ChainRunID string
@@ -180,6 +184,19 @@ type UsageDelta struct {
 	Reason           string   `json:"reason,omitempty"`
 	WeeklySkipReason string   `json:"weekly_skip_reason,omitempty"`
 	ShortSkipReason  string   `json:"short_skip_reason,omitempty"`
+	// WeeklyUnchanged / ShortUnchanged mark a comparable window whose remaining value did
+	// not move: the consumption is unmeasurable, not zero (docs/29).
+	WeeklyUnchanged bool `json:"weekly_unchanged,omitempty"`
+	ShortUnchanged  bool `json:"short_unchanged,omitempty"`
+	// Overlap is set only on job detail; nil means it was not determined (#108).
+	Overlap *UsageOverlap `json:"overlap,omitempty"`
+}
+
+// UsageOverlap lists the fleet jobs that used the same pool during a job's interval.
+type UsageOverlap struct {
+	Overlapped bool    `json:"overlapped"`
+	JobIDs     []int64 `json:"job_ids"` // ascending, at most maxOverlapJobIDs
+	JobCount   int     `json:"job_count"`
 }
 
 // Values of jobs.session_source (Issue #176). Empty means unset, or an ID given through the API.
@@ -206,7 +223,7 @@ func ValidateOnRateLimit(v string) error {
 	case OnRateLimitDefault, OnRateLimitRequeue, OnRateLimitFail:
 		return nil
 	}
-	return fmt.Errorf("%w: on_rate_limit must be \"requeue\" or \"fail\" (got %q)", ErrInvalidInput, v)
+	return fmt.Errorf("%w: on_rate_limit must be \"requeue\" or \"fail\"", ErrInvalidInput)
 }
 
 // CreateJobParams holds input fields for CreateJob.
@@ -260,6 +277,32 @@ type CreateJobParams struct {
 
 	// ChangeGuard bounds what the job may change (docs/28-change-guard.md).
 	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
+
+	// SupersedeKey cancels the older unstarted registrations of the same key (docs/20).
+	SupersedeKey string `json:"supersede_key,omitempty"`
+	// SupersedeOwnOnly limits that to registrations of CreatedBy. The API sets it for a
+	// token without operate; it is kept only in the registration row.
+	SupersedeOwnOnly bool `json:"-"`
+
+	// AdmissionRequest is the request before the Selector and the Gate (docs/29). It is
+	// set by admission only and is not part of any API response.
+	AdmissionRequest *AdmissionRequest `json:"admission_request,omitempty"`
+}
+
+// AdmissionRequest holds what a registration asked for, before the Selector and the Gate
+// filled or replaced any value. It carries no instructions, title or session ID.
+type AdmissionRequest struct {
+	Role          string   `json:"role,omitempty"`
+	Weight        string   `json:"weight,omitempty"`
+	Agent         string   `json:"agent,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	Pool          string   `json:"pool,omitempty"`
+	AltPools      []string `json:"alt_pools,omitempty"`
+	Effort        string   `json:"effort,omitempty"`
+	HasSession    bool     `json:"has_session,omitempty"`
+	ReviewOfJobID int64    `json:"review_of_job_id,omitempty"`
+	// InvalidHint marks a role or weight that was dropped because it is not supported.
+	InvalidHint bool `json:"invalid_hint,omitempty"`
 }
 
 // CompleteResult holds the outcome of Complete.

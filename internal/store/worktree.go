@@ -209,7 +209,7 @@ func (s *Store) PlanWorktree(hostName string, spec *WorktreeSpec, stateBranch st
 	}
 	host, ok := s.config.Hosts[hostName]
 	if !ok {
-		return invalid("host %q is not configured", hostName)
+		return invalid("workspace host is not configured")
 	}
 	if !host.HostGateProbes() {
 		return invalid("only Linux hosts are supported")
@@ -227,13 +227,13 @@ func (s *Store) PlanWorktree(hostName string, spec *WorktreeSpec, stateBranch st
 	branch := strings.TrimSpace(spec.Branch)
 	if stateBranch = strings.TrimSpace(stateBranch); stateBranch != "" {
 		if branch != "" && branch != stateBranch {
-			return invalid("worktree_spec.branch %q differs from state_target.branch %q", branch, stateBranch)
+			return invalid("worktree_spec.branch differs from state_target.branch")
 		}
 		branch = stateBranch
 	}
 	for _, ref := range []string{base, branch} {
 		if strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, "\x00\n") {
-			return invalid("invalid ref %q", ref)
+			return invalid("invalid base_ref or branch")
 		}
 	}
 	id, err := newUUIDv4()
@@ -250,7 +250,7 @@ func (s *Store) PlanWorktree(hostName string, spec *WorktreeSpec, stateBranch st
 	}
 	for _, p := range []string{a.RepoPath, a.Path, a.ArchiveDir()} {
 		if config.PathDenied(p, host.DenyPaths) {
-			return invalid("%q is denied by deny_paths", p)
+			return invalid("the repository or worktree path is denied by deny_paths")
 		}
 	}
 	return a, nil
@@ -270,7 +270,7 @@ func (s *Store) insertAllocationTx(ctx context.Context, conn *sql.Conn, a *Workt
 			return err
 		}
 		if other.State != WorktreeReserved || other.PrepareStartedAt != nil || referenced {
-			return fmt.Errorf("%w: branch %q is used by allocation %s", ErrWorktreeBranchInUse, a.Branch, other.ID)
+			return fmt.Errorf("%w: the branch is used by allocation %s", ErrWorktreeBranchInUse, other.ID)
 		}
 		if err := closeUnstartedTx(ctx, conn, other.ID, nowStr); err != nil {
 			return err
@@ -362,7 +362,7 @@ func (s *Store) bindExplicitWorkdirTx(ctx context.Context, conn *sql.Conn, p *Cr
 	var id, state string
 	err := conn.QueryRowContext(ctx, `SELECT id, state FROM worktree_allocations WHERE host = ? AND path = ?`, hostName, clean).Scan(&id, &state)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && state != WorktreeReserved && state != WorktreePresent) {
-		return fmt.Errorf("%w: workdir %q is in the managed worktree area but is not a usable allocation", ErrConflict, workdir)
+		return fmt.Errorf("%w: workdir is in the managed worktree area but is not a usable allocation", ErrConflict)
 	}
 	if err != nil {
 		return err

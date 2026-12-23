@@ -1559,6 +1559,9 @@ function formatTime(iso) {
     if (p === "/ui/approvals") {
       return { name: "approvals" };
     }
+    if (p === "/ui/usage") {
+      return { name: "usage" };
+    }
     return { name: "not-found", path: p };
   }
 
@@ -1635,6 +1638,9 @@ function formatTime(iso) {
           break;
         case "approvals":
           await renderApprovals();
+          break;
+        case "usage":
+          await renderUsageConsumption();
           break;
         default:
           dom.app.replaceChildren(
@@ -1999,6 +2005,44 @@ function formatTime(iso) {
     dom.app.replaceChildren.apply(dom.app, sections);
   }
 
+  function formatAge(seconds) {
+    const s = Math.max(0, Math.floor(Number(seconds) || 0));
+    const d = Math.floor(s / 86400);
+    const h = Math.floor(s / 3600) % 24;
+    const m = Math.floor(s / 60) % 60;
+    if (d > 0) return d + "d " + h + "h";
+    if (h > 0) return h + "h " + m + "m";
+    if (m > 0) return m + "m";
+    return s + "s";
+  }
+
+  // The creation time and age of a hold.
+  function heldTimeCell(h) {
+    return el("td", { className: "mono small muted" }, [
+      el("div", { text: formatTime(h.created_at) }),
+      el("div", { text: L("held.age", { age: formatAge(h.held_seconds) }) })
+    ]);
+  }
+
+  // What tells holds of the same title apart: parent, supersede key and cancel reason.
+  function heldContextNodes(h) {
+    const nodes = [];
+    if (h.parent_id) {
+      nodes.push(el("div", { className: "small" }, [
+        navLink("/ui/jobs/" + h.parent_id, function () {
+          return t("held.parent", { id: h.parent_id, status: jobStatusLabel(h.parent_status) });
+        })
+      ]));
+    }
+    if (h.supersede_key) {
+      nodes.push(el("div", { className: "small mono", text: L("held.supersedeKey", { key: h.supersede_key }) }));
+    }
+    if (h.cancel_reason) {
+      nodes.push(el("div", { className: "small muted", text: L("held.cancelReason", { reason: h.cancel_reason }) }));
+    }
+    return nodes;
+  }
+
   function buildHeldSummaryTable(items) {
     if (!items || items.length === 0) {
       return el("div", { className: "card empty-state", text: L("dashboard.noHeldJobs") });
@@ -2007,13 +2051,13 @@ function formatTime(iso) {
       const title = (h.payload && h.payload.title) ? h.payload.title : L("common.noTitle");
       return el("tr", null, [
         el("td", { className: "mono" }, [navLink("/ui/gate/held", h.id)]),
-        el("td", { text: title }),
+        el("td", null, [el("div", { text: title })].concat(heldContextNodes(h))),
         el("td", { text: h.pool || "-" }),
         el("td", null, [
           el("div", { text: h.reason || "-" }),
           workspaceConflictNode(h.workspace_conflict)
         ]),
-        el("td", { className: "mono small muted", text: formatTime(h.created_at) })
+        heldTimeCell(h)
       ]);
     });
     return el("div", { className: "table-wrap" }, [
@@ -2763,18 +2807,55 @@ function formatTime(iso) {
       if (run.decision_resumed_run_id) {
         nodes.push(el("p", null, chainRunLink(run.decision_resumed_run_id, L("chain.successor"))));
       }
+        const scan = detail.secret_scan;
+        if (!limit && scan) {
+          nodes.push(el("p", { text: L("chain.secretScan", {
+            repo: scan.repo, pr: scan.pr, blocked: scan.blocked_total
+          }) }));
+          nodes.push(el("ul", null, (scan.findings || []).map((f) => el("li", {
+            className: "mono",
+            text: [f.rule, f.source, f.name + ":" + f.line + ":" + f.column, f.commit, f.fingerprint].filter(Boolean).join(" ")
+          }))));
+          const gaps = (scan.incomplete || []).filter((g) => !g.allowed);
+          if (gaps.length) {
+            nodes.push(el("h3", { text: L("chain.secretGaps") }),
+              el("ul", null, gaps.map((g) => el("li", { className: "mono", text: g.kind + " scan-incomplete " + g.fingerprint }))));
+          }
+          nodes.push(el("p", null, el("code", { text: scan.show_command })));
+          if (run.decision === "pending") {
+            nodes.push(el("p", null, el("code", { text: scan.resume_command })), el("p", { text: scan.resume_guidance }));
+          }
+        }
       if (limit) {
         const noChange = limit.cause === "fix_no_change";
-        nodes.push(el("p", { text: noChange ? L("chain.fixNoChange", {
-          round: limit.fix_round ?? "-", seq: limit.seq,
-          sha: limit.fix_head_sha || "-", source: limit.fix_head_source || "-"
-        }) : L("chain.limit", {
-          step: limit.step || "-", seq: limit.seq, rounds: limit.rounds_completed ?? "-", max: limit.max_rounds
-        }) }));
+        const loop = limit.cause === "non_convergence" ? limit.convergence || {} : null;
+        if (loop) {
+          nodes.push(el("p", { text: L("chain.nonConvergence", { step: limit.step || "-", seq: limit.seq }) }));
+          if (loop.rule === "unresolved_streak") {
+            nodes.push(el("p", { text: L("chain.unresolvedStreak", {
+              ids: (loop.finding_ids || []).join(", "), count: loop.observed, threshold: loop.threshold
+            }) }));
+            if (loop.findings) {
+              nodes.push(el("ul", null, loop.findings.map((f) => el("li", { text: f.id + ": " + f.text }))));
+            }
+          } else if (loop.rule === "tree_repeat") {
+            nodes.push(el("p", { text: L("chain.treeRepeat", {
+              kind: loop.kind || "-", sha: loop.head_sha || "-", tree: loop.tree_sha || "-",
+              commit: loop.match?.commit || "-"
+            }) }));
+          }
+        } else {
+          nodes.push(el("p", { text: noChange ? L("chain.fixNoChange", {
+            round: limit.fix_round ?? "-", seq: limit.seq,
+            sha: limit.fix_head_sha || "-", source: limit.fix_head_source || "-"
+          }) : L("chain.limit", {
+            step: limit.step || "-", seq: limit.seq, rounds: limit.rounds_completed ?? "-", max: limit.max_rounds
+          }) }));
+        }
         if (limit.job_id) {
           nodes.push(el("p", null, navLink("/ui/jobs/" + limit.job_id, L("common.jobLabel", { id: limit.job_id }), "mono")));
         }
-        if (noChange && limit.review_job_id) {
+        if ((noChange || loop) && limit.review_job_id) {
           nodes.push(el("p", null, navLink("/ui/jobs/" + limit.review_job_id, L("chain.reviewBasis", { id: limit.review_job_id }), "mono")));
         }
         nodes.push(el("p", { text: L("chain.verdict", {
@@ -2941,13 +3022,30 @@ function formatTime(iso) {
       return "-";
     }
 
+    function buildUsageOverlapNode(o) {
+      if (!o || !o.overlapped) {
+        return null;
+      }
+      const parts = [el("span", { text: L("usage.overlapLabel") })];
+      (o.job_ids || []).forEach(function (id, i) {
+        parts.push(el("span", { text: i === 0 ? " " : ", " }));
+        parts.push(navLink("/ui/jobs/" + id, "#" + id, "mono"));
+      });
+      const more = o.job_count - (o.job_ids || []).length;
+      if (more > 0) {
+        parts.push(el("span", { text: L("usage.overlapMore", { count: more }) }));
+      }
+      return el("div", { className: "alert alert-warn" }, parts);
+    }
+
     function buildUsageDeltaNode(curJob) {
       const d = curJob.usage_delta;
       if (!d) {
         return "-";
       }
+      const overlap = buildUsageOverlapNode(d.overlap);
       if (d.reason) {
-        return el("span", {
+        const reasonNode = el("span", {
           className: "muted",
           text: function () {
             return t("usage.deltaUnavailable", {
@@ -2956,6 +3054,7 @@ function formatTime(iso) {
             });
           }
         });
+        return overlap ? el("div", null, [reasonNode, overlap]) : reasonNode;
       }
       const hasWeekly = d.weekly_used_pct !== null && d.weekly_used_pct !== undefined;
       const hasShort = d.short_used_pct !== null && d.short_used_pct !== undefined;
@@ -2964,10 +3063,10 @@ function formatTime(iso) {
           className: "mono",
           text: function () {
             const wText = hasWeekly
-              ? (String(d.weekly_used_pct) + "%")
+              ? (d.weekly_unchanged ? t("usage.unchanged") : String(d.weekly_used_pct) + "%")
               : t("usage.windowSkipped", { reason: usageReasonText(d.weekly_skip_reason) });
             const sText = hasShort
-              ? (String(d.short_used_pct) + "%")
+              ? (d.short_unchanged ? t("usage.unchanged") : String(d.short_used_pct) + "%")
               : t("usage.windowSkipped", { reason: usageReasonText(d.short_skip_reason) });
             return t("usage.deltaSummary", {
               weekly: wText,
@@ -2977,6 +3076,9 @@ function formatTime(iso) {
           }
         })
       ];
+      if (overlap) {
+        nodes.push(overlap);
+      }
       if (hasWeekly || hasShort) {
         nodes.push(el("div", { className: "muted small", text: L("usage.windowCaveat") }));
         if (d.granularity === "integer_percent") {
@@ -3803,14 +3905,14 @@ function formatTime(iso) {
           el("td", null, [
             el("div", { text: title }),
             el("div", { className: "small muted mono", text: agentHost })
-          ]),
+          ].concat(heldContextNodes(h))),
           el("td", { className: "mono small", text: poolsText }),
           el("td", null, [
             el("div", { text: h.reason || "-" }),
             workspaceConflictNode(h.workspace_conflict)
           ]),
           el("td", { className: "mono small", text: h.snapshot_summary || "-" }),
-          el("td", { className: "mono small muted", text: formatTime(h.created_at) }),
+          heldTimeCell(h),
           el("td", null, actionCellChildren)
         ]);
       });
@@ -4166,6 +4268,105 @@ function formatTime(iso) {
       lines.push(el("p", { className: "muted", text: L("approvals.needScope") }));
     }
     return el("div", { className: "card" }, lines);
+  }
+
+  // ==================== Usage consumption (/ui/usage) ====================
+  async function renderUsageConsumption() {
+    setLoading(L("consumption.title"));
+    const res = await apiFetch("/usage/consumption");
+    if (!res.ok) {
+      throw i18nError(errorMessageFromResp(res, "consumption.fetchFailed"));
+    }
+    const report = res.data || {};
+    const groups = report.groups || [];
+
+    const sections = [
+      el("div", { className: "page-header" }, [el("h1", { text: L("consumption.title") })]),
+      el("p", {
+        className: "muted small",
+        text: L("consumption.scanned", { scanned: report.scanned_done_jobs || 0, measured: report.measured_jobs || 0 })
+      }),
+      el("p", { className: "muted small", text: L("consumption.note") }),
+      el("p", { className: "muted small", text: L("usage.windowCaveat") })
+    ];
+    if (groups.length === 0) {
+      sections.push(el("div", { className: "card empty-state", text: L("consumption.empty") }));
+    }
+
+    const byPool = new Map();
+    for (const g of groups) {
+      if (!byPool.has(g.key.pool)) byPool.set(g.key.pool, []);
+      byPool.get(g.key.pool).push(g);
+    }
+    for (const [pool, rows] of byPool) {
+      sections.push(el("section", { className: "section" }, [
+        el("h2", { className: "section-title mono", text: pool || "-" }),
+        buildConsumptionTable(rows)
+      ]));
+    }
+    dom.app.replaceChildren.apply(dom.app, sections);
+  }
+
+  function buildConsumptionTable(groups) {
+    function statsCell(w) {
+      return el("td", {
+        className: "mono small",
+        text: function () {
+          if (w.status !== "ok") {
+            return t("consumption.insufficient", { count: w.sample_count });
+          }
+          return w.median + "% (" + w.min + "–" + w.max + "%)";
+        }
+      });
+    }
+    function countCell(w) {
+      const skipped = Object.keys(w.skipped || {}).sort().map(function (reason) {
+        return reason + " " + w.skipped[reason];
+      }).join(", ");
+      return el("td", {
+        className: "mono small",
+        text: function () {
+          const base = t("consumption.counts", { samples: w.sample_count, unchanged: w.unchanged_count });
+          return skipped ? base + " / " + t("consumption.skipped", { reasons: skipped }) : base;
+        }
+      });
+    }
+    const rows = groups.map(function (g) {
+      const x = g.excluded || {};
+      return el("tr", null, [
+        el("td", { text: g.key.step ? g.key.step : L("consumption.noStep") }),
+        el("td", { className: "mono small", text: g.key.agent || "-" }),
+        el("td", { className: "mono small", text: g.key.model || "-" }),
+        el("td", { className: "mono small", text: g.key.effort || "-" }),
+        statsCell(g.weekly),
+        countCell(g.weekly),
+        statsCell(g.short),
+        countCell(g.short),
+        el("td", {
+          className: "small",
+          text: L("consumption.excluded", {
+            retried: x.retried || 0,
+            notComparable: x.not_comparable || 0,
+            overlapped: x.overlapped || 0
+          })
+        })
+      ]);
+    });
+    const headers = [
+      L("consumption.columnStep"), L("consumption.columnAgent"), L("consumption.columnModel"),
+      L("consumption.columnEffort"), L("consumption.columnWeekly"), L("consumption.columnWeeklyCounts"),
+      L("consumption.columnShort"), L("consumption.columnShortCounts"), L("consumption.columnExcluded")
+    ];
+    return el("div", { className: "table-wrap" }, [
+      el("table", null, [
+        el("thead", null, [
+          el("tr", null, headers.map(function (label) {
+            return el("th", { text: label });
+          }))
+        ]),
+        el("tbody", null, rows)
+      ])
+    ]);
   }
 
   // ==================== 8. Agent Versions (/ui/agents) ====================

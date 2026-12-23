@@ -18,6 +18,29 @@ func ensureUsageColumns(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+// usageIntervalSchemaSQL keeps the measured interval of every claim. requeue and reset erase
+// claimed_at and the measurements from jobs, but the attempt still consumed the pool (#108).
+const usageIntervalSchemaSQL = `
+CREATE TABLE IF NOT EXISTS usage_intervals (
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    claim_nonce TEXT NOT NULL,
+    pool TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NULL,
+    PRIMARY KEY (job_id, claim_nonce)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_intervals_pool ON usage_intervals(pool);
+CREATE TRIGGER IF NOT EXISTS trg_usage_intervals_close
+AFTER UPDATE OF status, claimed_by ON jobs
+FOR EACH ROW
+WHEN OLD.status = 'claimed'
+    AND (NEW.status <> 'claimed' OR NEW.claimed_by <> OLD.claimed_by)
+BEGIN
+    UPDATE usage_intervals SET ended_at = NEW.updated_at
+    WHERE job_id = NEW.id AND ended_at IS NULL;
+END;
+`
+
 func decodeUsageMeasurement(raw string) (*UsageMeasurement, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -73,10 +96,29 @@ func (s *Store) RecordUsageStart(ctx context.Context, job *Job, m *UsageMeasurem
 		if err := verifyHostClaim(ctx, conn, job); err != nil {
 			return err
 		}
-		_, err := conn.ExecContext(ctx,
+		res, err := conn.ExecContext(ctx,
 			`UPDATE jobs SET usage_start = ?, usage_end = '' WHERE id = ? AND status = 'claimed' AND claimed_by = ?`,
 			string(raw), job.ID, job.ClaimedBy,
 		)
+		if err != nil {
+			return err
+		}
+		// No row: the claim is gone, and nothing would ever close the interval.
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		pool := cp.Pool
+		if pool == "" {
+			pool = s.cooldownPool(job.Pool, job.Agent, job.Model)
+		}
+		started := minNonZeroTime(job.ClaimedAt, ptrTime(cp.MeasuredAt))
+		if started.IsZero() {
+			started = time.Now()
+		}
+		_, err = conn.ExecContext(ctx, `INSERT INTO usage_intervals (job_id, claim_nonce, pool, started_at)
+			VALUES (?, ?, ?, ?) ON CONFLICT (job_id, claim_nonce) DO UPDATE SET
+			pool = excluded.pool, started_at = excluded.started_at, ended_at = NULL`,
+			job.ID, cp.ClaimNonce, pool, formatTime(started))
 		return err
 	})
 	if err != nil {
@@ -170,6 +212,8 @@ func ComputeUsageDelta(start, end *UsageMeasurement) *UsageDelta {
 		Granularity:      granularity,
 		WeeklySkipReason: weeklySkip,
 		ShortSkipReason:  shortSkip,
+		WeeklyUnchanged:  weeklyUsed != nil && *weeklyUsed == 0,
+		ShortUnchanged:   shortUsed != nil && *shortUsed == 0,
 	}
 }
 

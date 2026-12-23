@@ -367,3 +367,38 @@ func TestChainApprovalAPIAndResume(t *testing.T) {
 		t.Fatalf("resumed fix: %+v %q", s.Step, s.Job.Instructions)
 	}
 }
+
+// A human rejection is rework, not a reviewer's finding: it never stops as non_convergence,
+// and the accepted review it rejects still ends the unresolved streak.
+func TestChainApprovalRejectWithConvergenceGuard(t *testing.T) {
+	e := newChainEnv(t, "off")
+	d := guardDefinition(e, "guardreject", chain.ConvergenceStop, 6)
+	d.Steps.Fix.Instructions += " human={{approval.comment}}"
+	d.Steps.PublishApproval = &chain.StepTemplate{Action: chain.ApprovalAction}
+	r := e.createDefinedRun(d)
+	capturePublishTarget(e, r, 17)
+	e.sweep()
+	for _, commit := range []string{commitA, commitB} {
+		guardReview(e, r.ID, commit, []string{"r1-1"})
+		completeFix(e, r.ID, "")
+		e.sweep()
+	}
+	capturePublishReviewAt(e, e.run(r.ID), 17, store.ChainBranchOKToMerge, commitC)
+	e.sweep()
+	checks := len(e.checks(r.ID))
+	e.decide(r.ID, "reject", "rename it")
+	e.sweep()
+	s := e.snapshot(r.ID)
+	if s.Run.Status != store.ChainRunRunning || s.Step.Step != store.ChainStepFix || !strings.Contains(s.Job.Instructions, "human=rename it") {
+		t.Fatalf("no rework: %+v %+v", s.Run, s.Step)
+	}
+	if got := len(e.checks(r.ID)); got != checks {
+		t.Fatalf("the rejection was evaluated: %d checks, want %d", got, checks)
+	}
+	completeFix(e, r.ID, "")
+	e.sweep()
+	guardReview(e, r.ID, strings.Repeat("d", 40), []string{"r1-1"})
+	if s = e.snapshot(r.ID); s.Run.Status != store.ChainRunRunning || s.Step.Step != store.ChainStepFix {
+		t.Fatalf("streak survived an accepted review: %+v %+v", s.Run, s.Step)
+	}
+}
