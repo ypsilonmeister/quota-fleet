@@ -272,7 +272,11 @@ func (s *Store) ungatedRequeueEnforce(gated bool) bool {
 
 // blockedCooldownPools runs under the same write transaction as claim or release.
 // A released job remains queued until it can take the probe slot.
-func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, now time.Time, release bool) (map[string]cooldownBlock, error) {
+//
+// releaseProject matters only with release and enforced project limits: a release for a
+// project with a free slot does not count the queued jobs of full projects as probe
+// reservations (docs/29). Claim still admits one probe at a time.
+func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, now time.Time, release bool, releaseProject string) (map[string]cooldownBlock, error) {
 	if !s.enforceCooldown() {
 		return nil, nil
 	}
@@ -301,6 +305,15 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, n
 	rows.Close()
 	if err != nil || len(probes) == 0 {
 		return blocked, err
+	}
+	var used map[string]int
+	if release && s.ProjectLimitsMode() == config.SchedulingEnforce {
+		if used, err = projectUsage(ctx, conn); err != nil {
+			return nil, err
+		}
+		if s.projectFull(used, releaseProject) {
+			used = nil
+		}
 	}
 	var reached *ProjectBudgets
 	if s.enforceProjectBudget() {
@@ -331,6 +344,9 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, n
 		if !ok {
 			continue
 		}
+		if status == "queued" && used != nil && s.projectFull(used, project) {
+			continue
+		}
 		if _, over := reached.Reached(project)[pool]; over && status == "queued" {
 			continue // it cannot be claimed, so it must not hold the probe slot
 		}
@@ -349,155 +365,4 @@ func (s *Store) blockedCooldownPools(ctx context.Context, conn hostGateReader, n
 		blocked[pool] = cooldownBlock{state: c}
 	}
 	return blocked, rows.Err()
-}
-
-// claimCandidate picks the oldest claimable queued job (or checks jobID when non-zero).
-// A rate-limit requeued job is claimable only when its pre-computed Gate verdict allows
-// it; otherwise it waits for retry_after and the cooldown of its pool.
-func (s *Store) claimCandidate(ctx context.Context, conn *sql.Conn, now time.Time, id int64, verdicts map[int64]RequeueGateVerdict, hosts map[string]HostGateState, workspace *workspaceKey, skip map[int64]struct{}) (int64, *RequeueGateVerdict, error) {
-	blocked, err := s.blockedCooldownPools(ctx, conn, now, false)
-	if err != nil {
-		return 0, nil, err
-	}
-	var budgets *ProjectBudgets
-	if s.enforceProjectBudget() {
-		if budgets, err = s.projectBudgets(ctx, conn, s.preconditionNow()); err != nil {
-			return 0, nil, err
-		}
-	}
-	gated := s.requeueGate.Load() != nil
-	// Under enforce a requeued job must pass the Gate (snapshot + cooldowns) before it is
-	// claimed again; without an installed Gate it stays queued (fail-closed, Issue #56 §3.2).
-	ungatedEnforce := s.ungatedRequeueEnforce(gated)
-	// retry_after is compared in Go (RFC3339Nano text does not sort reliably), so LIMIT 1
-	// is only safe when no queued job carries one; otherwise a waiting job at the head
-	// would shadow a claimable one.
-	var waiting int
-	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE status='queued' AND retry_after IS NOT NULL)`).Scan(&waiting); err != nil {
-		return 0, nil, err
-	}
-	// A backed off or unavailable managed job at the head must not shadow younger jobs.
-	var managed bool
-	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE status='queued' AND worktree_allocation_id <> '')`).Scan(&managed); err != nil {
-		return 0, nil, err
-	}
-	q := `SELECT j.id, j.pool, j.agent, j.model, j.rate_limit_retries, j.retry_after, j.updated_at, j.host,
-		coalesce(p.failures,0), coalesce(p.repair,0), coalesce(p.retry_at,0), j.worktree_allocation_id <> '',
-		coalesce((SELECT state FROM worktree_allocations w WHERE w.id = j.worktree_allocation_id), ''),
-		j.project
-		FROM jobs j LEFT JOIN host_gate_preparations p ON p.job_id=j.id
-		WHERE j.status='queued' AND (?=0 OR j.id=?)`
-	args := []any{id, id}
-	switch {
-	case workspace != nil:
-		// A job waiting for its next precondition evaluation is passed over.
-		q += ` AND NOT EXISTS(SELECT 1 FROM job_preconditions c WHERE c.job_id=j.id AND c.next_attempt_at > ?)`
-		args = append(args, s.preconditionNow().Unix())
-	case id == 0:
-		// Only the launcher passes the precondition gate.
-		q += ` AND NOT EXISTS(SELECT 1 FROM job_preconditions c WHERE c.job_id=j.id)`
-	}
-	q += ` ORDER BY j.created_at,j.id`
-	if workspace == nil && len(blocked) == 0 && !gated && !ungatedEnforce && waiting == 0 && s.HostGateMode() != "enforce" && !s.PrepareRetryEnabled() && len(skip) == 0 && !managed && !s.enforceProjectBudget() {
-		q += " LIMIT 1"
-	}
-	rows, err := conn.QueryContext(ctx, q, args...)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer rows.Close()
-	byID := id != 0
-	for rows.Next() {
-		var pool, agent, model, host string
-		var prep prepState
-		var allocState, project string
-		var retries int
-		var retryAfter *string
-		var updatedAt string
-		if err := rows.Scan(&id, &pool, &agent, &model, &retries, &retryAfter, &updatedAt, &host, &prep.failures, &prep.repair, &prep.retryAt, &prep.managed, &allocState, &project); err != nil {
-			return 0, nil, err
-		}
-		if _, ok := skip[id]; ok && !byID {
-			continue
-		}
-		if reason, _ := s.hostGateReason(hosts[host], prep, now, false); reason != "" {
-			if byID {
-				return 0, nil, fmt.Errorf("%w: %s", ErrHostGateBlocked, reason)
-			}
-			continue
-		}
-		// Only the launcher can use a managed worktree, and only one that is not being removed.
-		if prep.managed && ((workspace == nil && !byID) || (allocState != WorktreeReserved && allocState != WorktreePresent)) {
-			continue
-		}
-		pool = s.cooldownPool(pool, agent, model)
-		waitingRetry := false
-		if retryAfter != nil {
-			t, err := parseTime(*retryAfter)
-			if err != nil {
-				return 0, nil, fmt.Errorf("parse retry_after: %w", err)
-			}
-			waitingRetry = t.After(now)
-		}
-		if ungatedEnforce && retries > 0 {
-			continue
-		}
-		var verdict *RequeueGateVerdict
-		if gated && retries > 0 {
-			v, ok := verdicts[id]
-			if !ok || !v.Allow {
-				// Fail closed: no verdict means the job was requeued after the evaluation.
-				continue
-			}
-			// The verdict was evaluated before this transaction began. Honour it only
-			// for the queue state it judged; if the job was claimed and requeued again
-			// (or moved pools) since, skip it until a fresh evaluation decides.
-			ut, err := parseTime(updatedAt)
-			if err != nil {
-				return 0, nil, fmt.Errorf("parse updated_at: %w", err)
-			}
-			if !v.matches(retries, pool, ut) {
-				continue
-			}
-			target := pool
-			if v.SelectedPool != "" {
-				target = v.SelectedPool
-			}
-			if retry, _, cooldown := claimPoolConstraints(pool, target, waitingRetry, blocked); retry || cooldown {
-				continue
-			}
-			if target != pool {
-				verdict = &v
-			}
-		} else if retry, _, cooldown := claimPoolConstraints(pool, "", waitingRetry, blocked); retry || cooldown {
-			continue
-		}
-		claimPool := pool
-		if verdict != nil {
-			claimPool = verdict.SelectedPool
-		}
-		if _, over := budgets.Reached(project)[claimPool]; over {
-			continue // stays queued until the window resets (docs/29)
-		}
-		if workspace != nil {
-			job, err := queryJobByID(ctx, conn, id)
-			if err != nil {
-				return 0, nil, err
-			}
-			key := s.workspaceKey(job)
-			hold, err := findWorkspaceConflict(ctx, conn, id, key)
-			if err != nil {
-				return 0, nil, err
-			}
-			if hold != nil {
-				continue
-			}
-			*workspace = key
-		}
-		return id, verdict, nil
-	}
-	if err := rows.Err(); err != nil {
-		return 0, nil, err
-	}
-	return 0, nil, sql.ErrNoRows
 }

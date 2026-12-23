@@ -35,6 +35,9 @@ type GateCheckerOptions struct {
 
 // ReleaseResult describes the outcome of evaluating and attempting to release a single held job.
 type ReleaseResult struct {
+	// probePool is set when this hold took, or waits for, the probe of a pool.
+	probePool string
+
 	Held         *store.HeldJob
 	Job          *store.Job
 	Created      bool
@@ -178,6 +181,11 @@ func (g *GateChecker) CheckOnce(ctx context.Context) error {
 		defer g.NotifyLauncher()
 	}
 
+	// Under enforced priority the whole queue is read first and released in priority
+	// order. Probe competition is observed from the results of the normal processing.
+	ordered := g.store.PriorityMode() == config.SchedulingEnforce
+	probes := newProbeObserver()
+	var queue []*store.HeldJob
 	if g.store.ProjectBudgetMode() == config.ProjectBudgetEnforce {
 		// A window reset frees queued jobs without any event, so wake the launcher.
 		defer g.NotifyLauncher()
@@ -198,7 +206,16 @@ func (g *GateChecker) CheckOnce(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("list held jobs: %w", err)
 		}
-		for _, held := range page.Held {
+		batch, last := page.Held, !page.HasMore || page.NextCursor == ""
+		if ordered {
+			queue = append(queue, page.Held...)
+			batch = nil
+			if last {
+				g.store.SortHeldByPriority(queue, g.now(), true)
+				batch = queue
+			}
+		}
+		for _, held := range batch {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -223,11 +240,18 @@ func (g *GateChecker) CheckOnce(ctx context.Context) error {
 				paceLoadRead = true
 			}
 			res, _ := g.tryReleaseHeld(ctx, held, heldSnap, heldSnapErr, true, paceLoad, budgets)
+			probes.observe(held, res)
 			if res != nil && res.Released {
 				g.clearWarn(held.ID)
 			}
 		}
-		if !page.HasMore || page.NextCursor == "" {
+		if last {
+			for _, pool := range probes.pools {
+				p := probes.byPool[pool]
+				if err := g.store.RecordHeldProbe(ctx, pool, p.winner, p.jobID, p.candidates, g.now()); err != nil {
+					g.logger.Printf("WARNING: failed to record held probe competition for pool %s: %v", pool, err)
+				}
+			}
 			g.pruneWarns(seenIDs)
 			return nil
 		}
@@ -468,6 +492,9 @@ func (g *GateChecker) tryReleaseHeld(
 			res.Held = out.Held
 		}
 		if errors.Is(err, store.ErrCooldownBlocked) {
+			if out != nil && out.ProbeWait && !out.AtProjectLimit {
+				res.probePool = out.ProbePool
+			}
 			return res, nil
 		}
 		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) {
@@ -518,6 +545,10 @@ func (g *GateChecker) tryReleaseHeld(
 			Reason:       out.PermanentErr.Error(),
 		}, out.PermanentErr
 	}
+	probePool := ""
+	if out.Released && !out.AtProjectLimit {
+		probePool = out.ProbePool
+	}
 	if out.Created && shadowPool != "" {
 		paceLoad[shadowPool]++
 		if shadowPool != eval.SelectedPool {
@@ -525,6 +556,7 @@ func (g *GateChecker) tryReleaseHeld(
 		}
 	}
 	return &ReleaseResult{
+		probePool:    probePool,
 		Held:         out.Held,
 		Job:          out.Job,
 		Created:      out.Created,
@@ -619,5 +651,34 @@ func (g *GateChecker) NotifyLauncher() {
 	select {
 	case g.launcherNotify <- struct{}{}:
 	default:
+	}
+}
+
+type probeRace struct {
+	winner     *store.HeldJob
+	jobID      int64
+	candidates []*store.HeldJob
+}
+
+type probeObserver struct {
+	pools  []string
+	byPool map[string]*probeRace
+}
+
+func newProbeObserver() *probeObserver { return &probeObserver{byPool: map[string]*probeRace{}} }
+
+func (o *probeObserver) observe(held *store.HeldJob, res *ReleaseResult) {
+	if res == nil || res.probePool == "" {
+		return
+	}
+	p := o.byPool[res.probePool]
+	if p == nil {
+		p = &probeRace{}
+		o.byPool[res.probePool] = p
+		o.pools = append(o.pools, res.probePool)
+	}
+	p.candidates = append(p.candidates, held)
+	if res.Released && res.Job != nil && p.winner == nil {
+		p.winner, p.jobID = held, res.Job.ID
 	}
 }

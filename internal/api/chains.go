@@ -46,6 +46,7 @@ type ChainRunDTO struct {
 	UpdatedAt         time.Time     `json:"updated_at"`
 	ResumedFromRunID  string        `json:"resumed_from_run_id,omitempty"`
 	ResumedFromSeq    int           `json:"resumed_from_seq,omitempty"`
+	Priority          string        `json:"priority,omitempty"`
 	// PendingApproval is set while the run waits for a person (docs/29).
 	PendingApproval *ChainPendingApprovalDTO `json:"pending_approval,omitempty"`
 	// Worktree is the managed worktree of the run (docs/28); only the ID in lists.
@@ -60,12 +61,12 @@ func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
 	if r.WorktreeAllocationID != "" {
 		worktree = &WorktreeRefDTO{ID: r.WorktreeAllocationID}
 	}
-	project := ""
+	project, priority := "", ""
 	if def, err := chain.DecodeStored(r.DefinitionJSON); err == nil {
-		project = def.Project
+		project, priority = def.Project, def.Priority
 	}
 	return &ChainRunDTO{
-		Project:  project,
+		Project: project, Priority: priority,
 		Worktree: worktree,
 		ID:       r.ID, RequestID: r.RequestID, Owner: r.Owner, Title: r.Title, Scope: r.Scope,
 		DefinitionHash: r.DefinitionHash, DefinitionVersion: r.DefinitionVersion,
@@ -180,6 +181,7 @@ type ChainNotificationDTO struct {
 
 // ChainDetailResponse is returned by GET /chains/{id} and POST /chains.
 type ChainDetailResponse struct {
+	Warnings      []string               `json:"warnings,omitempty"`
 	RoundLimit    *store.ChainRoundLimit `json:"round_limit,omitempty"`
 	SecretScan    *store.ChainSecretScan `json:"secret_scan,omitempty"`
 	Run           *ChainRunDTO           `json:"run"`
@@ -306,6 +308,10 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		owner = p.name
 	}
 
+	if def.Priority == store.PriorityUrgent && !s.authorizeUrgent(w, r) {
+		return
+	}
+
 	// Only local checks come before the request_id lookup, so a resend of an existing run
 	// is answered while GitHub is unreachable.
 	if def.Version == 2 {
@@ -375,7 +381,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, declared := s.store.Projects()[def.Project]; def.Project != "" && !declared {
+	if def.Project != "" && !s.store.ProjectAllowed(def.Project) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: unknown project %q (declare it in projects)", chain.ErrInvalidDefinition, def.Project))
 		return
 	}
@@ -531,6 +537,9 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 		return
 	}
 	out := ChainDetailResponse{Run: toChainRunDTO(run), Steps: []ChainStepDTO{}, Notifications: []ChainNotificationDTO{}, Created: created}
+	if warning := s.store.ProjectWarning(toChainRunDTO(run).Project); created != nil && warning != "" {
+		out.Warnings = []string{warning}
+	}
 	if a, err := s.store.ChainWorktree(ctx, run); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

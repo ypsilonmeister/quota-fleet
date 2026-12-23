@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,7 +58,7 @@ func runJob(args []string, stdout, stderr io.Writer) int {
 
 func printJobUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  quota-fleet job create --title <title> [--agent ...] [--host ...] [--workdir ...] [--instructions ...] [--acceptance ...] [--request-id ...] [--parent <id>] [--target-ref ...] [--model ...] [--pool ...] [--draft] [--supersede-key key] [--url URL] [--config fleet.yaml] [--direct [--db path]]")
+	fmt.Fprintln(w, "  quota-fleet job create --title <title> [--agent ...] [--host ...] [--workdir ...] [--instructions ...] [--acceptance ...] [--request-id ...] [--parent <id>] [--target-ref ...] [--model ...] [--pool ...] [--project ...] [--priority urgent|normal|background] [--draft] [--supersede-key key] [--url URL] [--config fleet.yaml] [--direct [--db path]]")
 	fmt.Fprintln(w, "  quota-fleet job list --status <status> [--limit N] [--cursor ID] [--db path] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job explain <id> | --held-id <held_id> [--json] [--url URL] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job get <id> [--db path] [--config fleet.yaml]")
@@ -114,6 +115,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		draft        bool
 		direct       bool
 		apiURL       string
+		priority     string
 		supersedeKey string
 	)
 
@@ -134,7 +136,8 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&model, "model", "", "model name")
 	fs.StringVar(&pool, "pool", "", "quota pool name")
 	fs.BoolVar(&draft, "draft", false, "create job in draft status")
-	fs.StringVar(&project, "project", "", "project the quota consumption is attributed to (inherited from --parent)")
+	fs.StringVar(&project, "project", "", "project for quota attribution and per-project limits (docs/29; inherited from --parent)")
+	fs.StringVar(&priority, "priority", "", "urgent, normal or background (urgent needs the operate scope)")
 	fs.StringVar(&supersedeKey, "supersede-key", "", "cancel older unstarted registrations with the same key (docs/20)")
 
 	if err := fs.Parse(args); err != nil {
@@ -172,6 +175,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		Model:              model,
 		Pool:               pool,
 		Project:            project,
+		Priority:           priority,
 		SupersedeKey:       supersedeKey,
 	}
 	if parentID > 0 {
@@ -231,10 +235,8 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 
 	// docs/29: same rules as POST /jobs for an explicit and an inherited project.
 	if params.Project != "" {
-		declared := false
-		if localCfg != nil {
-			_, declared = localCfg.Projects[params.Project]
-		}
+		params.Project = strings.TrimSpace(params.Project)
+		declared := localCfg != nil && config.ProjectAllowed(params.Project, localCfg.Quota.ProjectBudget.EffectiveMode(), localCfg.Projects, localCfg.Scheduling.ProjectLimits)
 		if !declared {
 			if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
 				fmt.Fprintf(stderr, "job create failed: unknown project %q (declare it in projects)\n", params.Project)
@@ -243,7 +245,7 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 		}
 	} else if params.ParentID != nil {
 		if parent, gerr := st.GetJob(ctx, *params.ParentID); gerr == nil {
-			params.Project = parent.Project
+			params.Project, params.ProjectInherited = parent.Project, true
 		}
 	}
 
@@ -269,7 +271,8 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		Agent: params.Agent, Host: params.Host, Workdir: params.Workdir,
 		TargetRef: params.TargetRef, Instructions: params.Instructions,
 		AcceptanceCriteria: params.AcceptanceCriteria, ParentID: params.ParentID,
-		Model: params.Model, Pool: params.Pool, Project: params.Project, SupersedeKey: params.SupersedeKey,
+		Model: params.Model, Pool: params.Pool, SupersedeKey: params.SupersedeKey,
+		Project: params.Project, Priority: params.Priority,
 	})
 	if err != nil {
 		return err
@@ -289,6 +292,7 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		job := result.Job
 		printCreatedJob(stdout, job.ID, job.Status, job.Title, job.RequestID, result.Created)
 		printWorkspaceBlocker(stdout, job.WorkspaceConflict)
+		printSchedulingWarning(stdout, result.Warnings, params.Project)
 	case http.StatusAccepted:
 		var result api.HoldJobResponse
 		if err := dec.Decode(&result); err != nil {
@@ -315,10 +319,17 @@ func createJobViaAPI(ctx context.Context, cfgPath string, explicitConfig bool, a
 		if result.Held != nil {
 			printWorkspaceBlocker(stdout, result.Held.WorkspaceConflict)
 		}
+		printSchedulingWarning(stdout, result.Warnings, params.Project)
 	default:
 		return jobAPIResponseError("/jobs", resp)
 	}
 	return nil
+}
+
+func printSchedulingWarning(w io.Writer, warnings []string, project string) {
+	if slices.Contains(warnings, "project_not_configured") {
+		fmt.Fprintf(w, "  warning: project %q has no limit in fleet.yaml (project_not_configured)\n", project)
+	}
 }
 
 func jobConfigExplicit(fs *flag.FlagSet) bool {

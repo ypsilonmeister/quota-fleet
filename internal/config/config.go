@@ -135,6 +135,7 @@ type Config struct {
 	Selector            SelectorConfig         `yaml:"selector"`
 	Chains              ChainsConfig           `yaml:"chains"`
 	StateChecks         StateChecksConfig      `yaml:"state_checks"`
+	Scheduling          SchedulingConfig       `yaml:"scheduling"`
 	SecretScan          SecretScanConfig       `yaml:"secret_scan"`
 	Worktrees           WorktreesConfig        `yaml:"worktrees"`
 	// Projects are the names quota consumption can be attributed to (docs/29).
@@ -888,6 +889,9 @@ func (c *Config) Validate() error {
 	}
 
 	var errs []error
+	if err := c.validateScheduling(); err != nil {
+		errs = append(errs, err)
+	}
 	switch c.HostGate.EffectiveMode() {
 	case "report-only", "enforce":
 	default:

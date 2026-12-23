@@ -32,7 +32,10 @@ the short window.
 `quota-fleet job create --project`, the MCP `create_job` tool and
 `scripts/register_chain_v2.py --project`.
 
-- An explicit, undeclared project is rejected (400) for a new registration.
+- An explicit, undeclared project is rejected (400) for a new registration. A name listed in
+  `scheduling.project_limits.max_claimed` counts as declared. With `project_budget.mode: off` and
+  `scheduling.project_limits` configured, any well-formed label is accepted
+  ([29-project-scheduling.md](29-project-scheduling.md)).
 - Omitted, a job inherits its parent's project; with no parent it has none and no cap applies.
 - A resumed chain keeps the project of the source run.
 - The same `request_id` with a different project is a 409.

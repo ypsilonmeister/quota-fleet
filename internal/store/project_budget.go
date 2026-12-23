@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
@@ -37,18 +38,10 @@ func ensureProjectBudgetSchema(ctx context.Context, db *sql.DB) error {
 // MatchProject is the idempotency rule for a resend. A resend that names no project matches;
 // callers pass the value after inheritance from the parent.
 func MatchProject(existing string, p CreateJobParams) error {
-	if p.Project != "" && p.Project != existing {
+	if v := strings.TrimSpace(p.Project); !p.ProjectInherited && v != "" && v != existing {
 		return fmt.Errorf("%w: request_id %s is registered with a different project", ErrConflict, p.RequestID)
 	}
 	return nil
-}
-
-func matchJobProject(ctx context.Context, q queryRower, jobID int64, p CreateJobParams) error {
-	var project string
-	if err := q.QueryRowContext(ctx, `SELECT project FROM jobs WHERE id = ?`, jobID).Scan(&project); err != nil {
-		return err
-	}
-	return MatchProject(project, p)
 }
 
 // openUsageIntervalTx records the start of a claim. started_at is the earlier of the claim and
@@ -85,6 +78,19 @@ func (s *Store) ProjectBudgetMode() string {
 		return config.ProjectBudgetOff
 	}
 	return s.config.Quota.ProjectBudget.EffectiveMode()
+}
+
+// ProjectAllowed reports whether a new registration may name project (docs/29).
+func (s *Store) ProjectAllowed(project string) bool {
+	return config.ProjectAllowed(project, s.ProjectBudgetMode(), s.Projects(), s.ProjectLimits())
+}
+
+// ProjectLimits returns scheduling.project_limits.
+func (s *Store) ProjectLimits() config.ProjectLimitsConfig {
+	if s.config == nil {
+		return config.ProjectLimitsConfig{}
+	}
+	return s.config.Scheduling.ProjectLimits
 }
 
 // Projects returns the declared projects.

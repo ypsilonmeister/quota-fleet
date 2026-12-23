@@ -44,6 +44,9 @@ type PlanMode struct {
 	StaleAfterSeconds int64  `json:"stale_after_seconds"`
 	AutoRelease       string `json:"auto_release"`
 	MaxClaimed        int    `json:"max_claimed"`
+	// Set only while the feature is on (docs/29).
+	ProjectLimitsMode string `json:"project_limits_mode,omitempty"`
+	PriorityMode      string `json:"priority_mode,omitempty"`
 	ProjectBudgetMode string `json:"project_budget_mode"`
 }
 
@@ -419,6 +422,17 @@ func (s *Store) WithPlanRead(ctx context.Context, opts PlanReadOptions, fn func(
 func (r *PlanReader) ObservedAt() time.Time     { return r.observedAt }
 func (r *PlanReader) HostGateMode() string      { return r.hostGateMode }
 func (r *PlanReader) PrepareRetryEnabled() bool { return r.prepareRetry }
+
+// SchedulingModes returns the project limit and priority modes, "" for a feature that is off.
+func (r *PlanReader) SchedulingModes() (limits, priority string) {
+	on := func(mode string) string {
+		if mode == config.SchedulingOff {
+			return ""
+		}
+		return mode
+	}
+	return on(r.store.ProjectLimitsMode()), on(r.store.PriorityMode())
+}
 
 // Cooldowns reads persisted active cooldowns strictly from planTx without calling
 // Store.ReadCooldowns, Store.LoadCooldowns, or Store.RecoverCooldowns.

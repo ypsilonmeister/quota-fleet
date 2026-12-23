@@ -45,6 +45,21 @@ var projectNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 // ValidProjectName reports whether name can be used as a project.
 func ValidProjectName(name string) bool { return projectNamePattern.MatchString(name) }
 
+// ProjectAllowed reports whether a new registration may name the project explicitly. A
+// declared name (projects, or a limit in scheduling.project_limits.max_claimed) is always
+// accepted. Any other label is accepted only when project limits are configured, where it is
+// self-declared, and budgets are off: under budgets a typo would escape the cap.
+func ProjectAllowed(name, budgetMode string, declared map[string]ProjectConfig, limits ProjectLimitsConfig) bool {
+	if _, ok := declared[name]; ok {
+		return true
+	}
+	if _, ok := limits.MaxClaimed[name]; ok {
+		return true
+	}
+	budgetsOff := budgetMode == "" || budgetMode == ProjectBudgetOff
+	return budgetsOff && (strings.TrimSpace(limits.Mode) != "" || len(limits.MaxClaimed) > 0)
+}
+
 func (c *Config) validateProjects() []error {
 	var errs []error
 	mode := c.Quota.ProjectBudget.EffectiveMode()

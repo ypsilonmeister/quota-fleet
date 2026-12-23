@@ -184,7 +184,7 @@ func (s *Store) GetJobStateChecks(ctx context.Context, jobID int64) (*JobStateCh
 }
 
 func matchJobStateChecks(ctx context.Context, q queryRower, jobID int64, p CreateJobParams) error {
-	if err := matchJobProject(ctx, q, jobID, p); err != nil {
+	if err := matchJobScheduling(ctx, q, jobID, p); err != nil {
 		return err
 	}
 	cur, err := queryJobStateChecks(ctx, q, jobID)
@@ -315,7 +315,7 @@ func verifyStepStateChecks(snap *ChainSnapshot, step string, p CreateJobParams) 
 
 // MatchHeldDeclarations applies both resend rules to a saved hold.
 func MatchHeldDeclarations(held, p CreateJobParams) error {
-	if err := MatchProject(held.Project, p); err != nil {
+	if err := MatchScheduling(held.Project, held.Priority, p); err != nil {
 		return err
 	}
 	if err := MatchStateChecks(held.StateChecks, held.StateCheckBy, p); err != nil {

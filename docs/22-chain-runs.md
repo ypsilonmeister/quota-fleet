@@ -98,6 +98,8 @@ codex の `exec resume` は `--model` がないとセッションのモデルで
 
 定義のトップレベル `project` は全ジョブ工程に適用します。工程別の指定はありません。resume は元 run の値を引き継ぎます。上限に達した次工程は `project_budget` で hold され、run は `running` のままです（[29-project-budget.md](29-project-budget.md)）。
 
+定義のトップレベルには任意の `project` と `priority` を書けます。全ジョブ工程と resume に引き継がれ、再送では定義の一致を求めます（[docs/29](29-project-scheduling.md)）。
+
 ## 3. 工程キーと予約接頭辞
 
 - 工程のジョブ・保持の `request_id` は `chain:<run_id>:<seq>`。分岐名や round を含めないので、同じ seq に 2 つの工程はできない（`chain_steps` の主キー `(run_id, seq)` と `request_id` の UNIQUE）。

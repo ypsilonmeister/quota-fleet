@@ -52,6 +52,9 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 		return nil, false, err
 	}
 
+	if err := ValidateScheduling(&p.Payload); err != nil {
+		return nil, false, err
+	}
 	// The caller's request_id is checked before it is trimmed.
 	if err := ValidateSupersede(p.Payload); err != nil {
 		return nil, false, err
@@ -110,7 +113,13 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 
 		// The allocation is made now, not at release, so that a branch conflict is
 		// reported to the caller (docs/28). The payload keeps it.
-		stored := payload
+		// It also carries the project resolved from the parent and the stored form of
+		// the priority.
+		stored, err := inheritProject(ctx, conn, payload)
+		if err != nil {
+			return err
+		}
+		stored.Priority = storedPriority(stored.Priority)
 		if err := s.bindExplicitWorkdirTx(ctx, conn, &stored); err != nil {
 			return err
 		}

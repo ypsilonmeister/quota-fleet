@@ -568,6 +568,11 @@ type ReleaseHeldOutcome struct {
 	// PermanentErr is set when the job could not be created for a reason a retry will not
 	// fix (parent missing/terminal, invalid payload). It was recorded on the hold.
 	PermanentErr error
+	// ProbePool is the pool past its cooldown whose probe this release took or waits
+	// for (ProbeWait). AtProjectLimit reports that the hold's project had no free slot.
+	ProbePool      string
+	ProbeWait      bool
+	AtProjectLimit bool
 }
 
 // ChainNotificationStats summarises unsent chain notifications for GET /status.

@@ -116,7 +116,7 @@ func (s *Store) ReassignHeldJob(ctx context.Context, expected *HeldJob, change A
 		pool := change.executionPool()
 		out.ReleaseReason = change.HoldReason
 		if pool != "" {
-			blocked, err := s.blockedCooldownPools(ctx, conn, now, true)
+			blocked, err := s.blockedCooldownPools(ctx, conn, now, true, held.Payload.Project)
 			if err != nil {
 				return err
 			}
@@ -247,7 +247,7 @@ func (s *Store) ReassignQueuedJob(ctx context.Context, expected *Job, change Age
 			return fmt.Errorf("%w: %s", ErrConflict, change.HoldReason)
 		}
 		if pool := change.executionPool(); pool != "" {
-			blocked, err := s.blockedCooldownPools(ctx, conn, now, true)
+			blocked, err := s.blockedCooldownPools(ctx, conn, now, true, current.Project)
 			if err != nil {
 				return err
 			}

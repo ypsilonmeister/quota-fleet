@@ -1186,6 +1186,11 @@
     return candidates.find(function (v) { return JOBS_VIEWS.has(v); }) || "chain";
   }
 
+  // Project and priority labels (docs/29); null when neither is set.
+  function schedulingText(item) {
+    return [item && item.project, item && item.priority].filter(Boolean).join(" / ") || null;
+  }
+
   function el(tag, attrs, children) {
     const node = document.createElement(tag);
     if (attrs) {
@@ -2138,6 +2143,9 @@ function formatTime(iso) {
           navLink("/ui/jobs/" + j.id, "#" + j.id, "mono"),
           navLink("/ui/jobs/" + j.id, j.title || L("common.untitled"))
         ];
+        if (schedulingText(j)) {
+          lineChildren.push(el("span", { className: "small muted mono", text: schedulingText(j) }));
+        }
         if (item.isOrphanRoot && j.parent_id) {
           lineChildren.push(
             el("span", { className: "chain-orphan-note" }, [
@@ -3118,6 +3126,8 @@ function formatTime(iso) {
       kv(L("field.workdir"), el("span", { className: "mono", text: job.workdir || "-" })),
       kv(L("field.model"), job.model),
       kv(L("field.pool"), job.pool),
+      job.project ? kv(L("field.project"), job.project) : null,
+      job.priority ? kv(L("field.priority"), job.priority) : null,
       kv(L("field.altPools"), (Array.isArray(job.alt_pools) && job.alt_pools.length > 0) ? job.alt_pools.join(", ") : "-"),
       kv(L("column.parentJob"), parentNode),
       kv(L("field.selectionMode"), job.selection_mode || "-"),
@@ -3904,7 +3914,8 @@ function formatTime(iso) {
           el("td", null, [statusBadge(h.status)]),
           el("td", null, [
             el("div", { text: title }),
-            el("div", { className: "small muted mono", text: agentHost })
+            el("div", { className: "small muted mono", text: agentHost }),
+            schedulingText(h.payload) ? el("div", { className: "small muted mono", text: schedulingText(h.payload) }) : null
           ].concat(heldContextNodes(h))),
           el("td", { className: "mono small", text: poolsText }),
           el("td", null, [

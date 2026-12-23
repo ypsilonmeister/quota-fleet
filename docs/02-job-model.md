@@ -32,6 +32,8 @@ host, work directory, and an optional `parent_id`.
   reset) emits a signal line. A job that enters `queued` silently sits
   still until an unrelated signal or the reconciler arrives.
 
+The optional `project` and `priority` fields label a job for per-project limits and claim order; their resend rule is in [docs/29](29-project-scheduling.md).
+
 ## Claims and transitions
 
 - Every status transition is a **compare-and-swap**: it writes only when

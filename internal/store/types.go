@@ -131,8 +131,6 @@ type Job struct {
 	// Effort is the per-job reasoning effort (docs/21). Empty means the agent's default.
 	Effort string
 
-	// Project is what the job's quota consumption is attributed to (docs/29).
-	Project string
 	// AdmissionRequest is nil for jobs registered without admission or before it was
 	// recorded (docs/29).
 	AdmissionRequest *AdmissionRequest `json:"-"`
@@ -154,6 +152,12 @@ type Job struct {
 	RetryAfter *time.Time
 	// OnRateLimit is the per-job rate-limit policy: "" (config default), "requeue" or "fail".
 	OnRateLimit string
+
+	// Project is the optional self-declared label that quota consumption is attributed to
+	// and that project limits count (docs/29). Empty: neither applies.
+	Project string
+	// Priority is "urgent", "background" or "" (normal).
+	Priority string
 
 	// Boundary pool usage plugin measurements (Issue #190).
 	UsageStart *UsageMeasurement
@@ -280,8 +284,14 @@ type CreateJobParams struct {
 	// ChangeGuard bounds what the job may change (docs/28-change-guard.md).
 	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
 
-	// Project is what the job's quota consumption is attributed to (docs/29).
-	Project string `json:"project,omitempty"`
+	// Project is what the job's quota consumption is attributed to and what the project
+	// limits count; Priority orders claims (docs/29). Priority "normal" is stored as "";
+	// here it still counts as an explicit value on a resend.
+	Project  string `json:"project,omitempty"`
+	Priority string `json:"priority,omitempty"`
+	// ProjectInherited marks a Project that admission took from the parent. It is not an
+	// explicit value of the request, so a resend is not compared by it.
+	ProjectInherited bool `json:"-"`
 	// SupersedeKey cancels the older unstarted registrations of the same key (docs/20).
 	SupersedeKey string `json:"supersede_key,omitempty"`
 	// SupersedeOwnOnly limits that to registrations of CreatedBy. The API sets it for a

@@ -26,6 +26,8 @@ type Policy struct {
 	// ProjectBudgetMode is quota.project_budget.mode; Projects are the declared names.
 	ProjectBudgetMode string
 	Projects          map[string]config.ProjectConfig
+	// ProjectLimits is scheduling.project_limits; its names are accepted projects too.
+	ProjectLimits config.ProjectLimitsConfig
 }
 
 func (p Policy) normalized() Policy {
@@ -515,12 +517,12 @@ func DecidePure(in DecideInput) PureOutput {
 	params := in.Request.Params
 	// An explicit project must be declared; an inherited one is not checked (docs/29).
 	if params.Project != "" {
-		if _, ok := p.Projects[params.Project]; !ok {
+		if !config.ProjectAllowed(params.Project, p.ProjectBudgetMode, p.Projects, p.ProjectLimits) {
 			out.Decision = Decision{Kind: KindReject, Reject: fmt.Errorf("%w: unknown project %q", store.ErrInvalidInput, params.Project)}
 			return out
 		}
 	} else if params.ParentID != nil && in.Parent != nil {
-		params.Project = in.Parent.Project
+		params.Project, params.ProjectInherited = in.Parent.Project, true
 	}
 	params.Pool = p.resolvePool(in.Request.Params.Agent, in.Request.Params.Model, in.Request.Params.Pool)
 	params.Effort = strings.TrimSpace(params.Effort)

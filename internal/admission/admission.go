@@ -203,6 +203,7 @@ func (a *Admission) Policy() Policy {
 
 		ProjectBudgetMode: a.budgetMode(),
 		Projects:          a.projects(),
+		ProjectLimits:     a.projectLimits(),
 	}
 }
 
@@ -211,6 +212,13 @@ func (a *Admission) projects() map[string]config.ProjectConfig {
 		return nil
 	}
 	return a.store.Projects()
+}
+
+func (a *Admission) projectLimits() config.ProjectLimitsConfig {
+	if a.store == nil {
+		return config.ProjectLimitsConfig{}
+	}
+	return a.store.ProjectLimits()
 }
 
 // ResolvePool returns the explicit pool or the pool whose applies_to matches agent/model.

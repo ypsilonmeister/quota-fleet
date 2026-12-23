@@ -10,9 +10,6 @@ import (
 
 // JobDTO is the JSON representation of a job returned by the HTTP API.
 type JobDTO struct {
-	// Project is what the job's quota consumption is attributed to (docs/29).
-	Project string `json:"project,omitempty"`
-
 	WorkspaceConflict *store.WorkspaceBlocker `json:"workspace_conflict,omitempty"`
 
 	HostGate           *store.HostGateJob  `json:"host_gate,omitempty"`
@@ -61,6 +58,10 @@ type JobDTO struct {
 	RateLimitRetries int        `json:"rate_limit_retries,omitempty"`
 	RetryAfter       *time.Time `json:"retry_after,omitempty"`
 	OnRateLimit      string     `json:"on_rate_limit,omitempty"`
+	// Project is what the job's quota consumption is attributed to and what the
+	// per-project limits count (docs/29).
+	Project  string `json:"project,omitempty"`
+	Priority string `json:"priority,omitempty"`
 
 	// Boundary pool usage plugin measurements and delta (Issue #190).
 	UsageStart *UsageMeasurementDTO `json:"usage_start,omitempty"`
@@ -122,7 +123,6 @@ func toJobDTO(j *store.Job) *JobDTO {
 		CreatedAt:          j.CreatedAt,
 		UpdatedAt:          j.UpdatedAt,
 		Model:              j.Model,
-		Project:            j.Project,
 		Pool:               j.Pool,
 		SessionID:          j.SessionID,
 		SessionSource:      j.SessionSource,
@@ -146,6 +146,7 @@ func toJobDTO(j *store.Job) *JobDTO {
 	dto.RateLimitRetries = j.RateLimitRetries
 	dto.RetryAfter = j.RetryAfter
 	dto.OnRateLimit = j.OnRateLimit
+	dto.Project, dto.Priority = j.Project, j.Priority
 	dto.UsageStart = toUsageMeasurementDTO(j.UsageStart)
 	dto.UsageEnd = toUsageMeasurementDTO(j.UsageEnd)
 	dto.UsageDelta = store.ComputeUsageDelta(j.UsageStart, j.UsageEnd)
@@ -235,8 +236,10 @@ type CreateJobRequest struct {
 	Effort string `json:"effort"`
 	// OnRateLimit is the optional per-job rate-limit policy (Issue #56): requeue | fail.
 	OnRateLimit string `json:"on_rate_limit"`
-	// Project attributes consumption (docs/29); omitted it is inherited from the parent.
-	Project string `json:"project,omitempty"`
+	// Project attributes consumption and drives the per-project limits (docs/29); omitted
+	// it is inherited from the parent. Priority is the optional queue priority.
+	Project  string `json:"project,omitempty"`
+	Priority string `json:"priority,omitempty"`
 	// SupersedeKey cancels the older unstarted registrations of the same key (docs/20).
 	SupersedeKey string `json:"supersede_key,omitempty"`
 }
@@ -363,6 +366,8 @@ type StatusResponse struct {
 	Chains *ChainStatusDTO `json:"chains,omitempty"`
 	// RateLimitRequeued counts queued jobs waiting after a rate-limit requeue (Issue #56).
 	RateLimitRequeued int64 `json:"rate_limit_requeued_count,omitempty"`
+	// Scheduling is omitted while project limits and priority are both off (docs/29).
+	Scheduling *store.SchedulingStatus `json:"scheduling,omitempty"`
 }
 
 // DeliveriesResponse is returned by GET /deliveries.
@@ -497,6 +502,8 @@ type HoldJobResponse struct {
 	HeldID  string      `json:"held_id"`
 	Held    *HeldJobDTO `json:"held"`
 	Created bool        `json:"created"`
+	// Warnings are notes about an accepted request.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ListHeldJobsResponse is returned by GET /gate/held.
@@ -637,6 +644,7 @@ type MetaResponse struct {
 	ReviewGate      ReviewGateDTO                    `json:"review_gate"`
 	PoolSummaries   []PoolSummaryDTO                 `json:"pool_summaries"`
 	Scopes          []string                         `json:"scopes"`
+	Scheduling      *store.SchedulingStatus          `json:"scheduling,omitempty"`
 }
 
 // ReviewGateDTO is the review verdict gate state exposed by GET /meta (docs/18). It says
