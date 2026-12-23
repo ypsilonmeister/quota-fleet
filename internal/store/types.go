@@ -206,7 +206,7 @@ func ValidateOnRateLimit(v string) error {
 	case OnRateLimitDefault, OnRateLimitRequeue, OnRateLimitFail:
 		return nil
 	}
-	return fmt.Errorf("%w: on_rate_limit must be \"requeue\" or \"fail\" (got %q)", ErrInvalidInput, v)
+	return fmt.Errorf("%w: on_rate_limit must be \"requeue\" or \"fail\"", ErrInvalidInput)
 }
 
 // CreateJobParams holds input fields for CreateJob.

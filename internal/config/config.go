@@ -131,6 +131,7 @@ type Config struct {
 	Selector            SelectorConfig         `yaml:"selector"`
 	Chains              ChainsConfig           `yaml:"chains"`
 	StateChecks         StateChecksConfig      `yaml:"state_checks"`
+	SecretScan          SecretScanConfig       `yaml:"secret_scan"`
 	Worktrees           WorktreesConfig        `yaml:"worktrees"`
 }
 
@@ -885,6 +886,9 @@ func (c *Config) Validate() error {
 		errs = append(errs, err)
 	}
 	if err := c.validateStateChecks(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.validateSecretScan(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := c.validateRequeue(); err != nil {

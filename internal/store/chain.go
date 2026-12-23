@@ -122,6 +122,9 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 	if err := migrateChainFixNoChange(ctx, db); err != nil {
 		return err
 	}
+	if err := migrateSecretScan(ctx, db); err != nil {
+		return err
+	}
 	if err := migrateChainConvergence(ctx, db); err != nil {
 		return err
 	}
@@ -671,12 +674,12 @@ func (s *Store) insertChainStepTx(
 ) (jobID int64, heldID string, err error) {
 	reqID := ChainStepRequestID(run.ID, seq)
 	if _, err := queryJobByRequestID(ctx, conn, reqID); err == nil {
-		return 0, "", fmt.Errorf("%w: a job already uses request_id %s", ErrConflict, reqID)
+		return 0, "", fmt.Errorf("%w: a job already uses this request_id", ErrConflict)
 	} else if !errors.Is(err, ErrNotFound) {
 		return 0, "", err
 	}
 	if _, err := queryHeldJobByRequestID(ctx, conn, reqID); err == nil {
-		return 0, "", fmt.Errorf("%w: a held job already uses request_id %s", ErrConflict, reqID)
+		return 0, "", fmt.Errorf("%w: a held job already uses this request_id", ErrConflict)
 	} else if !errors.Is(err, ErrNotFound) {
 		return 0, "", err
 	}
@@ -805,7 +808,7 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			// A resumed run shares the request_id namespace but is never a resend of POST /chains.
 			if existing.ResumedFromRunID != "" || existing.DefinitionHash != p.DefinitionHash || existing.Owner != p.Owner || existing.DefinitionVersion != p.DefinitionVersion {
 				out = existing
-				return fmt.Errorf("%w: chain request_id %s already registered with a different definition or owner", ErrConflict, reqID)
+				return fmt.Errorf("%w: this request_id is already registered with a different definition or owner (run %s)", ErrConflict, existing.ID)
 			}
 			out = existing
 			created = false
@@ -902,6 +905,7 @@ type chainStopPayload struct {
 	Outcome        string           `json:"outcome"`
 	DecisionAtStop string           `json:"decision_at_stop,omitempty"`
 	RoundLimit     *ChainRoundLimit `json:"round_limit,omitempty"`
+	SecretScan     *ChainSecretScan `json:"secret_scan,omitempty"`
 	RunningJobID   *int64           `json:"running_job_id,omitempty"`
 	PublishMayRun  *bool            `json:"publish_may_run,omitempty"`
 	RunID          string           `json:"run_id"`
@@ -981,11 +985,16 @@ func stopChainRunTx(ctx context.Context, conn *sql.Conn, snap *ChainSnapshot, re
 	payload := newChainPayload(snap, ChainRunStopped, reason, detail)
 	if payload.Outcome == "decision_required" {
 		payload.DecisionAtStop = "pending"
-		payload.RoundLimit, err = chainRoundLimit(ctx, conn, snap, reason)
-		if err != nil {
-			return false, err
+		if SecretStopReason(reason) {
+			if payload.SecretScan, err = chainSecretStop(ctx, conn, run); err != nil {
+				return false, err
+			}
+		} else {
+			if payload.RoundLimit, err = chainRoundLimit(ctx, conn, snap, reason); err != nil {
+				return false, err
+			}
+			payload.Verdict = payload.RoundLimit.FinalVerdict
 		}
-		payload.Verdict = payload.RoundLimit.FinalVerdict
 	}
 	if err := insertChainNotificationTx(ctx, conn, run.ID, run.Revision+1, ChainNotifyStopped, payload.json(), nowStr); err != nil {
 		return false, err

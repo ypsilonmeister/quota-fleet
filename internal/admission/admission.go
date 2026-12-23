@@ -43,6 +43,7 @@ type Options struct {
 
 // Admission evaluates job requests against the Selector and the Gate.
 type Admission struct {
+	withhold         bool
 	checkModelLaunch func(*store.Job) error
 
 	store        *store.Store
@@ -103,6 +104,22 @@ func (a *Admission) SelectorMode() string { return a.selectorMode }
 
 // UsageFormat returns the configured usage snapshot format ("legacy" or "v1").
 func (a *Admission) UsageFormat() string { return a.usageFormat }
+
+// Withholding returns an Admission whose log lines leave out request input, for a request
+// in which a secret was found or was not looked for (docs/28).
+func (a *Admission) Withholding() *Admission {
+	quiet := *a
+	quiet.withhold = true
+	return &quiet
+}
+
+// shown is v, or a placeholder when request input is withheld from the log.
+func (a *Admission) shown(v any) any {
+	if a.withhold {
+		return "[withheld]"
+	}
+	return v
+}
 
 // Request is a job request as the client sent it.
 type Request struct {
@@ -284,7 +301,7 @@ func (a *Admission) Select(ctx context.Context, params *store.CreateJobParams, r
 	if res != nil && res.PaceDiff != "" && a.logger != nil {
 		role, weight := strings.TrimSpace(req.Role), strings.TrimSpace(req.Weight)
 		a.logger.Printf("INFO: selector request_id=%s role=%s weight=%s selector_mode=%s %s",
-			params.RequestID, cmp.Or(role, selector.RoleImplement), cmp.Or(weight, selector.WeightStandard), a.selectorMode, res.PaceDiff)
+			a.shown(params.RequestID), a.shown(cmp.Or(role, selector.RoleImplement)), a.shown(cmp.Or(weight, selector.WeightStandard)), a.selectorMode, a.shown(res.PaceDiff))
 	}
 	return err
 }
@@ -387,14 +404,14 @@ func (a *Admission) evaluateGate(primaryPool string, altPools []string, usage *U
 	eval, ranking := EvaluateGatePure(in, primaryPool, altPools)
 	if a.usageFormat != config.UsageFormatV1 && a.logger != nil {
 		if diffs := quota.CompareLegacyWithV1(primaryPool, altPools, snap, opts, eval); len(diffs) > 0 {
-			a.logger.Printf("INFO: legacy_compat_diff pool=%s alt=%v: %s", primaryPool, altPools, strings.Join(diffs, "; "))
+			a.logger.Printf("INFO: legacy_compat_diff pool=%s alt=%v: %s", a.shown(primaryPool), a.shown(altPools), a.shown(strings.Join(diffs, "; ")))
 		}
 	}
 	if ranking != nil && ranking.Index >= 0 && a.logger != nil {
 		shadowPool := eval.Pools[ranking.Index].Pool
 		if shadowPool != eval.SelectedPool {
 			comparison := ranking.Describe(eval.SelectedPool, shadowPool)
-			a.logger.Printf("INFO: gate admission pool=%s alt=%v: %s", eval.RequestedPool, eval.AltPools, comparison)
+			a.logger.Printf("INFO: gate admission pool=%s alt=%v: %s", a.shown(eval.RequestedPool), a.shown(eval.AltPools), a.shown(comparison))
 		}
 	}
 	return eval, nil
@@ -482,7 +499,7 @@ func (a *Admission) Gate(params store.CreateJobParams, altPools []string, usage 
 	}
 	if reqPool == "" && !hasAlt {
 		if a.gateMode != config.GateModeOff && a.logger != nil {
-			a.logger.Printf("INFO: gate skipped: no matching pool for agent=%q model=%q", params.Agent, params.Model)
+			a.logger.Printf("INFO: gate skipped: no matching pool for agent=%q model=%q", a.shown(params.Agent), a.shown(params.Model))
 		}
 		return d
 	}
@@ -497,7 +514,7 @@ func (a *Admission) Gate(params store.CreateJobParams, altPools []string, usage 
 		eval, err := a.EvaluateGate(reqPool, altPools, usage)
 		d.SnapshotErr = err
 		if a.usageFormat == config.UsageFormatV1 && eval.Reason == quota.ReasonPoolNotConfigured {
-			rejErr := fmt.Errorf("%w: unknown_pool: %s", store.ErrInvalidInput, strings.Join(eval.UndefinedPools, ", "))
+			rejErr := fmt.Errorf("%w: unknown_pool (defined: %s)", store.ErrInvalidInput, a.Policy().definedPools())
 			if a.logger != nil {
 				a.logger.Printf("WARNING: quota gate enforce rejected request (format=v1): %v", rejErr)
 			}
@@ -527,6 +544,9 @@ func (a *Admission) Gate(params store.CreateJobParams, altPools []string, usage 
 }
 
 func (a *Admission) logEvaluationWarning(phase string, eval quota.GateEvaluation, snapErr error) {
+	if a.withhold {
+		eval.RequestedPool, eval.AltPools, eval.Detail, eval.PoolError = "[withheld]", nil, "", ""
+	}
 	if a.logger == nil {
 		return
 	}
