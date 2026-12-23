@@ -182,6 +182,8 @@ type ChainDetailResponse struct {
 	ResumeProvenance *store.ChainResumeProvenance `json:"resume_provenance,omitempty"`
 	// ResumedByRunIDs lists the runs created from this run by a resume.
 	ResumedByRunIDs []string `json:"resumed_by_run_ids,omitempty"`
+	// ConvergenceChecks are the convergence_guard rule evaluations (Issue #120).
+	ConvergenceChecks []store.ChainConvergenceCheck `json:"convergence_checks,omitempty"`
 }
 
 // ListChainsResponse is returned by GET /chains.
@@ -558,6 +560,10 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 			}
 		}
 		out.Steps = append(out.Steps, dto)
+	}
+	if out.ConvergenceChecks, err = s.store.ListChainConvergenceChecks(ctx, run.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read convergence checks")
+		return
 	}
 	info, err := s.store.DescribeHostGate(ctx, jobs)
 	if err != nil {
