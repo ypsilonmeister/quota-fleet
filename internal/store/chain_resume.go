@@ -434,6 +434,9 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 				return err
 			}
 		}
+		if err := inheritChangeBaseTx(ctx, conn, src.ID, p.RunID, nowStr); err != nil {
+			return err
+		}
 		if err := verifyResumedPreconditions(ctx, conn, p); err != nil {
 			return err
 		}

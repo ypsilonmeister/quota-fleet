@@ -65,6 +65,7 @@ type Shepherd struct {
 	evalMu            sync.Mutex
 	evalFailures      map[int64]evalFailureState
 	captureFailures   map[int64]evalFailureState
+	guardFailures     map[int64]evalFailureState
 	usageEndAttempted map[int64]usageEndCacheEntry
 
 	finishMu  sync.Mutex
@@ -284,8 +285,26 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 	job.SessionEndpoint, job.SessionAccount = current.SessionEndpoint, current.SessionAccount
 
 	var terminalJob *store.Job
+	// docs/28-change-guard.md: check A stops a violation before any judge is called.
+	var guard *changeGuardCheck
+	if state.ExitCodeUnknown || state.ExitCode == 0 {
+		if guard, err = s.loadChangeGuard(ctx, job); err != nil {
+			s.logger.Printf("%s read change guard of job #%d error: %v", source, job.ID, err)
+			return nil
+		}
+		if guard != nil {
+			proceed, failed := s.checkChangeGuard(ctx, job, guard, nil, source)
+			if failed != nil {
+				return s.deliverTerminal(ctx, failed, source)
+			}
+			if !proceed {
+				return nil
+			}
+		}
+	}
 	if !state.ExitCodeUnknown && state.ExitCode != 0 {
 		s.clearEvalFailure(job.ID)
+		s.clearGuardFailure(job.ID)
 		reason, resultText := formatNonZeroExitFailure(state.ExitCode, ev.FinalReport)
 		resultText = appendRecoveryNote(resultText, source)
 		res, err := s.failExited(ctx, job, state, ev, false, reason, resultText)
@@ -369,6 +388,19 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 				}
 				dropUnlistedFindingIDs(artifact, reports)
 				s.clearCaptureFailure(job.ID)
+				// Check B catches what the acceptance commands changed and the
+				// commits the artifacts report.
+				var guardResult *store.ChangeGuardResult
+				if guard != nil {
+					proceed, failed := s.checkChangeGuard(ctx, job, guard, reportedCommits(artifact), source)
+					if failed != nil {
+						return s.deliverTerminal(ctx, failed, source)
+					}
+					if !proceed {
+						return nil
+					}
+					guardResult = guard.result
+				}
 				stateChecks, err := s.store.GetJobStateChecks(ctx, job.ID)
 				if err != nil {
 					s.logger.Printf("%s read state checks of job #%d error: %v", source, job.ID, err)
@@ -377,14 +409,15 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 				if stateChecks != nil {
 					// docs/25: done is decided by the GitHub state, off this sweep.
 					if err := s.store.PrepareStateEvaluation(ctx, job.ID, job.ClaimedBy,
-						store.StatePrepared{ResultText: resultText, Artifact: artifact, Reports: reports}); err != nil {
+						store.StatePrepared{ResultText: resultText, Artifact: artifact, Reports: reports, Guard: guardResult}); err != nil {
 						s.logger.Printf("%s prepare state check of job #%d error: %v", source, job.ID, err)
 						return nil
 					}
+					s.clearGuardFailure(job.ID)
 					s.startStateAttempt(ctx, job, source)
 					return nil
 				}
-				res, err := s.store.CompleteWithEvidence(ctx, job.ID, job.ClaimedBy, resultText, artifact, reports)
+				res, err := s.store.CompleteGuarded(ctx, job.ID, job.ClaimedBy, resultText, artifact, reports, guardResult)
 				if err != nil {
 					if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrTokenMismatch) {
 						// Lost ownership; stop before delivery per docs/02-job-model.md.
@@ -393,6 +426,7 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 					s.logger.Printf("%s complete job #%d error: %v", source, job.ID, err)
 					return nil
 				}
+				s.clearGuardFailure(job.ID)
 				terminalJob = res.Job
 				s.logger.Printf("%s completed job #%d (promoted=%v)", source, job.ID, res.PromotedChildIDs)
 			} else {
@@ -414,6 +448,11 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 		}
 	}
 
+	return s.deliverTerminal(ctx, terminalJob, source)
+}
+
+func (s *Shepherd) deliverTerminal(ctx context.Context, terminalJob *store.Job, source string) *store.Job {
+	s.clearGuardFailureIfTerminal(terminalJob)
 	// Free slot became available; wake Launcher for any already-queued jobs.
 	s.notifyLauncher()
 

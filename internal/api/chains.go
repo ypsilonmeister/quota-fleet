@@ -327,6 +327,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if def.ChangeGuard != nil && store.WorkdirOSForHost(s.cfg, def.Workspace.Host) == store.WorkdirOSWindows {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: %s", chain.ErrInvalidDefinition, changeGuardWindowsMessage))
+		return
+	}
+
 	if status, err := s.checkChainEffort(ctx, def); err != nil {
 		writeError(w, status, err.Error())
 		return

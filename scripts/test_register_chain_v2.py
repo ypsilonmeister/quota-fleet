@@ -95,6 +95,33 @@ class RegisterChainTest(unittest.TestCase):
                 if args:
                     self.assertIn("qf.publish-target/2", steps["implement"]["instructions"])
 
+    def test_change_guard(self):
+        guard = {"forbidden_paths": ["a/{{x}}", "go.sum"], "max_diff_lines": 10}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "guard.json"
+            path.write_text(json.dumps(guard), encoding="utf-8")
+            definition = json.loads(self.render("--change-guard", str(path)).stdout)
+            self.assertEqual(definition["change_guard"], guard)
+            for name, step in definition["steps"].items():
+                if name == "publish":
+                    continue
+                guarded = name in ("design", "design_fix", "implement", "fix")
+                self.assertEqual("change_guard:" in step["instructions"], guarded, name)
+                if guarded:
+                    text = step["instructions"].rsplit("Stay within them: ", 1)[1]
+                    self.assertNotIn("{{", text)
+                    self.assertEqual(json.loads(text), guard)
+
+            # The largest guard the server takes still fits.
+            guard = {key: [f"{key}{i:02}".ljust(32, "x") for i in range(64)]
+                     for key in ("allowed_paths", "forbidden_paths")}
+            path.write_text(json.dumps(guard), encoding="utf-8")
+            self.render("--change-guard", str(path))
+
+            for bad in ({}, {"forbidden_paths": ["x" * 40000]}):
+                path.write_text(json.dumps(bad), encoding="utf-8")
+                self.render("--change-guard", str(path), expected_code=2)
+
     def test_per_step_effort(self):
         expected = {"design": "high", "implement": "xhigh", "fix": "high"}
         for name, effort in expected.items():
