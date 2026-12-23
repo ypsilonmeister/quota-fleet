@@ -19,6 +19,10 @@ Job Explain は、ジョブや Gate の保留項目について、現在の状�
 
 診断は保存済み cooldown と `retry_after` を参照します。測定上の回復は所見に出ることがあり、通常処理が回復を永続化した後は診断結果が変わり得ます。診断自体は DB を更新せず、ホストのライブ probe や外部受入チェックも起動しません。出力には公開可能なラベルと型付きの根拠だけを含めます。
 
+`preconditions` の次回評価を待つジョブは、`claim` 段階の blocker `precondition_waiting`
+（`not_before`、回数、理由コード）になります。分類 `github_backoff`（回数 0）は、他のジョブの App 全体の
+失敗で延期されたものです。失効したジョブは `stale_target` などを所見に出します（[docs/28](28-launch-preconditions.md)）。
+
 ## 取得エラー
 
 HTTP 400 は不正な ID、401 と 403 は認証・認可エラーです。対象不在は JSON の 404 と `explain_target_not_found`、必須の DB 読み取りに失敗すると固定の 500 を返します。CLI と MCP は非 JSON の 404 を `explain_unsupported` として扱い、リダイレクトを追いません。CLI は診断が取得できれば blocker や unknown がある場合も終了コード 0 です。

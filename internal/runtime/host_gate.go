@@ -338,9 +338,17 @@ func (c *hostChecker) deliverIncident(ctx context.Context, rep Report) {
 // inspectHostJob captures the claim and recovery epoch before the remote Status call.
 func inspectHostJob(ctx context.Context, st *store.Store, a adapter.Adapter, job *store.Job, probePreparing bool) (adapter.RunState, int64, string, error) {
 	epoch, phase, err := st.HostStatusTarget(ctx, job, time.Now())
-	// A held attempt has no launch artifacts until it records intent.
-	if err != nil || (phase == "preparing" && (!probePreparing || job.WorkspaceHoldID != "")) {
+	// A held attempt has no launch artifacts until it records intent. A checking claim
+	// has none either, and what an earlier attempt left must not be read as its result.
+	if err != nil || phase == "checking" || (phase == "preparing" && (!probePreparing || job.WorkspaceHoldID != "")) {
 		return adapter.RunState{}, epoch, phase, err
+	}
+	if phase == "preparing" {
+		pre, err := st.GetJobPreconditions(ctx, job.ID)
+		if err != nil || pre != nil {
+			// The CLI of this claim was never started: missing, without asking the worker.
+			return adapter.RunState{State: adapter.StateMissing}, epoch, phase, err
+		}
 	}
 	state, err := a.Status(ctx, job)
 	return state, epoch, phase, err

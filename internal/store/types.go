@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/changeguard"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 )
@@ -238,6 +239,14 @@ type CreateJobParams struct {
 	// AcceptanceCriteria. StateCheckBy is the token name that registered them.
 	StateChecks  statecheck.List `json:"state_checks,omitempty"`
 	StateCheckBy string          `json:"state_check_by,omitempty"`
+
+	// Preconditions are judged right before the CLI is launched (docs/28).
+	// PreconditionBy is the token name that registered them.
+	Preconditions  statecheck.Preconditions `json:"preconditions,omitempty"`
+	PreconditionBy string                   `json:"precondition_by,omitempty"`
+
+	// ChangeGuard bounds what the job may change (docs/28-change-guard.md).
+	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
 }
 
 // CompleteResult holds the outcome of Complete.

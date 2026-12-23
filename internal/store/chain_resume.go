@@ -431,6 +431,12 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 				return err
 			}
 		}
+		if err := inheritChangeBaseTx(ctx, conn, src.ID, p.RunID, nowStr); err != nil {
+			return err
+		}
+		if err := verifyResumedPreconditions(ctx, conn, p); err != nil {
+			return err
+		}
 		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, p.InitialRound, nil, nil, ChainBranchResume, p.First, nowStr); err != nil {
 			return err
 		}
@@ -457,6 +463,27 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 		return nil, false, err
 	}
 	return out, created, nil
+}
+
+// verifyResumedPreconditions re-derives the first step's conditions from what the resume
+// verified and inherited.
+func verifyResumedPreconditions(ctx context.Context, conn *sql.Conn, p CreateResumedChainRunParams) error {
+	snap := &ChainSnapshot{Run: &ChainRun{ID: p.RunID, Owner: p.Owner, DefinitionVersion: p.DefinitionVersion, DefinitionJSON: p.DefinitionJSON},
+		Target: p.InheritTarget}
+	if head := p.Provenance.VerifiedHeadSHA; head != "" {
+		snap.StateHead = &ChainStateHead{HeadSHA: head}
+	}
+	if p.FirstStep == ChainStepFix && p.Provenance.PriorReviewJobID != nil {
+		art, err := queryChainArtifact(ctx, conn, *p.Provenance.PriorReviewJobID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		snap.Artifact = art
+	}
+	if err := verifyStepPreconditions(snap, p.FirstStep, p.First.Params); err != nil {
+		return resumeConflict("checkpoint_unverified", "the preconditions do not match the verified checkpoint")
+	}
+	return nil
 }
 
 // GetChainResumeProvenance returns the provenance of a resumed run, or ErrNotFound.

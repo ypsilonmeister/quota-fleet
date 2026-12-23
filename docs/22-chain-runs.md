@@ -342,6 +342,15 @@ serve の専用 UID だけが鍵を読めるようにし、ワーカーから鍵
 
 設定、成果物、登録スクリプトのオプションは [v2 チェーンの state checks](25-state-checks.md#7-v2-チェーンの-state-checks) を参照。
 
+工程の起動前に対象の失効を確認する `steps.<name>.preconditions` は
+[起動直前の前提条件チェック](28-launch-preconditions.md) を参照。失効した工程があると、run は
+`stale_target` / `workdir_repo_mismatch` で停止し（`outcome` は `cancelled`）、`chain resume` できる。
+
+### 変更範囲の静的ガード
+
+定義トップレベルの `change_guard` は、チェーンが変えてよいパスと規模を全ジョブ工程に適用する。違反した工程は
+`step_failed` で run を止める。resume は基準 SHA を引き継ぐ。詳細は [変更範囲の静的ガード](28-change-guard.md)。
+
 ## 14. コーディネーター向け標準 v2 登録
 
 新規チェーンは `scripts/register_chain_v2.py` から登録する。登録先の serve は
@@ -411,6 +420,9 @@ scripts/register_chain_v2.py https://github.com/owner/repo/issues/42 \
 - review は `ok_to_merge` のとき、verdict を書く前に本文を最終状態へ書き換え、マーカーを `reviewed_commit` にする。結果は `<round>-review.md` の `## PR body sync` 節に残す。`changes_needed` では本文を変えない。
 - 根拠にする PR・Issue のコメント（オーナー裁定と impact の両方）は、`authorAssociation` が `OWNER`・`MEMBER`・`COLLABORATOR` のものに限る。**前提**: fix と review が GitHub 操作に使うアカウントが、対象 repo でこのいずれかと判定されること。満たさないと fix の impact コメントが根拠から外れる。
 - 本文の最終化に失敗しても判定は変えない。マーカーを期待 SHA にしないので publish が `pr_body_stale` で止まり、同じ head のまま review から再開できる（§13）。
+
+`--preconditions`（`--state-checks` が必要）は、implement に `workdir_repo`、review と fix に
+`workdir_repo` と PR の条件を加える（[docs/28](28-launch-preconditions.md)）。
 
 `require_body_head` を知らない旧版の serve は新テンプレートを登録できないため、serve を先に更新してからスクリプトを更新する。
 

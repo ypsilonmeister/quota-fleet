@@ -91,6 +91,9 @@ type ChainStateTarget struct {
 // StatePrepared is everything the finished worker left behind, persisted before the
 // external evaluation so that neither is repeated (docs/25 §4).
 type StatePrepared struct {
+	// Guard is the change guard pass written with the preparation; it is not part of
+	// the saved payload.
+	Guard      *ChangeGuardResult `json:"-"`
 	ResultText string
 	Artifact   *ChainArtifact
 	Reports    []ChainReportDigest
@@ -188,7 +191,13 @@ func matchJobStateChecks(ctx context.Context, q queryRower, jobID int64, p Creat
 	if cur == nil {
 		cur = &JobStateChecks{}
 	}
-	return MatchStateChecks(cur.Checks, cur.Registrant, p)
+	if err := MatchStateChecks(cur.Checks, cur.Registrant, p); err != nil {
+		return err
+	}
+	if err := matchJobPreconditions(ctx, q, jobID, p); err != nil {
+		return err
+	}
+	return matchJobChangeGuard(ctx, q, jobID, p)
 }
 
 func insertJobStateChecks(ctx context.Context, conn *sql.Conn, jobID int64, p CreateJobParams) error {
@@ -301,6 +310,17 @@ func verifyStepStateChecks(snap *ChainSnapshot, step string, p CreateJobParams) 
 	return nil
 }
 
+// MatchHeldDeclarations applies both resend rules to a saved hold.
+func MatchHeldDeclarations(held, p CreateJobParams) error {
+	if err := MatchStateChecks(held.StateChecks, held.StateCheckBy, p); err != nil {
+		return err
+	}
+	if err := MatchPreconditions(held.Preconditions, held.PreconditionBy, p); err != nil {
+		return err
+	}
+	return MatchChangeGuard(held.ChangeGuard, p)
+}
+
 // GetStateRun returns the external evaluation progress of a job, or nil.
 func (s *Store) GetStateRun(ctx context.Context, jobID int64) (*StateRun, error) {
 	var r StateRun
@@ -331,6 +351,9 @@ func (s *Store) PrepareStateEvaluation(ctx context.Context, jobID int64, claimTo
 		}
 		if owned == 0 {
 			return classifyClaimedConflict(ctx, conn, jobID, claimToken)
+		}
+		if err := upsertChangeGuardResultTx(ctx, conn, jobID, claimToken, p.Guard); err != nil {
+			return err
 		}
 		_, err := conn.ExecContext(ctx, `
 			INSERT INTO state_check_runs (job_id, claim_token, generation, prepared_json) VALUES (?, ?, 1, ?)

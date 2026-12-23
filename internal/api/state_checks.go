@@ -52,6 +52,11 @@ func parseJobStateChecks(body, raw []byte) (statecheck.List, error) {
 // under requestID, with either lookup key of the create path.
 func (s *Server) existingStateRepos(ctx context.Context, requestIDs ...string) ([]string, error) {
 	var all statecheck.List
+	addPreconditions := func(p statecheck.Preconditions) {
+		for _, repo := range p.Repos() {
+			all = append(all, statecheck.Check{Repo: repo})
+		}
+	}
 	for _, id := range requestIDs {
 		job, err := s.store.GetJobByExactRequestID(ctx, id)
 		if err == nil {
@@ -62,12 +67,20 @@ func (s *Server) existingStateRepos(ctx context.Context, requestIDs ...string) (
 			if cur != nil {
 				all = append(all, cur.Checks...)
 			}
+			pre, err := s.store.GetJobPreconditions(ctx, job.ID)
+			if err != nil {
+				return nil, err
+			}
+			if pre != nil {
+				addPreconditions(pre.Checks)
+			}
 		} else if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrInvalidInput) {
 			return nil, err
 		}
 		held, err := s.store.GetHeldJobByRequestID(ctx, id)
 		if err == nil {
 			all = append(all, held.Payload.StateChecks...)
+			addPreconditions(held.Payload.Preconditions)
 		} else if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrInvalidInput) {
 			return nil, err
 		}
@@ -86,6 +99,30 @@ func (s *Server) matchExistingJob(w http.ResponseWriter, ctx context.Context, jo
 		cur = &store.JobStateChecks{}
 	}
 	if err := store.MatchStateChecks(cur.Checks, cur.Registrant, params); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return false
+	}
+	pre, err := s.store.GetJobPreconditions(ctx, jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	if pre == nil {
+		pre = &store.JobPreconditions{}
+	}
+	if err := store.MatchPreconditions(pre.Checks, pre.Registrant, params); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return false
+	}
+	guard, err := s.store.GetJobChangeGuard(ctx, jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	if guard == nil {
+		guard = &store.JobChangeGuard{}
+	}
+	if err := store.MatchChangeGuard(guard.Guard, params); err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return false
 	}

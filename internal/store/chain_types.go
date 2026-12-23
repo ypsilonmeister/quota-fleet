@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"strings"
 	"time"
 )
@@ -60,6 +61,8 @@ const (
 	ChainStopVerdictUnavailable    = "verdict_unavailable"
 	ChainStopStepFailed            = "step_failed"
 	ChainStopStepCancelled         = "step_cancelled"
+	ChainStopStaleTarget           = statecheck.CodeStaleTarget
+	ChainStopWorkdirRepoMismatch   = statecheck.CodeWorkdirRepoMismatch
 	ChainStopMaxRoundsExceeded     = "max_rounds_exceeded"
 	ChainStopStepBudgetExceeded    = "step_budget_exceeded"
 	ChainStopReleaseFailed         = "release_failed"
@@ -201,7 +204,11 @@ type ChainSnapshot struct {
 	Job         *Job       // the step's job (nil when job_id is NULL or the row is missing)
 	// JobMissing is true when job_id is set but no jobs row exists.
 	JobMissing bool
-	Held       *HeldJob // the step's hold (nil when held_id is NULL or the row is missing)
+	// StaleCode and StaleReason are set when the step's job was cancelled because a
+	// launch precondition no longer held (docs/28).
+	StaleCode   string
+	StaleReason string
+	Held        *HeldJob // the step's hold (nil when held_id is NULL or the row is missing)
 	// HeldMissing is true when held_id is set but no held_jobs row exists.
 	HeldMissing bool
 	// Artifact is the captured verdict of the step's job (review steps only).
@@ -326,6 +333,9 @@ func (s ChainSnapshot) Fingerprint() string {
 	}
 	if s.JobMissing {
 		b.WriteString("jobmissing;")
+	}
+	if s.StaleCode != "" {
+		fmt.Fprintf(&b, "stale=%q:%q;", s.StaleCode, s.StaleReason)
 	}
 	if s.Held != nil {
 		released := int64(0)

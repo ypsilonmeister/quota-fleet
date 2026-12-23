@@ -75,6 +75,7 @@ type ChainVerdictDTO struct {
 // ChainStepDTO is one step of a run with the state of its job or hold.
 type ChainStepDTO struct {
 	StateCheck     *chainStateCheckDTO `json:"state_check,omitempty"`
+	Precondition   *preconditionDTO    `json:"precondition,omitempty"`
 	Kind           string              `json:"kind"`
 	Publish        *store.ChainPublish `json:"publish,omitempty"`
 	HostGate       *store.HostGateJob  `json:"host_gate,omitempty"`
@@ -304,6 +305,9 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	if def.HasStateChecks() && !s.authorizeStateRepos(w, r, def.StateRepos()) {
 		return
 	}
+	if def.HasPreconditions() && !s.authorizePreconditions(w, r, def.PreconditionRepos()) {
+		return
+	}
 	if existing, err := s.store.GetChainRunByRequestID(ctx, def.RequestID); err == nil {
 		if existing.ResumedFromRunID != "" || existing.DefinitionHash != defHash || existing.Owner != owner || existing.DefinitionVersion != def.EffectiveVersion() {
 			writeError(w, http.StatusConflict, fmt.Sprintf("%v: chain request_id %s already registered with a different definition or owner", store.ErrConflict, def.RequestID))
@@ -329,6 +333,11 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	// an existing run keeps its 200 / 409 result (docs/22, review r1).
 	if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
+		return
+	}
+
+	if def.ChangeGuard != nil && store.WorkdirOSForHost(s.cfg, def.Workspace.Host) == store.WorkdirOSWindows {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: %s", chain.ErrInvalidDefinition, changeGuardWindowsMessage))
 		return
 	}
 
@@ -374,7 +383,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 			writeError(w, status, msg)
 			return
 		}
-		if def.StateTarget != nil && s.cfg.StateCheckRepoID(owner, def.PublishRepo) != id {
+		if (def.StateTarget != nil || def.HasPreconditions()) && s.cfg.StateCheckRepoID(owner, def.PublishRepo) != id {
 			writeError(w, http.StatusForbidden, stateRefusal)
 			return
 		}
@@ -537,6 +546,13 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 			dto.StateCheck, err = s.chainStateSummary(ctx, st, view.Artifact)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "could not read state check summary")
+				return
+			}
+		}
+		if st.JobID != nil {
+			dto.Precondition, _, _, err = s.preconditionSummary(ctx, *st.JobID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "could not read precondition summary")
 				return
 			}
 		}

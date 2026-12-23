@@ -51,6 +51,8 @@ type Store struct {
 	// chainFault, set only by tests (SetChainFaultHookForTest), runs at named points inside
 	// chain transactions after rows were written; a non-nil error aborts the transaction.
 	chainFault func(stage string) error
+	// clock, set only by tests, replaces the time of precondition records.
+	clock func() time.Time
 	// requeueGate evaluates the Quota Gate for rate-limit requeued jobs before Claim
 	// (Issue #56 §3.2). Set by the runtime with SetRequeueGate.
 	requeueGate atomic.Pointer[RequeueGateFunc]
@@ -165,6 +167,14 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 	if _, err := writeDB.ExecContext(ctx, stateCheckSchemaSQL); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate state checks: %w", err)
+	}
+	if _, err := writeDB.ExecContext(ctx, preconditionSchemaSQL); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate preconditions: %w", err)
+	}
+	if _, err := writeDB.ExecContext(ctx, changeGuardSchemaSQL); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate change guards: %w", err)
 	}
 	if err := ensureHeldJobsColumns(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
@@ -515,6 +525,12 @@ func (s *Store) insertJobTx(
 	if err := insertJobStateChecks(ctx, conn, jobID, p); err != nil {
 		return nil, err
 	}
+	if err := insertJobPreconditions(ctx, conn, jobID, p); err != nil {
+		return nil, err
+	}
+	if err := insertJobChangeGuard(ctx, conn, jobID, p); err != nil {
+		return nil, err
+	}
 
 	if status == StatusQueued {
 		if err := s.insertOutboxTx(ctx, conn, jobID, "create", "queued", nowStr); err != nil {
@@ -623,7 +639,11 @@ func (s *Store) claim(ctx context.Context, maxClaimed int, forLaunch bool, skip 
 			}
 		}
 
-		if s.protectLaunch() || (key != nil && key.branch != "") {
+		checked, err := hasJobPreconditions(ctx, conn, candidateID)
+		if err != nil {
+			return err
+		}
+		if checked || s.protectLaunch() || (key != nil && key.branch != "") {
 			if err := setHostAttempt(ctx, conn, candidateID, token, "preparing", false); err != nil {
 				return err
 			}
@@ -672,6 +692,11 @@ func (s *Store) ClaimByID(ctx context.Context, jobID int64, maxClaimed int) (*Jo
 		if Status(statusStr) != StatusQueued {
 			claimed = nil
 			return nil
+		}
+		if checked, err := hasJobPreconditions(ctx, conn, jobID); err != nil {
+			return err
+		} else if checked {
+			return ErrPreconditionRequiresLauncher
 		}
 		if maxClaimed <= 0 {
 			claimed = nil
@@ -793,6 +818,9 @@ func (s *Store) completeTx(ctx context.Context, conn *sql.Conn, changes *[]statu
 		return classifyClaimedConflict(ctx, conn, jobID, claimToken)
 	}
 	if err := requireStateCheckPass(ctx, conn, jobID, claimToken); err != nil {
+		return err
+	}
+	if err := requireChangeGuardPass(ctx, conn, jobID, claimToken); err != nil {
 		return err
 	}
 
@@ -1117,6 +1145,9 @@ func (s *Store) Requeue(ctx context.Context, jobID int64) (*Job, error) {
 			return classifyStatusConflict(ctx, conn, jobID, "failed|cancelled")
 		}
 
+		if err := resetPreconditionsTx(ctx, conn, jobID); err != nil {
+			return err
+		}
 		if err := s.insertOutboxTx(ctx, conn, jobID, "requeue", "queued", nowStr); err != nil {
 			return err
 		}

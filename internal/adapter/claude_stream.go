@@ -185,11 +185,21 @@ type claudePartial struct {
 }
 
 type claudeRenderer struct {
+	// filter, when set, rewrites every piece of text before it is cut (masking for the
+	// inspection bundle). The live view leaves it nil.
+	filter  func(string) string
 	out     []string
 	partial []*claudePartial // blocks not yet confirmed by an assistant event, oldest first
 	// The text blocks of the last assistant message outside subagents.
 	answerID string
 	answer   []string
+}
+
+func (r *claudeRenderer) mask(s string) string {
+	if r.filter == nil {
+		return s
+	}
+	return r.filter(s)
 }
 
 func (r *claudeRenderer) add(s string) {
@@ -221,13 +231,13 @@ func (r *claudeRenderer) event(e *claudeEvent) {
 	case "user":
 		for _, b := range claudeBlocks(e.Message.Content) {
 			if b.Type == "tool_result" {
-				r.add(renderClaudeToolResult(b))
+				r.add(renderClaudeToolResult(b, r.filter))
 			}
 		}
 	case "stream_event":
 		r.stream(e)
 	case "result":
-		body := e.body()
+		body := r.mask(e.body())
 		switch {
 		case e.IsError:
 			r.add("[error] " + body)
@@ -248,6 +258,7 @@ func (r *claudeRenderer) assistant(e *claudeEvent) {
 		if i := slices.IndexFunc(r.partial, func(p *claudePartial) bool { return p.parent == e.Parent && p.kind == kind }); i >= 0 {
 			r.partial = slices.Delete(r.partial, i, i+1)
 		}
+		b.Text, b.Thinking, b.Name = r.mask(b.Text), r.mask(b.Thinking), r.mask(b.Name)
 		switch kind {
 		case "text":
 			if e.Parent == "" {
@@ -259,7 +270,7 @@ func (r *claudeRenderer) assistant(e *claudeEvent) {
 				r.add("[thinking] " + b.Thinking)
 			}
 		case "tool":
-			r.add("[tool] " + b.Name + ": " + claudeToolArg(b.Input))
+			r.add("[tool] " + b.Name + ": " + claudeToolArg(b.Input, r.filter))
 		}
 	}
 }
@@ -318,6 +329,7 @@ func (r *claudeRenderer) stream(e *claudeEvent) {
 
 func (r *claudeRenderer) String() string {
 	for _, p := range r.partial {
+		p.name, p.text = r.mask(p.name), r.mask(p.text)
 		switch {
 		case p.kind == "tool":
 			r.add(strings.TrimSpace("[tool] "+p.name) + " …")
@@ -335,7 +347,7 @@ func (r *claudeRenderer) String() string {
 	return strings.Join(r.out, "\n") + "\n"
 }
 
-func claudeToolArg(input json.RawMessage) string {
+func claudeToolArg(input json.RawMessage, filter func(string) string) string {
 	var args map[string]any
 	arg := ""
 	if json.Unmarshal(input, &args) == nil {
@@ -352,6 +364,9 @@ func claudeToolArg(input json.RawMessage) string {
 			arg = compact.String()
 		}
 	}
+	if filter != nil {
+		arg = filter(arg)
+	}
 	n := 0
 	for i := range arg {
 		if n == claudeToolArgRunes {
@@ -362,7 +377,7 @@ func claudeToolArg(input json.RawMessage) string {
 	return arg
 }
 
-func renderClaudeToolResult(b claudeBlock) string {
+func renderClaudeToolResult(b claudeBlock, filter func(string) string) string {
 	var text string
 	if json.Unmarshal(b.Content, &text) != nil {
 		var parts []string
@@ -374,6 +389,9 @@ func renderClaudeToolResult(b claudeBlock) string {
 			}
 		}
 		text = strings.Join(parts, "\n")
+	}
+	if filter != nil {
+		text = filter(text)
 	}
 	text = strings.TrimRight(text, "\n")
 	shown := text
@@ -402,6 +420,10 @@ func renderClaudeToolResult(b claudeBlock) string {
 // a longer file, whose first line is then partial. ok is false for a whole log without
 // events.
 func renderClaudeStream(raw string, truncated bool) (string, bool) {
+	return renderClaudeStreamFiltered(raw, truncated, nil)
+}
+
+func renderClaudeStreamFiltered(raw string, truncated bool, filter func(string) string) (string, bool) {
 	split := strings.Split(raw, "\n")
 	omitted := false
 	if truncated && parseClaudeEvent(strings.TrimSuffix(split[0], "\r")) == nil {
@@ -417,14 +439,17 @@ func renderClaudeStream(raw string, truncated bool) (string, bool) {
 		if omitted {
 			rest = claudeOmittedPartialLine + "\n" + rest
 		}
+		if filter != nil {
+			rest = filter(rest)
+		}
 		return rest, true
 	}
-	var r claudeRenderer
+	r := claudeRenderer{filter: filter}
 	for _, l := range lines {
 		if l.event != nil {
 			r.event(l.event)
 		} else {
-			r.add(l.text)
+			r.add(r.mask(l.text))
 		}
 	}
 	return r.String(), true
