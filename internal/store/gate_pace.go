@@ -33,6 +33,14 @@ type GatePaceEntry struct {
 	ShortFloored             int                      `json:"short_floored"`
 	UnspecifiedFloor         int                      `json:"unspecified_floor"`
 	Pools                    map[string]*GatePacePool `json:"pools"`
+	// Profiles is keyed by "pool/profile" and covers every shadow sample.
+	Profiles map[string]*GatePaceProfile `json:"profiles,omitempty"`
+}
+
+type GatePaceProfile struct {
+	Eligible      int `json:"eligible"`
+	WeeklyFloored int `json:"weekly_floored"`
+	FloorChanged  int `json:"floor_changed"`
 }
 
 type GatePacePool struct {
@@ -109,7 +117,7 @@ func gatePaceSource(hasJob bool, heldID, mode, reason string) string {
 }
 
 var gatePaceReason = regexp.MustCompile(`(?:^|; |^gate_(?:periodic|manual)_release: |^gate_agent_reassign: |^rate_limit_requeue_failover: )pace_(?:shadow|diff) current=(.+?) shadow=(.+?) mode=(?:equal|urgent) candidates=\[(.+)\]$`)
-var gatePaceCandidate = regexp.MustCompile(`^(.+)\(pace=\S+ floored=(true|false)(?: weekly_floored=(true|false) short_floored=(true|false))? in_band=(?:true|false) load=\d+\)$`)
+var gatePaceCandidate = regexp.MustCompile(`^(.+)\(pace=\S+ floored=(true|false)(?: weekly_floored=(true|false) short_floored=(true|false))? in_band=(?:true|false) load=\d+(?: profile=([a-z0-9_-]{1,32}) reserve=\S+ static_weekly_floored=(true|false))?\)$`)
 
 func (e *GatePaceEntry) observe(mode, selected, reason string) {
 	e.Decisions++
@@ -119,11 +127,21 @@ func (e *GatePaceEntry) observe(mode, selected, reason string) {
 	}
 	shadow := match[2]
 	candidates := map[string]struct{}{}
+	type flags struct{ weekly, changed bool }
+	profiles := map[string]flags{}
 	var weekly, short, unspecified bool
 	for _, candidate := range strings.Split(strings.TrimSuffix(match[3], ")"), "), ") {
 		fields := gatePaceCandidate.FindStringSubmatch(candidate + ")")
-		if fields == nil {
+		// A profiled candidate without window floors is not a line we write.
+		if fields == nil || fields[5] != "" && fields[3] == "" {
 			return
+		}
+		if fields[5] != "" {
+			key := fields[1] + "/" + fields[5]
+			f := profiles[key]
+			f.weekly = f.weekly || fields[3] == "true"
+			f.changed = f.changed || fields[3] != fields[6]
+			profiles[key] = f
 		}
 		candidates[fields[1]] = struct{}{}
 		weekly = weekly || fields[3] == "true"
@@ -150,6 +168,22 @@ func (e *GatePaceEntry) observe(mode, selected, reason string) {
 	}
 	for pool := range candidates {
 		e.pool(pool).Eligible++
+	}
+	for key, f := range profiles {
+		if e.Profiles == nil {
+			e.Profiles = map[string]*GatePaceProfile{}
+		}
+		if e.Profiles[key] == nil {
+			e.Profiles[key] = &GatePaceProfile{}
+		}
+		p := e.Profiles[key]
+		p.Eligible++
+		if f.weekly {
+			p.WeeklyFloored++
+		}
+		if f.changed {
+			p.FloorChanged++
+		}
 	}
 
 	// Dry-run Gate selections are proposals, so the comparison and allocation
