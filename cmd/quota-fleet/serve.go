@@ -20,6 +20,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/api"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
+	"github.com/ypsilonmeister/quota-fleet/internal/chainselect"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/evaluator"
 	"github.com/ypsilonmeister/quota-fleet/internal/mcpserver"
@@ -56,6 +57,10 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
+		fmt.Fprintf(stderr, "serve failed: %v\n", err)
+		return 1
+	}
+	if err := chainselect.ValidateConfig(cfg); err != nil {
 		fmt.Fprintf(stderr, "serve failed: %v\n", err)
 		return 1
 	}

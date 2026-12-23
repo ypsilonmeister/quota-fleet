@@ -77,6 +77,22 @@ func RankHealthy(evals []PoolEvaluation, opts EvalOptions, cfg config.PaceConfig
 }
 
 func poolPace(name string, ps PoolSnapshot, p config.PoolConfig, now time.Time) (pace float64, weeklyFloored, shortFloored bool) {
+	r := PoolPace(name, ps, p, now, 0)
+	return r.Pace, r.WeeklyFloored, r.ShortFloored
+}
+
+// PoolPaceResult is the landing pace of one pool after committed consumption.
+type PoolPaceResult struct {
+	Pace float64
+	// Headroom is weekly remaining minus committed minus the floor, in percentage points.
+	Headroom      float64
+	WeeklyFloored bool
+	ShortFloored  bool
+}
+
+// PoolPace computes the pace of a pool. committed is consumption in weekly percentage
+// points that the remaining percentage does not show yet; 0 gives the pace RankHealthy uses.
+func PoolPace(name string, ps PoolSnapshot, p config.PoolConfig, now time.Time, committed float64) PoolPaceResult {
 	period := p.EffectiveWeeklyHours()
 	remaining, hoursLeft := ps.WeeklyRemainingPercent, period
 	if reset := ps.WeeklyResetAt; reset != nil {
@@ -90,14 +106,16 @@ func poolPace(name string, ps PoolSnapshot, p config.PoolConfig, now time.Time) 
 	if hoursLeft > 2 {
 		threshold = max(threshold, p.ReservePercent)
 	}
-	headroom := float64(remaining) - threshold
+	headroom := float64(remaining) - committed - threshold
+	var shortFloored bool
 	if p.EffectiveShortWindow() && ps.EffectiveShortWindow() == DefaultShortWindowLabel &&
 		(ps.ShortApplicable == nil || *ps.ShortApplicable) && ps.ShortRemainingPercent != nil {
 		reset := ps.ShortResetAt
 		active := reset != nil && !reset.Before(now) || reset == nil && name != PoolClaude
 		shortFloored = active && *ps.ShortRemainingPercent <= shortPaceFloor
 	}
-	return (headroom / 100) * (period / max(hoursLeft, .1)), headroom <= 0, shortFloored
+	return PoolPaceResult{Pace: (headroom / 100) * (period / max(hoursLeft, .1)), Headroom: headroom,
+		WeeklyFloored: headroom <= 0, ShortFloored: shortFloored}
 }
 
 // Describe records the selection comparison and the inputs that determined it.

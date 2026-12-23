@@ -2798,6 +2798,46 @@ function formatTime(iso) {
     return el("section", { className: "card section" }, nodes);
   }
 
+  const selectionCodeKeys = {
+    explicit: "selection.explicit",
+    default: "selection.default",
+    default_insufficient_stats: "selection.defaultInsufficient",
+    default_alternative_insufficient_stats: "selection.alternativeInsufficient",
+    default_no_stats: "selection.noStats",
+    default_usage_unavailable: "selection.usageUnavailable",
+    default_all_blocked: "selection.allBlocked",
+    pace_surplus: "selection.paceSurplus",
+    default_unavailable: "selection.defaultUnavailable",
+    next_healthy_insufficient_stats: "selection.nextHealthy",
+    family_separation: "selection.familySeparation",
+    follow: "selection.follow",
+    follow_conflict: "selection.followConflict"
+  };
+
+  function renderModelSelection(detail) {
+    const steps = detail?.model_selection?.steps || [];
+    if (!steps.length) return [];
+    const head = ["selection.step", "selection.model", "selection.reason"]
+      .map((key) => el("th", { text: L(key) }));
+    const rows = steps.map((s) => el("tr", null, [
+      el("td", { className: "mono", text: s.step }),
+      el("td", { className: "mono", text: s.agent + "/" + s.model + (s.effort ? " (" + s.effort + ")" : "") }),
+      el("td", null, [
+        el("div", { text: selectionCodeKeys[s.code] ? L(selectionCodeKeys[s.code]) : s.code }),
+        el("details", null, [
+          el("summary", { className: "muted small", text: L("selection.details") }),
+          el("pre", { className: "mono small", text: s.reason || "" })
+        ])
+      ])
+    ]));
+    return [el("section", { className: "card section" }, [
+      el("h2", { className: "section-title", text: L("selection.title") }),
+      el("div", { className: "table-wrap" }, [
+        el("table", null, [el("thead", null, [el("tr", null, head)]), el("tbody", null, rows)])
+      ])
+    ])];
+  }
+
   async function renderChainDetail(runID) {
     const seq = state.renderSeq;
     setLoading(runID);
@@ -2807,6 +2847,7 @@ function formatTime(iso) {
     dom.app.replaceChildren(
       el("h1", { text: detail?.run?.title || runID }),
       renderChainStatus(detail),
+      ...renderModelSelection(detail),
       el("ul", null, steps.filter((step) => step.job_id).map((step) =>
         el("li", null, navLink("/ui/jobs/" + step.job_id, step.step + " #" + step.job_id, "mono"))))
     );

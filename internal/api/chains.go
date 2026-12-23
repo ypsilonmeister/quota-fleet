@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
+	"github.com/ypsilonmeister/quota-fleet/internal/chainselect"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -173,6 +174,8 @@ type ChainDetailResponse struct {
 	ResumeProvenance *store.ChainResumeProvenance `json:"resume_provenance,omitempty"`
 	// ResumedByRunIDs lists the runs created from this run by a resume.
 	ResumedByRunIDs []string `json:"resumed_by_run_ids,omitempty"`
+	// ModelSelection is set when the server chose any step's model (docs/28).
+	ModelSelection *chain.ModelSelection `json:"model_selection,omitempty"`
 }
 
 // ListChainsResponse is returned by GET /chains.
@@ -313,6 +316,14 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	apply := def.Version == 2 && s.modelSelection().Apply()
+	if !apply {
+		if err := def.CheckAgentsPresent(); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
 	// Issue #34: every step runs in workspace.workdir, so it is checked once here, before
 	// any run, hold or job is created. It comes after the request_id lookup so a resend of
 	// an existing run keeps its 200 / 409 result (docs/22, review r1).
@@ -321,7 +332,37 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if status, err := s.checkChainEffort(ctx, def); err != nil {
+	// effective has the blanks filled; definition_json and its hash keep the request.
+	effective, selectionJSON := def, ""
+	if apply {
+		selection, err := s.selectChainModels(ctx, def)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, chainselect.ErrNoCandidate) {
+				status = http.StatusBadRequest
+			}
+			writeError(w, status, err.Error())
+			return
+		}
+		if selection.HasAuto() {
+			effective = chain.ApplySelection(def, selection)
+			raw, err := json.Marshal(selection)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			selectionJSON = string(raw)
+		}
+		for _, name := range effective.JobSteps() {
+			t := effective.Step(name)
+			if err := store.ValidateEffort(t.Agent, t.Effort); err != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: steps.%s.effort: %v", chain.ErrInvalidDefinition, name, err))
+				return
+			}
+		}
+	}
+
+	if status, err := s.checkChainEffort(ctx, effective); err != nil {
 		writeError(w, status, err.Error())
 		return
 	}
@@ -346,7 +387,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stub := &store.ChainRun{ID: runID, Scope: def.Scope, Owner: owner}
-	first, reject, err := chain.PlanStep(ctx, s.adm, def, chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0})
+	first, reject, err := chain.PlanStep(ctx, s.adm, effective, chain.StepInput{Run: stub, Step: def.Start, Seq: 1, Round: 0})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -363,6 +404,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		DefinitionJSON:    defJSON,
 		DefinitionHash:    defHash,
 		DefinitionVersion: def.EffectiveVersion(),
+		SelectionJSON:     selectionJSON,
 		PublishRepoID:     repoID,
 		WorkspaceKey:      store.ChainWorkspaceKey(def.Workspace.Host, def.Workspace.Workdir),
 		MaxRounds:         def.MaxRounds,
@@ -452,6 +494,10 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 	}
 	out := ChainDetailResponse{Run: toChainRunDTO(run), Steps: []ChainStepDTO{}, Notifications: []ChainNotificationDTO{}, Created: created}
 	out.Run.ChainDecisionStatus = outcome.ChainDecisionStatus
+	if out.ModelSelection, err = chain.DecodeSelection(run.SelectionJSON); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	out.RoundLimit = outcome.RoundLimit
 	out.ResumedByRunIDs = outcome.ResumedByRunIDs
 	if run.ResumedFromRunID != "" {

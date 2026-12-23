@@ -379,11 +379,11 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 				id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 				status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
 				next_check_at, check_failures, created_at, updated_at, publish_repo_id,
-				resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, ?, ?, ?, '', '', NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+				resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key, selection_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', 1, 1, ?, ?, ?, '', '', NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, p.RunID, reqID, p.Owner, strings.TrimSpace(p.Title), strings.TrimSpace(p.Scope), p.DefinitionJSON,
 			p.DefinitionHash, p.DefinitionVersion, p.InitialRound, p.MaxRounds, p.MaxSteps, nowStr, nowStr, p.PublishRepoID,
-			src.ID, p.Provenance.SourceStoppedSeq, p.ResumeRequestHash, p.WorkspaceKey, key); err != nil {
+			src.ID, p.Provenance.SourceStoppedSeq, p.ResumeRequestHash, p.WorkspaceKey, key, p.SelectionJSON); err != nil {
 			return classifyChainStateTargetConflict(err)
 		}
 

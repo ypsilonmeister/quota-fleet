@@ -158,6 +158,10 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate jobs.completed_at: %w", err)
 	}
+	if _, err := writeDB.ExecContext(ctx, usageStatsSchema); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate usage_stats: %w", err)
+	}
 	if _, err := writeDB.ExecContext(ctx, stateCheckSchemaSQL); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("migrate state checks: %w", err)
@@ -1698,6 +1702,26 @@ type queryRower interface {
 
 type rowScanner interface {
 	Scan(dest ...any) error
+}
+
+// queryJobs scans every row of a jobColumns query.
+func queryJobs(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, query string, args ...any) ([]*Job, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
 }
 
 const jobColumns = `

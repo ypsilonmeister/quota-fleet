@@ -15,6 +15,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/evaluator"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
+	"github.com/ypsilonmeister/quota-fleet/internal/usagestats"
 )
 
 // Options configures the resident Runtime bundle (Dispatcher, Launcher, Shepherd, Reconciler, GateChecker, AgentChecker).
@@ -70,10 +71,11 @@ type Runtime struct {
 	notifyCh    chan struct{}
 	logger      *log.Logger
 
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	started bool
+	mu         sync.Mutex
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	started    bool
+	usageStats *usagestats.Loop
 }
 
 // New constructs a Runtime from opts, wiring Dispatcher, Launcher, Shepherd, and Reconciler together.
@@ -289,6 +291,7 @@ func New(opts Options) (*Runtime, error) {
 		AgentChecker: agentChecker,
 		ModelProber:  modelProber,
 		ChainDriver:  chainDriver,
+		usageStats:   newUsageStatsLoop(opts, logger),
 		notifyCh:     notifyCh,
 		logger:       logger,
 	}, nil
@@ -345,6 +348,13 @@ func (r *Runtime) Start(ctx context.Context) error {
 			name string
 			fn   func(context.Context) error
 		}{"agent-models", r.ModelProber.Run})
+	}
+
+	if r.usageStats != nil {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"usage-stats", r.usageStats.Run})
 	}
 
 	for _, comp := range components {
@@ -451,4 +461,16 @@ func deliverAndMark(ctx context.Context, st *store.Store, notifier Notifier, job
 		return err
 	}
 	return nil
+}
+
+// newUsageStatsLoop aggregates consumption statistics in every mode (docs/28).
+func newUsageStatsLoop(opts Options, logger *log.Logger) *usagestats.Loop {
+	if opts.Store == nil || opts.Config == nil {
+		return nil
+	}
+	sel := opts.Config.Chains.ModelSelection
+	return &usagestats.Loop{
+		Store: opts.Store, Pools: opts.Config.Pools, Window: sel.EffectiveWindow(),
+		Interval: sel.EffectiveRefreshInterval(), Now: opts.Now, Logger: logger,
+	}
 }

@@ -188,6 +188,7 @@ type Server struct {
 	requireAuth      bool
 	logger           *log.Logger
 	gateMode         string
+	pace             config.PaceConfig
 	selectorMode     string
 	evaluatorMode    string
 	quotaUsageFile   string
@@ -300,6 +301,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 		requireAuth:      opts.RequireAuth,
 		logger:           logger,
 		gateMode:         gateMode,
+		pace:             opts.Pace,
 		selectorMode:     selectorMode,
 		evaluatorMode:    evaluatorMode,
 		quotaUsageFile:   strings.TrimSpace(opts.QuotaUsageFile),
@@ -368,6 +370,7 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /chains/{id}/cancel", s.handleCancelChain)
 	// operate, or the token that registered the run, plus register+publish (Issue #104).
 	mux.HandleFunc("POST /chains/{id}/resume", s.handleResumeChain)
+	mux.HandleFunc("GET /usage/stats", s.requireScope(config.ScopeRead, s.handleUsageStats))
 	mux.HandleFunc("GET /status", s.requireScope(config.ScopeRead, s.handleStatus))
 	mux.HandleFunc("GET /meta", s.requireScope(config.ScopeRead, s.handleMeta))
 	mux.HandleFunc("GET /meta/readonly", s.requireScope(config.ScopeRead, s.handleMetaReadOnly))

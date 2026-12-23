@@ -175,7 +175,12 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		writeResumeError(w, http.StatusConflict, "stop_reason_not_resumable", err.Error(), nil)
 		return
 	}
-	plan, err := chain.PlanResumeCheckpoint(src, def, chain.ResumeRequest{EntryStep: req.EntryStep, OnStale: req.OnStaleCheckpoint, MaxRounds: req.MaxRounds})
+	effective, err := chain.EffectiveDefinition(src.Run)
+	if err != nil {
+		writeResumeError(w, http.StatusConflict, "stop_reason_not_resumable", err.Error(), nil)
+		return
+	}
+	plan, err := chain.PlanResumeCheckpoint(src, effective, chain.ResumeRequest{EntryStep: req.EntryStep, OnStale: req.OnStaleCheckpoint, MaxRounds: req.MaxRounds})
 	if err != nil {
 		s.writePlanError(w, err)
 		return
@@ -273,7 +278,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	case store.ChainStepDesignFix:
 		in.PrevRound = plan.Checkpoint.Round
 	}
-	first, reject, err := chain.PlanStep(ctx, s.adm, def, in)
+	first, reject, err := chain.PlanStep(ctx, s.adm, effective, in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -306,6 +311,7 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 		CreateChainRunParams: store.CreateChainRunParams{
 			RequestID: req.RequestID, Owner: p.name, Title: def.Title, Scope: def.Scope,
 			DefinitionJSON: defJSON, DefinitionHash: defHash, DefinitionVersion: def.EffectiveVersion(),
+			SelectionJSON: src.Run.SelectionJSON,
 			PublishRepoID: repoID, WorkspaceKey: workspaceKey,
 			MaxRounds: plan.MaxRounds, MaxSteps: plan.MaxSteps, RunID: runID, FirstStep: plan.EntryStep, First: first,
 		},

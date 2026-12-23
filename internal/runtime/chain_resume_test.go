@@ -229,12 +229,18 @@ func TestResumeFixToReady(t *testing.T) {
 	e := newResumeEnv(t, "off")
 	src := e.stoppedAtFix("resume-main")
 	e.report(".", "../.fleet/runs/1/agent.log", "runtime files do not make the workdir dirty")
+	// The saved model selection is carried over, never chosen again (docs/28).
+	const selection = `{"steps":[]}`
+	e.exec(`UPDATE chain_runs SET selection_json = ? WHERE id = ?`, selection, src.ID)
 	before := e.sourceRows(src.ID)
 
 	got := e.mustResume(src.ID, "resume-main-1", map[string]any{"reason": "worker outage"})
 	id := got.Run.ID
 	if got.Run.ResumedFromRunID != src.ID || got.Run.ResumedFromSeq != 3 || len(got.Steps) != 1 || got.Steps[0].Step != store.ChainStepFix {
 		t.Fatalf("resumed run: %+v %+v", got.Run, got.Steps)
+	}
+	if carried := e.run(id).SelectionJSON; carried != selection {
+		t.Fatalf("selection_json = %q", carried)
 	}
 	pv := got.ResumeProvenance
 	if pv == nil || pv.CheckpointStep != "review" || pv.VerifiedHeadSHA != e.head || len(pv.ReusedArtifacts) != 1 || len(pv.ReusedArtifacts[0].SHA256) != 64 {

@@ -225,7 +225,7 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		}
 		return nil
 	case store.ChainActionAdvance:
-		def, err := chain.DecodeStored(snap.Run.DefinitionJSON)
+		def, err := chain.EffectiveDefinition(snap.Run)
 		if err != nil {
 			stop := store.ChainDecision{Action: store.ChainActionStop, StopReason: store.ChainStopInternalInconsistency, StopDetail: err.Error()}
 			params.StopOverride = &stop

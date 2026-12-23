@@ -55,6 +55,10 @@ func PlanStep(ctx context.Context, adm *admission.Admission, d *Definition, in S
 		role = "fix"
 	}
 	dec := adm.Decide(ctx, admission.Request{Params: params, Role: role, ReviewOf: in.ReviewOf})
+	// The models chosen at registration are recorded as such; pools stay as admission set them.
+	if t := d.Step(in.Step); t != nil && t.Selection != "" && dec.Kind != admission.KindReject {
+		dec.Params.SelectionMode, dec.Params.SelectionReason = SelectionModeChain, t.Selection
+	}
 	switch dec.Kind {
 	case admission.KindReject:
 		return w, dec.Reject, nil
