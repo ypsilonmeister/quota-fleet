@@ -32,6 +32,7 @@ const (
 	DefaultSignalMaxBytes         = int64(1 << 20) // 1 MiB
 	DefaultQuotaStaleAfter        = 45 * time.Minute
 	DefaultQuotaGateCheckInterval = 1 * time.Minute
+	DefaultQuotaHistoryRetention  = 90 * 24 * time.Hour
 	DefaultAgentsCheckInterval    = 6 * time.Hour
 	DefaultModelsCheckInterval    = 24 * time.Hour
 
@@ -406,6 +407,22 @@ type QuotaConfig struct {
 	StaleAfter        string         `yaml:"stale_after"`
 	GateMode          string         `yaml:"gate_mode"`
 	GateCheckInterval string         `yaml:"gate_check_interval"`
+	History           HistoryConfig  `yaml:"history"`
+}
+
+// HistoryConfig controls the input history kept for replay (docs/29).
+type HistoryConfig struct {
+	// Enabled defaults to true.
+	Enabled   *bool  `yaml:"enabled"`
+	Retention string `yaml:"retention"`
+}
+
+// IsEnabled reports whether the history is recorded.
+func (h HistoryConfig) IsEnabled() bool { return h.Enabled == nil || *h.Enabled }
+
+// EffectiveRetention returns the configured retention or DefaultQuotaHistoryRetention (90 days).
+func (h HistoryConfig) EffectiveRetention() time.Duration {
+	return parseDurationOrDefault(h.Retention, DefaultQuotaHistoryRetention)
 }
 
 // EffectiveUsageFormat returns the configured usage snapshot format, defaulting to "legacy".
@@ -992,6 +1009,9 @@ func (c *Config) Validate() error {
 		errs = append(errs, err)
 	}
 	if err := validatePositiveDuration("quota.gate_check_interval", c.Quota.GateCheckInterval); err != nil {
+		errs = append(errs, err)
+	}
+	if err := validatePositiveDuration("quota.history.retention", c.Quota.History.Retention); err != nil {
 		errs = append(errs, err)
 	}
 	if mode := strings.TrimSpace(c.Quota.GateMode); mode != "" && mode != GateModeOff && mode != GateModeDryRun && mode != GateModeEnforce {

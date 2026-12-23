@@ -201,6 +201,8 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		QuotaUsageFormat:    cfg.Quota.EffectiveUsageFormat(),
 		QuotaStaleAfter:     cfg.Quota.EffectiveStaleAfter(),
 		GateCheckInterval:   cfg.Quota.EffectiveGateCheckInterval(),
+		HistoryEnabled:      cfg.Quota.History.IsEnabled(),
+		HistoryRetention:    cfg.Quota.History.EffectiveRetention(),
 		AgentsCheckInterval: cfg.EffectiveAgentsCheckInterval(),
 		ModelsCheckInterval: cfg.EffectiveModelsCheckInterval(),
 		Pools:               cfg.Pools,
