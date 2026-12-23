@@ -57,36 +57,57 @@ func (d *ChainDriver) publishOnce(ctx context.Context) error {
 	result := githubInvalid
 	if before {
 		repo, ok := d.github.readPR(deadline, token, p.Repo, p.PR)
-		observed := observePublish(repo)
-		switch {
-		case !ok:
-			observed.Reason, observed.Detail = "publish_precondition_failed", "target_unavailable"
-		case !matchesPublish(repo, p):
-			observed.Reason, observed.Detail = "publish_precondition_failed", "target_mismatch"
-		// Checked before the draft state: a Ready pull request with a stale body is
-		// not a completed publish.
-		case p.RequireBodyHead && bodyHeadMarker(repo.PR.Body) != p.ExpectedSHA:
-			observed.Reason, observed.Detail = "publish_precondition_failed", "pr_body_stale"
-			observed.BodyHead = bodyHeadMarker(repo.PR.Body)
-		case !*repo.PR.Draft:
-			observed.Detail = "already_ready"
-		default:
-			intent, err := d.store.MarkChainPublishIntent(deadline, p, repo.PR.ID, allowed)
-			if err != nil {
-				return err
-			}
-			if !intent {
-				return finish(store.ChainPublishResult{Reason: "publish_precondition_failed", Detail: "intent_unavailable"})
-			}
-			p.State, p.PRNode = "mutation_intent", repo.PR.ID
-			if deadline.Err() == nil {
-				result = d.github.markReady(deadline, token, p.PRNode)
-			}
-			return finish(d.reconcilePublish(deadline, token, p, result))
+		if failed := publishConditions(repo, ok, p); failed != nil {
+			return finish(*failed)
 		}
-		return finish(observed)
+		// Before the draft state: a Ready pull request is not a completed publish until
+		// it has been scanned (docs/28).
+		repo, scan, failed := d.publishScan(ctx, token, p, repo)
+		if failed != nil {
+			failed.SecretScan = scan
+			return finish(*failed)
+		}
+		observed := observePublish(repo)
+		if !*repo.PR.Draft {
+			observed.Detail, observed.SecretScan = "already_ready", scan
+			return finish(observed)
+		}
+		intent, err := d.store.MarkChainPublishIntent(deadline, p, repo.PR.ID, allowed)
+		if err != nil {
+			return err
+		}
+		if !intent {
+			return finish(store.ChainPublishResult{Reason: "publish_precondition_failed", Detail: "intent_unavailable", SecretScan: scan})
+		}
+		p.State, p.PRNode = "mutation_intent", repo.PR.ID
+		if deadline.Err() == nil {
+			result = d.github.markReady(deadline, token, p.PRNode)
+		}
+		final := d.reconcilePublish(deadline, token, p, result)
+		final.SecretScan = scan
+		return finish(final)
 	}
 	return finish(d.reconcilePublish(deadline, token, p, result))
+}
+
+// publishConditions is applied to every read of the pull request before the mutation. It
+// returns nil when the run may go on.
+func publishConditions(repo *githubRepository, ok bool, p *store.ChainPublishClaim) *store.ChainPublishResult {
+	observed := observePublish(repo)
+	switch {
+	case !ok:
+		observed.Reason, observed.Detail = "publish_precondition_failed", "target_unavailable"
+	case !matchesPublish(repo, p):
+		observed.Reason, observed.Detail = "publish_precondition_failed", "target_mismatch"
+	// Checked before the draft state: a Ready pull request with a stale body is not a
+	// completed publish.
+	case p.RequireBodyHead && bodyHeadMarker(repo.PR.Body) != p.ExpectedSHA:
+		observed.Reason, observed.Detail = "publish_precondition_failed", "pr_body_stale"
+		observed.BodyHead = bodyHeadMarker(repo.PR.Body)
+	default:
+		return nil
+	}
+	return &observed
 }
 
 func matchesPublish(repo *githubRepository, p *store.ChainPublishClaim) bool {

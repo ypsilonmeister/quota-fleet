@@ -27,7 +27,9 @@ func NewRequeueGate(adm *admission.Admission, logger *log.Logger) store.RequeueG
 		if pool == "" && len(alts) == 0 {
 			return store.RequeueGateVerdict{Allow: true}
 		}
-		eval, err := adm.EvaluateGate(pool, alts, adm.NewUsage())
+		usage := adm.NewUsage()
+		usage.SetProject(job.Project)
+		eval, err := adm.EvaluateGate(pool, alts, usage)
 		if quota.ShouldHoldOnEnforce(eval) {
 			if logger != nil {
 				logger.Printf("requeue gate: job #%d stays queued (pool=%s alt=%v): %s", job.ID, pool, alts, quota.FormatHoldReason(eval))

@@ -83,7 +83,7 @@ func ValidateWorkdir(osKind WorkdirOS, workdir string) error {
 		case WorkdirOSWindows:
 			hostDesc = "the windows host"
 		}
-		return fmt.Errorf("%w: workdir %q must be an absolute path on %s: %s (leave workdir empty to use <workdir_root>/job-<id>)", ErrInvalidInput, wd, hostDesc, err.Error())
+		return fmt.Errorf("%w: workdir must be an absolute path on %s: %s (leave workdir empty to use <workdir_root>/job-<id>)", ErrInvalidInput, hostDesc, err.Error())
 	}
 	return nil
 }

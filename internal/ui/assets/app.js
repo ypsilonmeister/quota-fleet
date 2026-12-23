@@ -1186,6 +1186,11 @@
     return candidates.find(function (v) { return JOBS_VIEWS.has(v); }) || "chain";
   }
 
+  // Project and priority labels (docs/29); null when neither is set.
+  function schedulingText(item) {
+    return [item && item.project, item && item.priority].filter(Boolean).join(" / ") || null;
+  }
+
   function el(tag, attrs, children) {
     const node = document.createElement(tag);
     if (attrs) {
@@ -1556,6 +1561,15 @@ function formatTime(iso) {
     if (p === "/ui/agents") {
       return { name: "agents" };
     }
+    if (p === "/ui/review-outcomes") {
+      return { name: "review-outcomes" };
+    }
+    if (p === "/ui/approvals") {
+      return { name: "approvals" };
+    }
+    if (p === "/ui/usage") {
+      return { name: "usage" };
+    }
     return { name: "not-found", path: p };
   }
 
@@ -1629,6 +1643,15 @@ function formatTime(iso) {
           break;
         case "agents":
           await renderAgentVersions();
+          break;
+        case "review-outcomes":
+          await renderReviewOutcomes();
+          break;
+        case "approvals":
+          await renderApprovals();
+          break;
+        case "usage":
+          await renderUsageConsumption();
           break;
         default:
           dom.app.replaceChildren(
@@ -1993,6 +2016,44 @@ function formatTime(iso) {
     dom.app.replaceChildren.apply(dom.app, sections);
   }
 
+  function formatAge(seconds) {
+    const s = Math.max(0, Math.floor(Number(seconds) || 0));
+    const d = Math.floor(s / 86400);
+    const h = Math.floor(s / 3600) % 24;
+    const m = Math.floor(s / 60) % 60;
+    if (d > 0) return d + "d " + h + "h";
+    if (h > 0) return h + "h " + m + "m";
+    if (m > 0) return m + "m";
+    return s + "s";
+  }
+
+  // The creation time and age of a hold.
+  function heldTimeCell(h) {
+    return el("td", { className: "mono small muted" }, [
+      el("div", { text: formatTime(h.created_at) }),
+      el("div", { text: L("held.age", { age: formatAge(h.held_seconds) }) })
+    ]);
+  }
+
+  // What tells holds of the same title apart: parent, supersede key and cancel reason.
+  function heldContextNodes(h) {
+    const nodes = [];
+    if (h.parent_id) {
+      nodes.push(el("div", { className: "small" }, [
+        navLink("/ui/jobs/" + h.parent_id, function () {
+          return t("held.parent", { id: h.parent_id, status: jobStatusLabel(h.parent_status) });
+        })
+      ]));
+    }
+    if (h.supersede_key) {
+      nodes.push(el("div", { className: "small mono", text: L("held.supersedeKey", { key: h.supersede_key }) }));
+    }
+    if (h.cancel_reason) {
+      nodes.push(el("div", { className: "small muted", text: L("held.cancelReason", { reason: h.cancel_reason }) }));
+    }
+    return nodes;
+  }
+
   function buildHeldSummaryTable(items) {
     if (!items || items.length === 0) {
       return el("div", { className: "card empty-state", text: L("dashboard.noHeldJobs") });
@@ -2001,13 +2062,13 @@ function formatTime(iso) {
       const title = (h.payload && h.payload.title) ? h.payload.title : L("common.noTitle");
       return el("tr", null, [
         el("td", { className: "mono" }, [navLink("/ui/gate/held", h.id)]),
-        el("td", { text: title }),
+        el("td", null, [el("div", { text: title })].concat(heldContextNodes(h))),
         el("td", { text: h.pool || "-" }),
         el("td", null, [
           el("div", { text: h.reason || "-" }),
           workspaceConflictNode(h.workspace_conflict)
         ]),
-        el("td", { className: "mono small muted", text: formatTime(h.created_at) })
+        heldTimeCell(h)
       ]);
     });
     return el("div", { className: "table-wrap" }, [
@@ -2088,6 +2149,9 @@ function formatTime(iso) {
           navLink("/ui/jobs/" + j.id, "#" + j.id, "mono"),
           navLink("/ui/jobs/" + j.id, j.title || L("common.untitled"))
         ];
+        if (schedulingText(j)) {
+          lineChildren.push(el("span", { className: "small muted mono", text: schedulingText(j) }));
+        }
         if (item.isOrphanRoot && j.parent_id) {
           lineChildren.push(
             el("span", { className: "chain-orphan-note" }, [
@@ -2757,6 +2821,25 @@ function formatTime(iso) {
       if (run.decision_resumed_run_id) {
         nodes.push(el("p", null, chainRunLink(run.decision_resumed_run_id, L("chain.successor"))));
       }
+        const scan = detail.secret_scan;
+        if (!limit && scan) {
+          nodes.push(el("p", { text: L("chain.secretScan", {
+            repo: scan.repo, pr: scan.pr, blocked: scan.blocked_total
+          }) }));
+          nodes.push(el("ul", null, (scan.findings || []).map((f) => el("li", {
+            className: "mono",
+            text: [f.rule, f.source, f.name + ":" + f.line + ":" + f.column, f.commit, f.fingerprint].filter(Boolean).join(" ")
+          }))));
+          const gaps = (scan.incomplete || []).filter((g) => !g.allowed);
+          if (gaps.length) {
+            nodes.push(el("h3", { text: L("chain.secretGaps") }),
+              el("ul", null, gaps.map((g) => el("li", { className: "mono", text: g.kind + " scan-incomplete " + g.fingerprint }))));
+          }
+          nodes.push(el("p", null, el("code", { text: scan.show_command })));
+          if (run.decision === "pending") {
+            nodes.push(el("p", null, el("code", { text: scan.resume_command })), el("p", { text: scan.resume_guidance }));
+          }
+        }
       if (limit) {
         const noChange = limit.cause === "fix_no_change";
         const loop = limit.cause === "non_convergence" ? limit.convergence || {} : null;
@@ -2879,6 +2962,7 @@ function formatTime(iso) {
       el("h1", { text: detail?.run?.title || runID }),
       renderChainStatus(detail),
       ...renderModelSelection(detail),
+      detail?.pr_outcome ? prOutcomeLine(detail.pr_outcome) : el("span", { hidden: true }),
       el("ul", null, steps.filter((step) => step.job_id).map((step) =>
         el("li", null, navLink("/ui/jobs/" + step.job_id, step.step + " #" + step.job_id, "mono"))))
     );
@@ -2994,13 +3078,30 @@ function formatTime(iso) {
       return "-";
     }
 
+    function buildUsageOverlapNode(o) {
+      if (!o || !o.overlapped) {
+        return null;
+      }
+      const parts = [el("span", { text: L("usage.overlapLabel") })];
+      (o.job_ids || []).forEach(function (id, i) {
+        parts.push(el("span", { text: i === 0 ? " " : ", " }));
+        parts.push(navLink("/ui/jobs/" + id, "#" + id, "mono"));
+      });
+      const more = o.job_count - (o.job_ids || []).length;
+      if (more > 0) {
+        parts.push(el("span", { text: L("usage.overlapMore", { count: more }) }));
+      }
+      return el("div", { className: "alert alert-warn" }, parts);
+    }
+
     function buildUsageDeltaNode(curJob) {
       const d = curJob.usage_delta;
       if (!d) {
         return "-";
       }
+      const overlap = buildUsageOverlapNode(d.overlap);
       if (d.reason) {
-        return el("span", {
+        const reasonNode = el("span", {
           className: "muted",
           text: function () {
             return t("usage.deltaUnavailable", {
@@ -3009,6 +3110,7 @@ function formatTime(iso) {
             });
           }
         });
+        return overlap ? el("div", null, [reasonNode, overlap]) : reasonNode;
       }
       const hasWeekly = d.weekly_used_pct !== null && d.weekly_used_pct !== undefined;
       const hasShort = d.short_used_pct !== null && d.short_used_pct !== undefined;
@@ -3017,10 +3119,10 @@ function formatTime(iso) {
           className: "mono",
           text: function () {
             const wText = hasWeekly
-              ? (String(d.weekly_used_pct) + "%")
+              ? (d.weekly_unchanged ? t("usage.unchanged") : String(d.weekly_used_pct) + "%")
               : t("usage.windowSkipped", { reason: usageReasonText(d.weekly_skip_reason) });
             const sText = hasShort
-              ? (String(d.short_used_pct) + "%")
+              ? (d.short_unchanged ? t("usage.unchanged") : String(d.short_used_pct) + "%")
               : t("usage.windowSkipped", { reason: usageReasonText(d.short_skip_reason) });
             return t("usage.deltaSummary", {
               weekly: wText,
@@ -3030,6 +3132,9 @@ function formatTime(iso) {
           }
         })
       ];
+      if (overlap) {
+        nodes.push(overlap);
+      }
       if (hasWeekly || hasShort) {
         nodes.push(el("div", { className: "muted small", text: L("usage.windowCaveat") }));
         if (d.granularity === "integer_percent") {
@@ -3069,6 +3174,8 @@ function formatTime(iso) {
       kv(L("field.workdir"), el("span", { className: "mono", text: job.workdir || "-" })),
       kv(L("field.model"), job.model),
       kv(L("field.pool"), job.pool),
+      job.project ? kv(L("field.project"), job.project) : null,
+      job.priority ? kv(L("field.priority"), job.priority) : null,
       kv(L("field.altPools"), (Array.isArray(job.alt_pools) && job.alt_pools.length > 0) ? job.alt_pools.join(", ") : "-"),
       kv(L("column.parentJob"), parentNode),
       kv(L("field.selectionMode"), job.selection_mode || "-"),
@@ -3855,15 +3962,16 @@ function formatTime(iso) {
           el("td", null, [statusBadge(h.status)]),
           el("td", null, [
             el("div", { text: title }),
-            el("div", { className: "small muted mono", text: agentHost })
-          ]),
+            el("div", { className: "small muted mono", text: agentHost }),
+            schedulingText(h.payload) ? el("div", { className: "small muted mono", text: schedulingText(h.payload) }) : null
+          ].concat(heldContextNodes(h))),
           el("td", { className: "mono small", text: poolsText }),
           el("td", null, [
             el("div", { text: h.reason || "-" }),
             workspaceConflictNode(h.workspace_conflict)
           ]),
           el("td", { className: "mono small", text: h.snapshot_summary || "-" }),
-          el("td", { className: "mono small muted", text: formatTime(h.created_at) }),
+          heldTimeCell(h),
           el("td", null, actionCellChildren)
         ]);
       });
@@ -4120,7 +4228,390 @@ function formatTime(iso) {
     ]);
   }
 
+  // ==================== 9. Chain approvals (/ui/approvals) ====================
+  // Typed comments by "<run_id>:<seq>", so that a re-render keeps them.
+  const approvalDrafts = new Map();
+  // An older fetch never overwrites the list drawn by a newer one.
+  let approvalsRequested = 0;
+  let approvalsDrawn = 0;
+
+  // Drafts, cards and fetches of one credential must not be submitted under another.
+  function resetApprovals() {
+    approvalDrafts.clear();
+    approvalsDrawn = ++approvalsRequested;
+    if (location.pathname === "/ui/approvals") {
+      dom.app.replaceChildren();
+    }
+  }
+
+  // refresh keeps the current list on screen while the new one is fetched.
+  async function renderApprovals(refresh) {
+    const request = ++approvalsRequested;
+    if (!refresh) {
+      setLoading(L("approvals.title"));
+    }
+    const meta = await apiFetch("/meta");
+    const canApprove = meta.ok && ((meta.data && meta.data.scopes) || []).includes("approve");
+    const runs = [];
+    let cursor = "";
+    do {
+      const res = await apiFetch("/chains?awaiting_approval=true" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+      if (!res.ok) {
+        throw i18nError(errorMessageFromResp(res, "approvals.fetchFailed"));
+      }
+      runs.push.apply(runs, (res.data && res.data.runs) || []);
+      cursor = res.data && res.data.has_more ? res.data.next_cursor : "";
+    } while (cursor && runs.length < 500);
+    if (location.pathname !== "/ui/approvals" || request < approvalsDrawn) {
+      return;
+    }
+    approvalsDrawn = request;
+    const cards = runs.filter((run) => run.pending_approval).map((run) => approvalCard(run, canApprove));
+    dom.app.replaceChildren.apply(dom.app, [
+      el("div", { className: "page-header" }, [el("h1", { text: L("approvals.title") })])
+    ].concat(cards.length ? cards : [el("div", { className: "card empty-state", text: L("approvals.empty") })]));
+  }
+
+  function approvalCard(run, canApprove) {
+    const a = run.pending_approval;
+    const minutes = Math.floor((a.waiting_seconds || 0) / 60);
+    const lines = [
+      el("h2", { text: run.title }),
+      el("p", null, navLink("/ui/chains/" + encodeURIComponent(run.id), run.id, "mono")),
+      el("p", { text: L("approvals.gate", { gate: a.gate, seq: a.seq, round: a.round }) }),
+      el("p", { className: a.stalled ? "alert alert-error" : "muted", text: L(a.stalled ? "approvals.stalled" : "approvals.waiting", { minutes: minutes }) }),
+      el("p", { className: "mono", text: a.pr ? a.repo + "#" + a.pr + " @ " + a.reviewed_commit : ".qf-chain/" + run.id + "/design.md" }),
+      el("p", { text: L("approvals.verdict", { verdict: a.verdict || "" }) })
+    ];
+    if (!a.approver_available) {
+      lines.push(el("p", { className: "alert alert-error", text: L("approvals.noApprover") }));
+    }
+    if (canApprove) {
+      const draftKey = run.id + ":" + a.seq;
+      const comment = el("textarea", { rows: 3, "aria-label": L("approvals.comment"), placeholder: L("approvals.comment"),
+        value: approvalDrafts.get(draftKey) || "", onInput: () => approvalDrafts.set(draftKey, comment.value) });
+      const buttons = [];
+      const decide = async function (decision) {
+        if (decision === "reject" && !comment.value.trim()) {
+          showBanner("error", L("approvals.commentRequired"));
+          return;
+        }
+        if (decision === "reject" && !a.rework_available && !window.confirm(t("approvals.rejectStops"))) {
+          return;
+        }
+        buttons.forEach((b) => { b.disabled = true; });
+        try {
+          const res = await apiFetch("/chains/" + encodeURIComponent(run.id) + "/approval", {
+            method: "POST",
+            body: JSON.stringify({ seq: a.seq, decision: decision, comment: comment.value })
+          });
+          if (!res.ok) {
+            showBanner("error", errorMessageFromResp(res, "approvals.decideFailed"));
+            buttons.forEach((b) => { b.disabled = false; });
+            return;
+          }
+          approvalDrafts.delete(draftKey);
+          await renderApprovals(true);
+        } catch (_err) {
+          showBanner("error", L("approvals.decideFailed"));
+          buttons.forEach((b) => { b.disabled = false; });
+        }
+      };
+      buttons.push(el("button", { type: "button", className: "btn btn-primary btn-sm", text: L("approvals.approve"), onClick: () => decide("approve") }));
+      buttons.push(el("button", { type: "button", className: "btn btn-sm", text: L("approvals.reject"), onClick: () => decide("reject") }));
+      if (!a.rework_available) {
+        lines.push(el("p", { className: "alert alert-error", text: L("approvals.rejectStops") }));
+      }
+      lines.push(comment, el("div", { className: "btn-row" }, buttons));
+    } else {
+      lines.push(el("p", { className: "muted", text: L("approvals.needScope") }));
+    }
+    return el("div", { className: "card" }, lines);
+  }
+
+  // ==================== Usage consumption (/ui/usage) ====================
+  async function renderUsageConsumption() {
+    setLoading(L("consumption.title"));
+    const res = await apiFetch("/usage/consumption");
+    if (!res.ok) {
+      throw i18nError(errorMessageFromResp(res, "consumption.fetchFailed"));
+    }
+    const report = res.data || {};
+    const groups = report.groups || [];
+
+    const sections = [
+      el("div", { className: "page-header" }, [el("h1", { text: L("consumption.title") })]),
+      el("p", {
+        className: "muted small",
+        text: L("consumption.scanned", { scanned: report.scanned_done_jobs || 0, measured: report.measured_jobs || 0 })
+      }),
+      el("p", { className: "muted small", text: L("consumption.note") }),
+      el("p", { className: "muted small", text: L("usage.windowCaveat") })
+    ];
+    if (groups.length === 0) {
+      sections.push(el("div", { className: "card empty-state", text: L("consumption.empty") }));
+    }
+
+    const byPool = new Map();
+    for (const g of groups) {
+      if (!byPool.has(g.key.pool)) byPool.set(g.key.pool, []);
+      byPool.get(g.key.pool).push(g);
+    }
+    for (const [pool, rows] of byPool) {
+      sections.push(el("section", { className: "section" }, [
+        el("h2", { className: "section-title mono", text: pool || "-" }),
+        buildConsumptionTable(rows)
+      ]));
+    }
+    dom.app.replaceChildren.apply(dom.app, sections);
+  }
+
+  function buildConsumptionTable(groups) {
+    function statsCell(w) {
+      return el("td", {
+        className: "mono small",
+        text: function () {
+          if (w.status !== "ok") {
+            return t("consumption.insufficient", { count: w.sample_count });
+          }
+          return w.median + "% (" + w.min + "–" + w.max + "%)";
+        }
+      });
+    }
+    function countCell(w) {
+      const skipped = Object.keys(w.skipped || {}).sort().map(function (reason) {
+        return reason + " " + w.skipped[reason];
+      }).join(", ");
+      return el("td", {
+        className: "mono small",
+        text: function () {
+          const base = t("consumption.counts", { samples: w.sample_count, unchanged: w.unchanged_count });
+          return skipped ? base + " / " + t("consumption.skipped", { reasons: skipped }) : base;
+        }
+      });
+    }
+    const rows = groups.map(function (g) {
+      const x = g.excluded || {};
+      return el("tr", null, [
+        el("td", { text: g.key.step ? g.key.step : L("consumption.noStep") }),
+        el("td", { className: "mono small", text: g.key.agent || "-" }),
+        el("td", { className: "mono small", text: g.key.model || "-" }),
+        el("td", { className: "mono small", text: g.key.effort || "-" }),
+        statsCell(g.weekly),
+        countCell(g.weekly),
+        statsCell(g.short),
+        countCell(g.short),
+        el("td", {
+          className: "small",
+          text: L("consumption.excluded", {
+            retried: x.retried || 0,
+            notComparable: x.not_comparable || 0,
+            overlapped: x.overlapped || 0
+          })
+        })
+      ]);
+    });
+    const headers = [
+      L("consumption.columnStep"), L("consumption.columnAgent"), L("consumption.columnModel"),
+      L("consumption.columnEffort"), L("consumption.columnWeekly"), L("consumption.columnWeeklyCounts"),
+      L("consumption.columnShort"), L("consumption.columnShortCounts"), L("consumption.columnExcluded")
+    ];
+    return el("div", { className: "table-wrap" }, [
+      el("table", null, [
+        el("thead", null, [
+          el("tr", null, headers.map(function (label) {
+            return el("th", { text: label });
+          }))
+        ]),
+        el("tbody", null, rows)
+      ])
+    ]);
+  }
+
   // ==================== 8. Agent Versions (/ui/agents) ====================
+  const PR_STATE_KEYS = {
+    unobserved: "reviewOutcomes.stateUnobserved",
+    open: "reviewOutcomes.stateOpen",
+    merged: "reviewOutcomes.stateMerged",
+    closed: "reviewOutcomes.stateClosed"
+  };
+  const OUTCOME_CLASS_KEYS = {
+    agree_ok: "reviewOutcomes.agreeOk",
+    ok_then_changed: "reviewOutcomes.okThenChanged",
+    ok_then_closed: "reviewOutcomes.okThenClosed",
+    overruled: "reviewOutcomes.overruled",
+    agree_rejected: "reviewOutcomes.agreeRejected",
+    fix_followed: "reviewOutcomes.fixFollowed",
+    undetermined: "reviewOutcomes.undetermined"
+  };
+  const PAIRING_KEYS = {
+    same: "reviewOutcomes.pairingSame",
+    cross: "reviewOutcomes.pairingCross",
+    unknown: "reviewOutcomes.pairingUnknown"
+  };
+  const DECISION_COUNT_KEYS = {
+    ok_passed: "reviewOutcomes.okPassed",
+    ok_not_passed: "reviewOutcomes.okNotPassed",
+    changes_passed: "reviewOutcomes.changesPassed",
+    changes_not_passed: "reviewOutcomes.changesNotPassed",
+    excluded: "reviewOutcomes.excluded"
+  };
+
+  function keyedLabel(keys, value) {
+    return keys[value] ? L(keys[value]) : String(value);
+  }
+
+  function prOutcomeLine(outcome) {
+    return el("p", {
+      text: () => t("reviewOutcomes.chainLine", {
+        state: i18n.resolve(keyedLabel(PR_STATE_KEYS, outcome.state)),
+        at: formatTime(outcome.decided_at || outcome.observed_at)
+      })
+    });
+  }
+
+  // agreementNodes shows a rate next to its counts, marked when the sample is small.
+  function agreementNodes(row) {
+    const value = typeof row.agreement === "number" ? (row.agreement * 100).toFixed(1) + "%" : "-";
+    return [
+      el("span", { className: "mono", text: value + " (" + row.agreed + "/" + row.evaluated + ")" }),
+      row.reference_only ? el("span", { className: "badge badge-warn", text: L("reviewOutcomes.reference") }) : null
+    ];
+  }
+
+  function outcomeTable(headings, rows) {
+    return el("div", { className: "table-wrap" }, el("table", null, [
+      el("thead", null, el("tr", null, headings.map((text) => el("th", { text: text })))),
+      el("tbody", null, rows.map((cells) => el("tr", null, cells.map((cell) => el("td", null, cell)))))
+    ]));
+  }
+
+  function groupTable(heading, groups, name) {
+    const classes = Object.keys(OUTCOME_CLASS_KEYS);
+    return outcomeTable(
+      [heading, L("reviewOutcomes.agreement")].concat(classes.map((c) => L(OUTCOME_CLASS_KEYS[c]))),
+      groups.map((g) => [name(g), agreementNodes(g)].concat(classes.map((c) => String(g.counts[c])))));
+  }
+
+  function decisionDetails(stats) {
+    const bands = stats.bands.filter((b) => b.passed + b.not_passed + b.excluded > 0);
+    return [
+      el("ul", null, Object.keys(DECISION_COUNT_KEYS).map((key) => el("li", {
+        text: () => t(DECISION_COUNT_KEYS[key]) + ": " + stats.counts[key]
+      }))),
+      stats.after_decision_only > 0
+        ? el("p", { className: "muted small", text: L("reviewOutcomes.afterOnly", { count: stats.after_decision_only }) })
+        : null,
+      bands.length === 0 ? null : outcomeTable(
+        [L("reviewOutcomes.band"), L("reviewOutcomes.passed"), L("reviewOutcomes.notPassed"), L("reviewOutcomes.excluded")],
+        bands.map((b) => [b.from.toFixed(1) + "-" + b.to.toFixed(1), String(b.passed), String(b.not_passed), String(b.excluded)]))
+    ];
+  }
+
+  function decisionSection(judge) {
+    return el("section", { className: "card section" }, [
+      el("h3", { className: "mono", text: judge.model }),
+      el("p", null, agreementNodes(judge))
+    ].concat(decisionDetails(judge), judge.by_reviewer.map((row) =>
+      el("details", { className: "advanced-box" }, [
+        el("summary", null, [el("span", { className: "mono", text: row.agent + " / " + row.family + " " })]
+          .concat(agreementNodes(row)))
+      ].concat(decisionDetails(row))))));
+  }
+
+  // prLink links the pull request URL the server built; anything else stays text.
+  function prLink(m) {
+    const label = m.repo + "#" + m.pr;
+    let url = null;
+    try {
+      url = m.pr_url ? new URL(m.pr_url) : null;
+    } catch (_err) {
+      url = null;
+    }
+    return url && url.protocol === "https:" && url.hostname === "github.com"
+      ? el("a", { href: url.href, rel: "noopener noreferrer", target: "_blank", className: "mono", text: label })
+      : el("span", { className: "mono", text: label });
+  }
+
+  function mismatchTable(mismatches) {
+    return outcomeTable(
+      ["PR", "Run", L("reviewOutcomes.job"), L("reviewOutcomes.reviewer"), L("reviewOutcomes.kind"), L("reviewOutcomes.decidedAt")],
+      mismatches.map((m) => [
+        prLink(m),
+        navLink("/ui/chains/" + encodeURIComponent(m.run_id), m.run_id, "mono"),
+        navLink("/ui/jobs/" + Number(m.job_id), "#" + m.job_id, "mono"),
+        m.agent + " / " + m.family,
+        el("span", { text: keyedLabel(OUTCOME_CLASS_KEYS, m.class) }),
+        formatTime(m.decided_at)
+      ]));
+  }
+
+  async function renderReviewOutcomes() {
+    const seq = state.renderSeq;
+    setLoading(L("reviewOutcomes.title"));
+    const res = await apiFetch("/review-outcomes");
+    if (seq !== state.renderSeq || dom.app.hidden) return;
+    if (!res.ok) {
+      throw i18nError(errorMessageFromResp(res, "reviewOutcomes.fetchFailed"));
+    }
+    const data = res.data;
+    const totals = data.totals;
+    const counts = totals.counts;
+    const line = (key, value) => el("li", { text: () => t(key) + ": " + value });
+    const section = (title, body) => el("section", { className: "section" }, [
+      el("h2", { className: "section-title", text: title }), body
+    ]);
+    const empty = (key) => el("div", { className: "card empty-state", text: L(key) });
+
+    const nodes = [
+      el("div", { className: "page-header" }, [el("h1", { text: L("reviewOutcomes.title") })]),
+      el("p", { className: "muted", text: L("reviewOutcomes.period", { from: formatTime(data.from), to: formatTime(data.to) }) })
+    ];
+    if (!data.enabled) {
+      nodes.push(el("div", { className: "alert alert-warn", text: L("reviewOutcomes.disabled") }));
+    }
+    if (data.unsettled.failing > 0) {
+      nodes.push(el("div", { className: "alert alert-warn", text: L("reviewOutcomes.failing", { count: data.unsettled.failing }) }));
+    }
+    nodes.push(el("section", { className: "card section" }, [
+      el("p", null, [el("span", { text: () => t("reviewOutcomes.agreement") + ": " })].concat(agreementNodes(totals))),
+      el("ul", null, [
+        line("reviewOutcomes.okThenChanged", counts.ok_then_changed),
+        line("reviewOutcomes.okThenClosed", counts.ok_then_closed),
+        line("reviewOutcomes.sendBacks", counts.ok_then_changed + counts.ok_then_closed),
+        line("reviewOutcomes.overruled", counts.overruled),
+        line("reviewOutcomes.agreeOk", counts.agree_ok),
+        line("reviewOutcomes.agreeRejected", counts.agree_rejected),
+        line("reviewOutcomes.fixFollowed", counts.fix_followed),
+        line("reviewOutcomes.undetermined", counts.undetermined)
+      ]),
+      el("p", { className: "muted small", text: L("reviewOutcomes.estimateNote") }),
+      el("p", { className: "muted small", text: L("reviewOutcomes.unsettled", {
+        open: data.unsettled.open, unobserved: data.unsettled.unobserved
+      }) })
+    ]));
+    if (totals.evaluated + counts.fix_followed + counts.undetermined === 0) {
+      nodes.push(empty("reviewOutcomes.empty"));
+    } else {
+      nodes.push(
+        section(L("reviewOutcomes.byReviewer"),
+          groupTable(L("reviewOutcomes.reviewer"), data.by_reviewer, (g) => g.agent + " / " + g.family)),
+        section(L("reviewOutcomes.byPairing"),
+          groupTable(L("reviewOutcomes.pairing"), data.by_pairing,
+            (g) => el("span", { text: keyedLabel(PAIRING_KEYS, g.pairing) }))));
+    }
+    nodes.push(section("Decision 1", data.decision1.length === 0
+      ? empty("reviewOutcomes.noDecisions")
+      : el("div", null, data.decision1.map(decisionSection))));
+    nodes.push(section(L("reviewOutcomes.mismatches"), data.mismatches.length === 0
+      ? empty("reviewOutcomes.noMismatches")
+      : mismatchTable(data.mismatches)));
+    if (data.mismatches_truncated) {
+      nodes.push(el("p", { className: "muted small", text: L("reviewOutcomes.truncated") }));
+    }
+    dom.app.replaceChildren.apply(dom.app, nodes);
+  }
+
   async function renderAgentVersions() {
     setLoading(L("agents.title"));
     const [agentsRes, eventsRes] = await Promise.all([
@@ -4429,7 +4920,13 @@ function formatTime(iso) {
     // Read when about to display: the toggle may change while the worker is activating.
     isEnabled: function () { return notifyController.isEnabled(); },
     focus: function () { window.focus(); },
-    openJob: function (jobID) { navigate("/ui/jobs/" + jobID); }
+    openJob: function (jobID) { navigate("/ui/jobs/" + jobID); },
+    refreshApprovals: function () {
+      if (location.pathname !== "/ui/approvals" || !hasCredentialsConfigured()) return;
+      renderApprovals(true).catch(function () {
+        showBanner("error", L("approvals.fetchFailed"));
+      });
+    }
   });
 
   // The latest view of the notification toggle (docs/14); the Web Push view is added to
@@ -4540,6 +5037,9 @@ function formatTime(iso) {
     dom.authError.hidden = true;
     // The open stream belongs to the previous credentials.
     notifyController.stop();
+    if (noAuth ? !isNoAuthMode() : tokenValue !== getStoredToken()) {
+      resetApprovals();
+    }
     if (noAuth) {
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.setItem(AUTH_MODE_KEY, "none");

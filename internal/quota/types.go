@@ -176,6 +176,7 @@ type PoolEvaluation struct {
 	AgeSeconds *int64           `json:"age_seconds,omitempty"`
 	Snapshot   *PoolSnapshot    `json:"snapshot,omitempty"`
 	Unmeasured bool             `json:"unmeasured,omitempty"`
+	Budget     *BudgetState     `json:"project_budget,omitempty"`
 }
 
 // GateEvaluation is the full gate decision for a primary pool and optional alt pools.
@@ -195,4 +196,7 @@ type GateEvaluation struct {
 	MeasuredAt     *time.Time       `json:"measured_at,omitempty"`
 	DecidedAt      time.Time        `json:"decided_at"`
 	Pools          []PoolEvaluation `json:"pools,omitempty"`
+	// BudgetShadow says what project budgets would have changed (mode shadow). It only
+	// annotates the recorded gate decision.
+	BudgetShadow string `json:"project_budget_shadow,omitempty"`
 }

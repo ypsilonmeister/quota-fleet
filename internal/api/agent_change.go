@@ -91,7 +91,7 @@ func (s *Server) handleReassignHeldJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.gateMode == config.GateModeEnforce {
-		s.evaluateAgentChange(ctx, &change, true, 0)
+		s.evaluateAgentChange(ctx, &change, true, 0, held.Payload.Project)
 	}
 	out, err := s.store.ReassignHeldJob(ctx, held, change)
 	if err != nil {
@@ -129,7 +129,7 @@ func (s *Server) handleReassignQueuedJob(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	params := store.CreateJobParams{Host: job.Host, SessionID: job.SessionID, SessionSource: job.SessionSource,
-		SessionEndpoint: job.SessionEndpoint, SessionAccount: job.SessionAccount, ParentID: job.ParentID}
+		SessionEndpoint: job.SessionEndpoint, SessionAccount: job.SessionAccount, ParentID: job.ParentID, Project: job.Project}
 	change, status, err := s.prepareAgentChange(ctx, req, job.AgentTarget(), params, job.ChainRunID, job.ChainSeq, "", id)
 	if err != nil {
 		if status != 0 {
@@ -140,7 +140,7 @@ func (s *Server) handleReassignQueuedJob(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if !job.AgentTarget().Equal(change.Target) && s.gateMode != config.GateModeOff {
-		s.evaluateAgentChange(ctx, &change, false, id)
+		s.evaluateAgentChange(ctx, &change, false, id, job.Project)
 	}
 	out, err := s.store.ReassignQueuedJob(ctx, job, change)
 	if err != nil {
@@ -313,8 +313,8 @@ func (s *Server) validateAgentChangeHosts(ctx context.Context, params store.Crea
 	return 0, nil
 }
 
-func (s *Server) evaluateAgentChange(ctx context.Context, change *store.AgentChange, held bool, jobID int64) {
-	eval, err := s.adm.EvaluateAgentChange(ctx, change.Target.Pool, change.Target.AltPools, held, jobID)
+func (s *Server) evaluateAgentChange(ctx context.Context, change *store.AgentChange, held bool, jobID int64, project string) {
+	eval, err := s.adm.EvaluateAgentChange(ctx, change.Target.Pool, change.Target.AltPools, held, jobID, project)
 	if err != nil && eval.CanRelease() {
 		eval.Decision, eval.SelectedPool, eval.Bypassed = quota.DecisionUnknown, "", false
 		eval.Reason, eval.Detail = quota.ReasonSnapshotError, err.Error()

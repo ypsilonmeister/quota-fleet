@@ -147,6 +147,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 	jobNotifier := newNotifier(cfg.Notifier, deliveriesDir, st, logger)
 
 	var webPushPublicKey string
+	var approvalPush func(title, gate string)
 	if cfg.API.WebPush {
 		keyPath := filepath.Join(stateDir, push.KeyFileName)
 		keys, created, err := push.LoadOrCreateVAPIDKeys(keyPath)
@@ -168,6 +169,19 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 			Transport:    webPushTransport,
 		})
 		defer sender.Close()
+		approvalPush = sender.NotifyApproval
+	}
+
+	// docs/28: env_files are read once, and serve does not start without them.
+	scanOptions, err := cfg.SecretScanOptions()
+	if err != nil {
+		fmt.Fprintf(stderr, "serve failed: %v\n", err)
+		return 1
+	}
+	secretScanner, err := st.NewSecretScanner(ctx, scanOptions)
+	if err != nil {
+		fmt.Fprintf(stderr, "serve failed: secret scan: %v\n", err)
+		return 1
 	}
 
 	rt, err := runtime.New(runtime.Options{
@@ -176,6 +190,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		Evaluator:           jobEvaluator,
 		Notifier:            jobNotifier,
 		Config:              cfg,
+		SecretScanner:       secretScanner,
 		InstanceID:          cfg.InstanceID,
 		StateDir:            stateDir,
 		DeliveriesDir:       deliveriesDir,
@@ -193,6 +208,8 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		QuotaUsageFormat:    cfg.Quota.EffectiveUsageFormat(),
 		QuotaStaleAfter:     cfg.Quota.EffectiveStaleAfter(),
 		GateCheckInterval:   cfg.Quota.EffectiveGateCheckInterval(),
+		HistoryEnabled:      cfg.Quota.History.IsEnabled(),
+		HistoryRetention:    cfg.Quota.History.EffectiveRetention(),
 		AgentsCheckInterval: cfg.EffectiveAgentsCheckInterval(),
 		ModelsCheckInterval: cfg.EffectiveModelsCheckInterval(),
 		Pools:               cfg.Pools,
@@ -200,6 +217,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		SelectorMode:        cfg.Selector.EffectiveMode(),
 		ChainSweepInterval:  cfg.EffectiveChainSweepInterval(),
 		ChainStallAfter:     cfg.Chains.EffectiveStallAfter(),
+		ChainApprovalPush:   approvalPush,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "init runtime failed: %v\n", err)
@@ -241,31 +259,33 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		worktrees = rt.Worktrees
 	}
 	apiSrv := api.NewServer(st, api.Options{
+		SecretScanner:     secretScanner,
 		Worktrees:         worktrees,
 		ReviewGateEnabled: cfg.ReviewGate.Enabled,
 		ReviewJudge:       decisionClient,
 
-		MCPHandler:       mcpHandler,
-		JobEvents:        cfg.API.JobEvents,
-		WebPushPublicKey: webPushPublicKey,
-		InstanceID:       cfg.InstanceID,
-		MaxClaimed:       cfg.Limits.MaxClaimed,
-		Token:            cfg.API.Token,
-		Tokens:           cfg.API.Tokens,
-		RequireAuth:      cfg.API.RequireAuth,
-		Logger:           logger,
-		GateMode:         cfg.Quota.EffectiveGateMode(),
-		Pace:             cfg.Quota.Pace,
-		SelectorMode:     cfg.Selector.EffectiveMode(),
-		EvaluatorMode:    cfg.Evaluator.EffectiveMode(),
-		QuotaUsageFile:   cfg.Quota.UsageFile,
-		QuotaUsageFormat: cfg.Quota.EffectiveUsageFormat(),
-		QuotaStaleAfter:  cfg.Quota.EffectiveStaleAfter(),
-		Pools:            cfg.Pools,
-		Hosts:            sortedMapKeys(cfg.Hosts),
-		Agents:           cfg.AllAgents(),
-		Config:           cfg,
-		GateReleaser:     gateReleaserAdapter{checker: rt.GateChecker},
+		MCPHandler:            mcpHandler,
+		JobEvents:             cfg.API.JobEvents,
+		WebPushPublicKey:      webPushPublicKey,
+		InstanceID:            cfg.InstanceID,
+		MaxClaimed:            cfg.Limits.MaxClaimed,
+		Token:                 cfg.API.Token,
+		Tokens:                cfg.API.Tokens,
+		RequireAuth:           cfg.API.RequireAuth,
+		Logger:                logger,
+		GateMode:              cfg.Quota.EffectiveGateMode(),
+		Pace:                  cfg.Quota.Pace,
+		SelectorMode:          cfg.Selector.EffectiveMode(),
+		EvaluatorMode:         cfg.Evaluator.EffectiveMode(),
+		QuotaUsageFile:        cfg.Quota.UsageFile,
+		QuotaUsageFormat:      cfg.Quota.EffectiveUsageFormat(),
+		QuotaStaleAfter:       cfg.Quota.EffectiveStaleAfter(),
+		Pools:                 cfg.Pools,
+		Hosts:                 sortedMapKeys(cfg.Hosts),
+		Agents:                cfg.AllAgents(),
+		Config:                cfg,
+		GateReleaser:          gateReleaserAdapter{checker: rt.GateChecker},
+		ReviewOutcomesEnabled: cfg.Chains.Outcomes.Enabled,
 		Chains: api.ChainOptions{
 			MaxRoundsCap:     cfg.Chains.EffectiveMaxRoundsCap(),
 			DriverStaleAfter: 3 * cfg.EffectiveChainSweepInterval(),

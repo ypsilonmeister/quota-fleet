@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -448,6 +449,21 @@ func checkConfig(cfgPath string, redactor *Redactor, getenv func(string) string)
 			Message:    "pool cooldown is enabled but quota.gate_mode is off",
 			Hint:       "Set quota.gate_mode to enforce (or dry-run) so reactive cooldown takes effect",
 		})
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(cfg.Scheduling.ProjectLimits.MaxClaimed)) {
+		if n := cfg.Scheduling.ProjectLimits.MaxClaimed[name]; n > cfg.Limits.MaxClaimed {
+			checks = append(checks, Check{
+				ID:         "config.consistency.project_limit",
+				Category:   "config",
+				Target:     name,
+				Status:     StatusWarn,
+				ReasonCode: ReasonProjectLimitInert,
+				Message:    "project limit is above limits.max_claimed and has no effect",
+				Hint:       "Lower scheduling.project_limits.max_claimed or raise limits.max_claimed",
+				Detail:     map[string]any{"max_claimed": n, "global_max_claimed": cfg.Limits.MaxClaimed},
+			})
+		}
 	}
 
 	return cfg, checks

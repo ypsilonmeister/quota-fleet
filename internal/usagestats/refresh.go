@@ -11,10 +11,11 @@ import (
 
 // Compute reads the store and aggregates without saving.
 func Compute(ctx context.Context, st *store.Store, opts Options) (Result, error) {
-	jobs, launches, err := st.LoadUsageSamples(ctx)
+	jobs, launches, attempts, err := st.LoadUsageSamples(ctx)
 	if err != nil {
 		return Result{}, err
 	}
+	opts.Attempts = attempts
 	return Aggregate(jobs, launches, opts), nil
 }
 

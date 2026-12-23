@@ -104,6 +104,8 @@ type chainEnv struct {
 	gateMode string
 	workdir  string
 	pools    map[string]config.PoolConfig
+	// admStore is set by tests that need admission to read the store.
+	admStore *store.Store
 }
 
 func newChainEnv(t *testing.T, gateMode string) *chainEnv {
@@ -131,6 +133,7 @@ func (e *chainEnv) nowFn() time.Time { return e.now }
 // rebuild (re)creates admission and driver on e.st (also after a reopen).
 func (e *chainEnv) rebuild() {
 	e.adm = admission.New(admission.Options{
+		Store:        e.admStore,
 		GateMode:     e.gateMode,
 		Pools:        e.pools,
 		StaleAfter:   45 * time.Minute,

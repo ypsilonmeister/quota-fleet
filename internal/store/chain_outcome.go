@@ -13,7 +13,7 @@ import (
 // ChainOutcome describes the run's result independently of whether it was resumed.
 func ChainOutcome(status ChainRunStatus, reason string) string {
 	if status == ChainRunStopped {
-		if reason == ChainStopMaxRoundsExceeded || reason == ChainStopFixNoChange || reason == ChainStopNonConvergence {
+		if reason == ChainStopMaxRoundsExceeded || reason == ChainStopFixNoChange || reason == ChainStopNonConvergence || SecretStopReason(reason) {
 			return "decision_required"
 		}
 		// A stale target is a cancellation, not a failure of the work (docs/28).
@@ -60,6 +60,9 @@ type ChainRoundLimit struct {
 	ShowCommand        string          `json:"show_command"`
 	ResumeCommand      string          `json:"resume_command,omitempty"`
 	ResumeGuidance     string          `json:"resume_guidance"`
+	// RejectedBy and ApprovalComment are set when a human rejection caused the stop.
+	RejectedBy      string `json:"rejected_by,omitempty"`
+	ApprovalComment string `json:"approval_comment,omitempty"`
 	// Convergence is set on a non_convergence stop.
 	Convergence *ChainConvergenceLimit `json:"convergence,omitempty"`
 }
@@ -117,14 +120,30 @@ func chainRoundLimit(ctx context.Context, q queryRower, snap *ChainSnapshot, rea
 	}
 	a := snap.Artifact
 	if a == nil || a.Status != ChainArtifactCaptured || a.RunID != r.ID || a.Seq != step.Seq ||
-		a.JobID != out.JobID || a.RawSHA256 == "" || a.Verdict != ChainBranchChangesNeeded {
+		a.JobID != out.JobID || a.RawSHA256 == "" || a.EffectiveVerdict() != ChainBranchChangesNeeded {
 		return out, nil
 	}
 	if step.Step == ChainStepReview && r.DefinitionVersion == 2 && !matchesPublishTarget(snap, a) {
 		return out, nil
 	}
 	out.setVerdict(a)
+	if err := out.setRejection(ctx, q, a); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// setRejection records that a person, not the reviewer, asked for the changes.
+func (out *ChainRoundLimit) setRejection(ctx context.Context, q queryRower, a *ChainArtifact) error {
+	if a.ApprovalState != ChainApprovalRejected {
+		return nil
+	}
+	p, err := queryChainApproval(ctx, q, a.RunID, a.Seq)
+	if err != nil || p == nil {
+		return err
+	}
+	out.RejectedBy, out.ApprovalComment = p.DecidedBy, p.Comment
+	return nil
 }
 
 // matchesPublishTarget reports whether a review verdict names the run's frozen repo and PR.
@@ -137,7 +156,7 @@ func matchesPublishTarget(snap *ChainSnapshot, a *ChainArtifact) bool {
 }
 
 func (out *ChainRoundLimit) setVerdict(a *ChainArtifact) {
-	out.FinalVerdict, out.ArtifactSHA256, out.ReviewedCommit = a.Verdict, a.RawSHA256, a.ReviewedCommit
+	out.FinalVerdict, out.ArtifactSHA256, out.ReviewedCommit = a.EffectiveVerdict(), a.RawSHA256, a.ReviewedCommit
 	out.Repo, out.PR = a.Repo, a.PR
 	var findings []string
 	if json.Unmarshal(a.UnresolvedFindings, &findings) == nil && len(findings) > 0 {
@@ -187,8 +206,11 @@ func chainFixNoChange(ctx context.Context, q queryRower, snap *ChainSnapshot) (*
 	if err := out.setReviewReport(ctx, q, r.ID, p); err != nil {
 		return nil, err
 	}
-	if p.Status == ChainArtifactCaptured && p.RawSHA256 != "" && p.Verdict == ChainBranchChangesNeeded && matchesPublishTarget(snap, p) {
+	if p.Status == ChainArtifactCaptured && p.RawSHA256 != "" && p.EffectiveVerdict() == ChainBranchChangesNeeded && matchesPublishTarget(snap, p) {
 		out.setVerdict(p)
+		if err := out.setRejection(ctx, q, p); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -278,6 +300,8 @@ type ChainOutcomeDetail struct {
 	ChainDecisionStatus
 	RoundLimit      *ChainRoundLimit
 	ResumedByRunIDs []string
+	// SecretScan is the latest scan before publish of the run, if any (docs/28).
+	SecretScan *ChainSecretScan
 }
 
 // GetChainOutcome reads the run and its direct successors from one snapshot.
@@ -296,19 +320,29 @@ func (s *Store) GetChainOutcome(ctx context.Context, runID string) (*ChainOutcom
 		return nil, err
 	}
 	out := &ChainOutcomeDetail{Run: run, ResumedByRunIDs: ids}
+	if SecretStopReason(run.StopReason) && run.Status == ChainRunStopped {
+		out.SecretScan, err = chainSecretStop(ctx, tx, run)
+	} else {
+		out.SecretScan, err = latestChainSecretScan(ctx, tx, run.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if ChainOutcome(run.Status, run.StopReason) == "decision_required" {
 		decisions, err := loadChainDecisions(ctx, tx, []*ChainRun{run})
 		if err != nil {
 			return nil, err
 		}
 		out.ChainDecisionStatus = decisions[run.ID]
-		snap, err := loadChainSnapshot(ctx, tx, run.ID)
-		if err != nil {
-			return nil, err
-		}
-		out.RoundLimit, err = chainRoundLimit(ctx, tx, snap, run.StopReason)
-		if err != nil {
-			return nil, err
+		if !SecretStopReason(run.StopReason) {
+			snap, err := loadChainSnapshot(ctx, tx, run.ID)
+			if err != nil {
+				return nil, err
+			}
+			out.RoundLimit, err = chainRoundLimit(ctx, tx, snap, run.StopReason)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, tx.Commit()

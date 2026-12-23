@@ -27,6 +27,9 @@ type Options struct {
 	Overlap string
 	// Until drops samples measured after it when non-zero.
 	Until time.Time
+	// Attempts are the recorded intervals of every claim, shared with the consumption
+	// statistics (#108). OverlapClaimedCompleted ignores them.
+	Attempts []store.AttemptInterval
 }
 
 // Result is the statistics plus the jobs that have no usable occupancy interval.
@@ -164,7 +167,18 @@ func Aggregate(jobs []store.UsageSampleJob, launches []store.LaunchPoint, opts O
 		samples = append(samples, s)
 	}
 
-	// Earlier attempts have no end time, so only the moment they started counts.
+	// Recorded claims cover earlier attempts, which the job itself no longer shows.
+	if opts.Overlap != OverlapClaimedCompleted {
+		for _, a := range opts.Attempts {
+			end := a.End
+			if end.IsZero() {
+				end = opts.Now
+			}
+			intervals[a.Pool] = append(intervals[a.Pool], interval{id: a.JobID, start: a.Start, end: end})
+		}
+	}
+
+	// Attempts older than that record have no end time, so only their start counts.
 	points := map[string][]store.LaunchPoint{}
 	if opts.Overlap != OverlapClaimedCompleted {
 		for i, p := range launches {
@@ -180,6 +194,7 @@ func Aggregate(jobs []store.UsageSampleJob, launches []store.LaunchPoint, opts O
 		pool := pools[s.id]
 		var own interval
 		found := false
+		// The job's own occupancy was appended before any recorded claim.
 		for _, iv := range intervals[pool] {
 			if iv.id == s.id {
 				own, found = iv, true

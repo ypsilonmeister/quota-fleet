@@ -71,3 +71,14 @@ quota:
   gate_mode: enforce
   cooldown:
     enabled: true
+
+# Per-project weekly caps (docs/29-project-budget.md). A budgeted pool needs a usage_plugin,
+# so it cannot be one of the unmeasured pools above without one.
+# projects:
+#   fleet:
+#     budgets:
+#       codex: { weekly_percent: 30 }
+#   blog: {}
+# Add under quota:
+#   project_budget:
+#     mode: shadow   # off (default) | shadow | enforce

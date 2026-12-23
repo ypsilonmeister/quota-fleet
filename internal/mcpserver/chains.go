@@ -23,6 +23,15 @@ type listChainsInput struct {
 	Scope  string `json:"scope,omitempty" jsonschema:"Filter by scope (exact match)"`
 	Cursor string `json:"cursor,omitempty" jsonschema:"Opaque next_cursor from the previous page"`
 	Limit  *int   `json:"limit,omitempty" jsonschema:"Positive page size (default 50, maximum 200)"`
+	// AwaitingApproval keeps only runs waiting for a person (docs/29).
+	AwaitingApproval bool `json:"awaiting_approval,omitempty" jsonschema:"Only runs waiting for a human approval"`
+}
+
+type decideChainApprovalInput struct {
+	ID       string `json:"id" jsonschema:"Chain run ID"`
+	Seq      int    `json:"seq" jsonschema:"seq of the pending approval"`
+	Decision string `json:"decision" jsonschema:"approve or reject"`
+	Comment  string `json:"comment,omitempty" jsonschema:"Required to reject; passed to the next fix step"`
 }
 
 // ListChainsResult is a bounded page of chain runs and their current steps.
@@ -59,6 +68,9 @@ func registerChainReadTools(srv *mcp.Server, client *Client) {
 		query := url.Values{"include_current_step": {"true"}}
 		if in.Status != "" {
 			query.Set("status", in.Status)
+		}
+		if in.AwaitingApproval {
+			query.Set("awaiting_approval", "true")
 		}
 		if in.Scope != "" {
 			query.Set("scope", in.Scope)
@@ -144,6 +156,20 @@ func registerChainWriteTools(srv *mcp.Server, client *Client) {
 		res.StructuredContent = out
 		res.Content = []mcp.Content{&mcp.TextContent{Text: string(out)}}
 		return res, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "decide_chain_approval",
+		Description: "Record a person's approval or rejection of a chain approval step. It needs the approve scope " +
+			"and a token other than the one that registered the run. Call it only when the person asked for this decision.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in decideChainApprovalInput) (*mcp.CallToolResult, any, error) {
+		path, err := chainPath(in.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		body := map[string]any{"seq": in.Seq, "decision": in.Decision, "comment": in.Comment}
+		out, err := client.chainObject(ctx, http.MethodPost, path+"/approval", nil, body)
+		return nil, out, chainWriteError(err, "Retry with the same arguments or use get_chain with read access")
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

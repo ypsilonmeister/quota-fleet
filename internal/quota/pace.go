@@ -3,6 +3,7 @@ package quota
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,11 @@ type PaceCandidate struct {
 	ShortFloored  bool
 	InBand        bool
 	Load          int
+	// Profile is empty for a pool without a schedule. The two fields below are
+	// meaningful only when it is set.
+	Profile             string
+	ReservePercent      float64
+	StaticWeeklyFloored bool
 }
 
 type PaceRanking struct {
@@ -45,10 +51,17 @@ func RankHealthy(evals []PoolEvaluation, opts EvalOptions, cfg config.PaceConfig
 		pool := opts.Pools[ev.Pool]
 		pace, weeklyFloored, shortFloored := poolPace(ev.Pool, *ev.Snapshot, pool, now)
 		floored := weeklyFloored || shortFloored
-		result.Candidates = append(result.Candidates, PaceCandidate{
+		candidate := PaceCandidate{
 			Pool: ev.Pool, Pace: pace, Floored: floored,
 			WeeklyFloored: weeklyFloored, ShortFloored: shortFloored, Load: load[ev.Pool],
-		})
+		}
+		if reserve, profile := pool.EffectiveReserve(now); profile != "" {
+			static := pool
+			static.Schedule = nil
+			_, candidate.StaticWeeklyFloored, _ = poolPace(ev.Pool, *ev.Snapshot, static, now)
+			candidate.Profile, candidate.ReservePercent = profile, reserve
+		}
+		result.Candidates = append(result.Candidates, candidate)
 		indices = append(indices, i)
 		bestAny = max(bestAny, pace)
 		if !floored {
@@ -104,7 +117,8 @@ func PoolPace(name string, ps PoolSnapshot, p config.PoolConfig, now time.Time, 
 	}
 	threshold := float64(weeklyPaceFloor)
 	if hoursLeft > 2 {
-		threshold = max(threshold, p.ReservePercent)
+		reserve, _ := p.EffectiveReserve(now)
+		threshold = max(threshold, reserve)
 	}
 	headroom := float64(remaining) - committed - threshold
 	var shortFloored bool
@@ -126,8 +140,13 @@ func (r PaceRanking) Describe(current, shadow string) string {
 	}
 	candidates := make([]string, 0, len(r.Candidates))
 	for _, c := range r.Candidates {
-		candidates = append(candidates, fmt.Sprintf("%s(pace=%.4f floored=%t weekly_floored=%t short_floored=%t in_band=%t load=%d)",
-			c.Pool, c.Pace, c.Floored, c.WeeklyFloored, c.ShortFloored, c.InBand, c.Load))
+		var schedule string
+		if c.Profile != "" {
+			schedule = fmt.Sprintf(" profile=%s reserve=%s static_weekly_floored=%t",
+				c.Profile, strconv.FormatFloat(c.ReservePercent, 'f', -1, 64), c.StaticWeeklyFloored)
+		}
+		candidates = append(candidates, fmt.Sprintf("%s(pace=%.4f floored=%t weekly_floored=%t short_floored=%t in_band=%t load=%d%s)",
+			c.Pool, c.Pace, c.Floored, c.WeeklyFloored, c.ShortFloored, c.InBand, c.Load, schedule))
 	}
 	return fmt.Sprintf("%s current=%s shadow=%s mode=%s candidates=[%s]", label, current, shadow, r.Mode, strings.Join(candidates, ", "))
 }

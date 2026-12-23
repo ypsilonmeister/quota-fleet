@@ -8,12 +8,12 @@ runtime が起動時と `refresh_interval` ごとに、`done` のチェーン工
 
 - キー: `(pool, agent, model, effort, step_kind)`。モデルは `launched_model`、空なら `model`。2 回目以降のレビューは `review_r2` / `design_review_r2`。
 - 窓またぎ、残量の増加、アカウント不一致のサンプルは使わない。直近 `window`、かつプールの最新アカウントに限る。
-- 同じプールの他ジョブと実行区間が重なれば `mixed`。区間は最後の attempt の `usage_start` → `usage_end`（代替は `claimed_at` → `completed_at` → `updated_at`）。過去の attempt は起動時点だけを使う。
+- 同じプールの他ジョブと実行区間が重なれば `mixed`。区間は最後の attempt の `usage_start` → `usage_end`（代替は `claimed_at` → `completed_at` → `updated_at`）。過去の attempt は `usage_intervals`（#108、[29](29-usage-consumption.md) の集計と共通）の区間を使い、記録がない古いものは起動時点だけを使う。
 - 週次・短期それぞれに solo と all（solo + mixed）の n、中央値、最大値を持つ。最大値は表示だけに使う。
 
 参照: `GET /usage/stats`（read）は保存した値。`quota-fleet usage stats [--json] [--db PATH]` は DB からその場で集計する（保存しない）。`--overlap=claimed-completed --until RFC3339` は 2026-12-22 の実測調査の判定方法を再現する突き合わせ用。
 
-限界: fleet 外の利用（対話利用など）は検出できない。過去の attempt が区間に食い込んで動いていた場合も検出できない。
+限界: fleet 外の利用（対話利用など）は検出できない。`usage_intervals` の記録がない過去の attempt が区間に食い込んで動いていた場合も検出できない。`GET /usage/consumption` は混入・再試行を除いた実測の報告、`GET /usage/stats` は登録時の選択に使う値で、除外の扱いが異なる。
 
 ## 2. 設定
 

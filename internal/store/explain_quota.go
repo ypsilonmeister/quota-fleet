@@ -50,8 +50,13 @@ func (r explainRead) snapshotRecovery(d *ExplainSubject, stage string, c quota.C
 	}
 }
 
-func (r explainRead) quotaGate(d *ExplainSubject, pool string, alts []string, release, applied bool) (quota.GateEvaluation, error) {
+func (r explainRead) quotaGate(d *ExplainSubject, pool string, alts []string, release, applied bool, project string) (quota.GateEvaluation, error) {
 	opts := r.opts.Quota.ForGate(release)
+	budgets, err := r.reachedBudgets(project)
+	if err != nil {
+		return quota.GateEvaluation{}, err
+	}
+	opts.Budgets = budgets
 	if err := r.readCooldowns(r.ctx, r.tx, &opts); err != nil {
 		return quota.GateEvaluation{}, err
 	}
@@ -129,6 +134,8 @@ func (r explainRead) quotaGate(d *ExplainSubject, pool string, alts []string, re
 				}
 			}
 			addExplain(dst, stage, "quota_exhausted", action, e)
+		case quota.PoolBudget:
+			r.budgetReason(dst, stage, action, *ev.Budget)
 		case quota.PoolUnmeasured:
 			addExplain(&d.Observations, stage, "quota_unmeasured", "none", e)
 		}
@@ -172,6 +179,22 @@ func (r explainRead) quotaGate(d *ExplainSubject, pool string, alts []string, re
 		}
 	}
 	return eval, nil
+}
+
+// reachedBudgets returns the enforced budget blocks of project.
+func (r explainRead) reachedBudgets(project string) (map[string]quota.BudgetState, error) {
+	if project == "" || !r.enforceProjectBudget() {
+		return nil, nil
+	}
+	b, err := r.projectBudgets(r.ctx, r.tx, r.now)
+	return b.Reached(project), err
+}
+
+func (r explainRead) budgetReason(dst *[]ExplainReason, stage, action string, b quota.BudgetState) {
+	e := r.poolEvidence(b.Pool, "usage_intervals", nil)
+	used, limit := int(b.Used), int(b.Cap)
+	e.Used, e.Limit, e.NotBefore = &used, &limit, explainTime(b.ResetAt)
+	addExplain(dst, stage, quota.BlockedByBudget, action, e)
 }
 
 func (r explainRead) quotaReason(value string) string {

@@ -84,6 +84,25 @@ func TestOverlap(t *testing.T) {
 	}
 }
 
+// A requeued claim that the job no longer shows still makes an overlapping sample mixed.
+func TestRecordedAttemptOverlaps(t *testing.T) {
+	jobs := []store.UsageSampleJob{done(1, 10, 20, 1), other(2, store.StatusQueued, "claude", 0, 0)}
+	for name, tc := range map[string]struct {
+		a    store.AttemptInterval
+		solo int
+	}{
+		"started before, ran into": {a: store.AttemptInterval{JobID: 2, Pool: "claude", Start: at(5), End: at(12)}},
+		"open":                     {a: store.AttemptInterval{JobID: 2, Pool: "claude", Start: at(5)}},
+		"ended before":             {a: store.AttemptInterval{JobID: 2, Pool: "claude", Start: at(1), End: at(9)}, solo: 1},
+		"own earlier claim":        {a: store.AttemptInterval{JobID: 1, Pool: "claude", Start: at(1), End: at(15)}, solo: 1},
+	} {
+		res := Aggregate(jobs, nil, Options{Now: at(1000), Attempts: []store.AttemptInterval{tc.a}})
+		if len(res.Stats) != 1 || res.Stats[0].SoloWeekly.N != tc.solo || res.Stats[0].AllWeekly.N != 1 {
+			t.Errorf("%s: %+v", name, res.Stats)
+		}
+	}
+}
+
 func TestClaimNonceMismatchIsIgnored(t *testing.T) {
 	// A measurement of an earlier claim does not widen the interval of the last one.
 	stale := other(2, store.StatusFailed, "claude", 30, 40)

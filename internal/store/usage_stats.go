@@ -61,18 +61,26 @@ type LaunchPoint struct {
 	CreatedAt time.Time
 }
 
-// LoadUsageSamples returns every job with its chain step, and every launch attempt in
-// launch order per job.
-func (s *Store) LoadUsageSamples(ctx context.Context) ([]UsageSampleJob, []LaunchPoint, error) {
+// AttemptInterval is one row of usage_intervals: the pool one claim of a job occupied. It
+// outlives a requeue, unlike the measurements on the job. A zero End is still open.
+type AttemptInterval struct {
+	JobID      int64
+	Pool       string
+	Start, End time.Time
+}
+
+// LoadUsageSamples returns every job with its chain step, every launch attempt in launch
+// order per job, and the recorded interval of every claim (#108).
+func (s *Store) LoadUsageSamples(ctx context.Context) ([]UsageSampleJob, []LaunchPoint, []AttemptInterval, error) {
 	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	jobs, err := queryJobs(ctx, tx, `SELECT `+jobColumns+` FROM jobs ORDER BY id`)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	type stepRef struct {
 		step  string
@@ -81,7 +89,7 @@ func (s *Store) LoadUsageSamples(ctx context.Context) ([]UsageSampleJob, []Launc
 	steps := map[int64]stepRef{}
 	rows, err := tx.QueryContext(ctx, `SELECT job_id, step, round FROM chain_steps WHERE job_id IS NOT NULL`)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -90,12 +98,12 @@ func (s *Store) LoadUsageSamples(ctx context.Context) ([]UsageSampleJob, []Launc
 			ref stepRef
 		)
 		if err := rows.Scan(&id, &ref.step, &ref.round); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		steps[id] = ref
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	out := make([]UsageSampleJob, 0, len(jobs))
 	for _, j := range jobs {
@@ -105,7 +113,7 @@ func (s *Store) LoadUsageSamples(ctx context.Context) ([]UsageSampleJob, []Launc
 
 	points, err := tx.QueryContext(ctx, `SELECT job_id, created_at FROM launch_attempts ORDER BY job_id, created_at, rowid`)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer points.Close()
 	var launches []LaunchPoint
@@ -115,14 +123,43 @@ func (s *Store) LoadUsageSamples(ctx context.Context) ([]UsageSampleJob, []Launc
 			raw string
 		)
 		if err := points.Scan(&p.JobID, &raw); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if p.CreatedAt, err = parseTime(raw); err != nil {
-			return nil, nil, fmt.Errorf("parse launch attempt created_at: %w", err)
+			return nil, nil, nil, fmt.Errorf("parse launch attempt created_at: %w", err)
 		}
 		launches = append(launches, p)
 	}
-	return out, launches, points.Err()
+	if err := points.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+
+	rows, err = tx.QueryContext(ctx, `SELECT job_id, pool, started_at, ended_at FROM usage_intervals`)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer rows.Close()
+	var intervals []AttemptInterval
+	for rows.Next() {
+		var (
+			a       AttemptInterval
+			started string
+			ended   sql.NullString
+		)
+		if err := rows.Scan(&a.JobID, &a.Pool, &started, &ended); err != nil {
+			return nil, nil, nil, err
+		}
+		if a.Start, err = parseTime(started); err != nil {
+			return nil, nil, nil, fmt.Errorf("parse usage interval started_at: %w", err)
+		}
+		if ended.Valid {
+			if a.End, err = parseTime(ended.String); err != nil {
+				return nil, nil, nil, fmt.Errorf("parse usage interval ended_at: %w", err)
+			}
+		}
+		intervals = append(intervals, a)
+	}
+	return out, launches, intervals, rows.Err()
 }
 
 // ReplaceUsageStats swaps the whole table in one transaction.

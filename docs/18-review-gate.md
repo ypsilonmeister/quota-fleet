@@ -103,6 +103,8 @@ sqlite3 <db パス> 'SELECT created_at, job_id, review_job_id, verdict, score, m
 - `review.md` 冒頭の verdict との突き合わせはしない。冒頭の verdict の行は本文の一部として Decision 1 に渡るので、6-2 の照合で分かるのは「全文を渡したときに採用した判定と同じ結論が返るか」で、レビュー自体の正しさではない。
 - レビュー本文は Google の Decisions API に送信される。送ってはいけない内容を `review.md` に書かない。
 
+PR の結末との突き合わせ（スコア帯ごとの成績）は [docs/29](29-review-outcomes.md) で見られる。
+
 ## 6. 運用手順
 
 ### 6-1. 有効化
@@ -135,6 +137,8 @@ shadow の実績はこの方式の実績ではない（5 節）。ジョブの�
 | 危険方向 0 件 | 基準が `changes_needed` なのに `verdict` が `ok_to_merge` の件数 |
 
 モデル、`evaluator.decision_threshold`、固定プロンプトのどれかを変えたら、照合をやり直す。
+
+[docs/29](29-review-outcomes.md) の集計は、この照合の代わりにはならない。決着後に記録した判定は成績に入らない。
 
 条件を満たして記録を残したら、修正・publish ジョブの指示を 6-3 の形に変える。
 

@@ -29,11 +29,11 @@ const (
 // Stable reason codes defined by the Issue #106 design contract.
 const (
 	// Common
-	ReasonOK                      = "ok"
-	ReasonFeatureDisabled         = "feature_disabled"
-	ReasonProbeSkipped            = "probe_skipped"
-	ReasonUnsupportedServerOS     = "unsupported_server_os"
-	ReasonDiskSpaceCheckUnsupp    = "disk_space_check_unsupported"
+	ReasonOK                   = "ok"
+	ReasonFeatureDisabled      = "feature_disabled"
+	ReasonProbeSkipped         = "probe_skipped"
+	ReasonUnsupportedServerOS  = "unsupported_server_os"
+	ReasonDiskSpaceCheckUnsupp = "disk_space_check_unsupported"
 
 	// Config
 	ReasonConfigNotFound                = "config_not_found"
@@ -49,6 +49,7 @@ const (
 	ReasonAPITokenEmptyScopes           = "api_token_empty_scopes"
 	ReasonRequeueInertWithoutEnforce    = "requeue_inert_without_enforce"
 	ReasonCooldownInertGateOff          = "cooldown_inert_gate_off"
+	ReasonProjectLimitInert             = "project_limit_above_global"
 
 	// Storage / DB
 	ReasonStateDirNotInitialized = "state_dir_not_initialized"

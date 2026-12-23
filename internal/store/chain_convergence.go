@@ -205,11 +205,13 @@ func loadChainConvergence(ctx context.Context, q queryRower, snap *ChainSnapshot
 			ids, findings sql.NullString
 		)
 		err := q.QueryRowContext(ctx, `SELECT s.seq, s.round, s.job_id, a.reviewed_commit, a.raw_sha256,
-				a.finding_ids_json, a.unresolved_findings_json,
+				CASE a.verdict WHEN 'changes_needed' THEN a.finding_ids_json END,
+				CASE a.verdict WHEN 'changes_needed' THEN a.unresolved_findings_json END,
 				COALESCE((SELECT sha256 FROM chain_report_digests d WHERE d.job_id = s.job_id AND d.name = s.round || '-review.md'), '')
 			FROM chain_steps s JOIN chain_artifacts a ON a.job_id = s.job_id AND a.run_id = s.run_id AND a.seq = s.seq
 			WHERE s.run_id = ? AND s.step = 'review' AND s.seq > ? AND s.seq <= ?
-				AND a.status = 'captured' AND a.verdict = 'changes_needed'
+				AND a.status = 'captured' AND (a.verdict = 'changes_needed' OR EXISTS (SELECT 1 FROM chain_approvals p
+					WHERE p.run_id = s.run_id AND p.seq = s.seq AND p.state = 'rejected'))
 			ORDER BY s.seq LIMIT 1`, run.ID, seq, step.Seq).
 			Scan(&r.Seq, &r.Round, &r.JobID, &r.Commit, &r.VerdictSHA256, &ids, &findings, &r.ReportSHA256)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -448,8 +450,11 @@ func chainNonConvergence(ctx context.Context, q queryRower, snap *ChainSnapshot)
 		if err := out.setReviewReport(ctx, q, r.ID, p); err != nil {
 			return nil, err
 		}
-		if p.Status == ChainArtifactCaptured && p.RawSHA256 != "" && p.Verdict == ChainBranchChangesNeeded && matchesPublishTarget(snap, p) {
+		if p.Status == ChainArtifactCaptured && p.RawSHA256 != "" && p.EffectiveVerdict() == ChainBranchChangesNeeded && matchesPublishTarget(snap, p) {
 			out.setVerdict(p)
+			if err := out.setRejection(ctx, q, p); err != nil {
+				return nil, err
+			}
 		}
 		return out, nil
 	}
@@ -461,7 +466,7 @@ func chainNonConvergence(ctx context.Context, q queryRower, snap *ChainSnapshot)
 	if err := out.setReviewReport(ctx, q, r.ID, a); err != nil {
 		return nil, err
 	}
-	if a.RawSHA256 != "" && a.Verdict == ChainBranchChangesNeeded && matchesPublishTarget(snap, a) {
+	if a.RawSHA256 != "" && a.EffectiveVerdict() == ChainBranchChangesNeeded && matchesPublishTarget(snap, a) {
 		out.setVerdict(a)
 	}
 	return out, nil
