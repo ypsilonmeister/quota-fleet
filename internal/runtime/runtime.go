@@ -59,6 +59,8 @@ type Options struct {
 	// ChainSweepInterval / ChainStallAfter configure the Chain Driver (docs/22 §6).
 	ChainSweepInterval time.Duration
 	ChainStallAfter    time.Duration
+	// ChainApprovalPush is told about a new chain approval request (web push).
+	ChainApprovalPush func(title, gate string)
 }
 
 // Runtime bundles and coordinates the lifecycle of all resident components.
@@ -226,6 +228,7 @@ func New(opts Options) (*Runtime, error) {
 		LauncherNotify: notifyCh,
 		Interval:       chainInterval,
 		StallAfter:     opts.ChainStallAfter,
+		ApprovalPush:   opts.ChainApprovalPush,
 		Now:            opts.Now,
 		Logger:         logger,
 		SecretScanner:  opts.SecretScanner,

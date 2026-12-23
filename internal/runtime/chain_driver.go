@@ -38,6 +38,8 @@ type ChainDriverOptions struct {
 	StallAfter time.Duration
 	Now        func() time.Time
 	Logger     *log.Logger
+	// ApprovalPush, when set, is told about a new approval request. It must not block.
+	ApprovalPush func(title, gate string)
 	// SecretScanner scans pull requests before publish (docs/28). Nil builds one from Config.
 	SecretScanner *secretscan.Scanner
 }
@@ -67,6 +69,8 @@ type ChainDriver struct {
 	// Test hooks.
 	beforeAdvance func(runID string)
 	afterSend     func(n *store.ChainNotification) bool
+
+	approvalPush func(title, gate string)
 }
 
 // NewChainDriver constructs a ChainDriver.
@@ -107,6 +111,7 @@ func NewChainDriver(opts ChainDriverOptions) *ChainDriver {
 		stallAfter:     stall,
 		now:            now,
 		logger:         logger,
+		approvalPush:   opts.ApprovalPush,
 	}
 }
 
@@ -235,6 +240,9 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 	case store.ChainActionWait:
 		if planned.Stalled {
 			detail := fmt.Sprintf("step %d (%s) has not finished for more than %s", snap.Step.Seq, snap.Step.Step, d.stallAfter)
+			if a := snap.Approval; a != nil && a.State == store.ChainApprovalPending {
+				detail = fmt.Sprintf("seq %d is still waiting for %s after %s", a.Seq, a.Gate, d.stallAfter)
+			}
 			if ok, err := d.store.RecordChainStall(ctx, runID, snap.Run.Revision, detail); err != nil {
 				return err
 			} else if ok {
@@ -267,6 +275,9 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		}
 		if planned.NextStep == store.ChainStepReview || planned.NextStep == store.ChainStepDesignReview {
 			in.ReviewOf = snap.Job
+		}
+		if in.ApprovalComment, err = d.approvalComment(ctx, snap, planned.NextStep); err != nil {
+			return err
 		}
 		if g := def.ConvergenceGuard; g != nil && planned.NextStep == store.ChainStepReview {
 			in.PrevFindings = chain.PreviousFindings(runID, snap.ReviewHistory, g.UnresolvedStreak)
@@ -325,6 +336,13 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 	if !res.Applied {
 		return nil
 	}
+	if planned.Action == store.ChainActionRequestApproval {
+		d.logger.Printf("chain driver: run %s seq %d is waiting for %s", runID, res.Run.CurrentSeq, planned.NextStep)
+		if d.approvalPush != nil {
+			d.approvalPush(res.Run.Title, planned.NextStep)
+		}
+		return nil
+	}
 	switch {
 	case res.JobID > 0:
 		d.logger.Printf("chain driver: run %s seq %d → %s job #%d", runID, res.Run.CurrentSeq, planned.NextStep, res.JobID)
@@ -335,6 +353,26 @@ func (d *ChainDriver) ProcessRun(ctx context.Context, runID string) error {
 		d.logger.Printf("chain driver: run %s is %s %s", runID, res.Run.Status, res.Run.StopReason)
 	}
 	return nil
+}
+
+// approvalComment is the human rejection the next step works from: the one on the review
+// a fix answers, also for the re-review after that fix.
+func (d *ChainDriver) approvalComment(ctx context.Context, snap *store.ChainSnapshot, next string) (string, error) {
+	var review *store.ChainArtifact
+	switch next {
+	case store.ChainStepFix, store.ChainStepDesignFix:
+		review = snap.Artifact
+	case store.ChainStepReview:
+		review = snap.PrevReview
+	case store.ChainStepDesignReview:
+		if snap.Step.Step == store.ChainStepDesignFix {
+			return d.store.ChainDesignReworkComment(ctx, snap.Step)
+		}
+	}
+	if review == nil || review.ApprovalState != store.ChainApprovalRejected {
+		return "", nil
+	}
+	return d.store.ChainReworkComment(ctx, review.RunID, review.Seq)
 }
 
 // inheritSession lets a fix step continue the session of the job it fixes (Issue #176), and
@@ -468,6 +506,14 @@ func chainNotificationMessage(n *store.ChainNotification) string {
 		StopDetail    string                 `json:"stop_detail"`
 		Seq           int                    `json:"seq"`
 		Step          string                 `json:"step"`
+		Approval      struct {
+			Gate           string `json:"gate"`
+			Seq            int    `json:"seq"`
+			Repo           string `json:"repo"`
+			PR             int    `json:"pr"`
+			ReviewedCommit string `json:"reviewed_commit"`
+			DesignPath     string `json:"design_path"`
+		} `json:"approval"`
 	}
 	_ = json.Unmarshal([]byte(n.PayloadJSON), &p)
 	switch n.Kind {
@@ -500,6 +546,14 @@ func chainNotificationMessage(n *store.ChainNotification) string {
 			message += "。publish は取消後も進む可能性があります。外部反映は別イベントで通知します。"
 		}
 		return message
+	case store.ChainNotifyApprovalRequested:
+		a := p.Approval
+		target := a.DesignPath
+		if a.PR > 0 {
+			target = fmt.Sprintf("%s#%d @ %s", a.Repo, a.PR, a.ReviewedCommit)
+		}
+		return fmt.Sprintf("chain run %s (%q) 承認待ち: %s (seq %d)\n確認先: %s\n承認: quota-fleet chain approve %s --seq %d\n差し戻し: quota-fleet chain reject %s --seq %d --comment <理由>",
+			n.RunID, p.Title, a.Gate, a.Seq, target, n.RunID, a.Seq, n.RunID, a.Seq)
 	case store.ChainNotifyStalled:
 		return fmt.Sprintf("chain run %s (%q) is stalled at seq %d (%s): %s", n.RunID, p.Title, p.Seq, p.Step, p.StopDetail)
 	case store.ChainNotifyPublishCancelOutcome:

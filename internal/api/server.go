@@ -382,6 +382,8 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /chains/{id}/cancel", s.handleCancelChain)
 	// operate, or the token that registered the run, plus register+publish (Issue #104).
 	mux.HandleFunc("POST /chains/{id}/resume", s.handleResumeChain)
+	// approve scope and not the owner (checked in the handler, docs/29).
+	mux.HandleFunc("POST /chains/{id}/approval", s.handleDecideChainApproval)
 	mux.HandleFunc("GET /status", s.requireScope(config.ScopeRead, s.handleStatus))
 	mux.HandleFunc("GET /meta", s.requireScope(config.ScopeRead, s.handleMeta))
 	mux.HandleFunc("GET /meta/readonly", s.requireScope(config.ScopeRead, s.handleMetaReadOnly))

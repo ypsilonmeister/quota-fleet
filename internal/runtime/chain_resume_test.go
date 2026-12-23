@@ -55,7 +55,8 @@ type resumeEnv struct {
 	pr   *fakePRReader
 	url  string
 
-	grant chain.PublishGrant
+	grant       chain.PublishGrant
+	extraTokens []config.APITokenConfig
 }
 
 func newResumeEnv(t *testing.T, gateMode string) *resumeEnv {
@@ -89,6 +90,7 @@ func (e *resumeEnv) ResolvePublishRepo(context.Context, string) chain.PublishGra
 func (e *resumeEnv) serve() {
 	cfg := publishConfig(e.t)
 	cfg.API.Tokens[0].Scopes = append(cfg.API.Tokens[0].Scopes, config.ScopeRead)
+	cfg.API.Tokens = append(cfg.API.Tokens, e.extraTokens...)
 	srv := api.NewServer(e.st, api.Options{
 		Config: cfg, Tokens: cfg.API.Tokens, GateMode: e.gateMode, Pools: e.pools,
 		Now: e.nowFn, SnapshotLoader: e.snap.load, Logger: discardLogger(),

@@ -250,7 +250,7 @@ SELECT rule, result, count(*) FROM chain_convergence_checks GROUP BY rule, resul
 - `RecordReconcilerDedup` は使わない。
 - 停止理由: `verdict_unavailable`、`design_changes_needed`、`step_failed`、`step_cancelled`、`max_rounds_exceeded`、`fix_no_change`、`non_convergence`、`step_budget_exceeded`、`release_failed`、`admission_rejected`、`internal_inconsistency`、publish 直前の機密文字列スキャンの `secret_detected`・`secret_scan_incomplete`（[docs/28](28-secret-scan.md)、`outcome=decision_required`、`round_limit` ではなく `secret_scan` を返す）。取消は `cancelled` で区別する。
 
-- 正常完了は `chain_completed`、通常の失敗とラウンド上限到達は `chain_stopped`、明示取消は `chain_cancelled` で通知する。publish 取消後の外部反映は `chain_publish_cancel_outcome` で続報する。
+- 正常完了は `chain_completed`、通常の失敗とラウンド上限到達は `chain_stopped`、明示取消は `chain_cancelled` で通知する。publish 取消後の外部反映は `chain_publish_cancel_outcome` で続報する。承認待ちは `chain_approval_requested`（[docs/29](29-chain-approval.md)）。
 - 上限到達の `round_limit` には停止 seq の captured artifact に基づく最終 verdict、残論点、照合用の digest と resume 手順を載せる。通知は `decision_at_stop=pending` を保存し、遅延配信・再送でも停止時点の情報を伝える。
 - `fix_no_change` も `outcome=decision_required` で、`round_limit.cause=fix_no_change` になる（上限到達は `max_rounds`）。`step`・`seq`・`job_id` は止まった fix 工程、`fix_round`・`fix_head_sha`・`fix_head_source` はその head、`review_run_id`・`review_seq`・`review_job_id` と verdict・残論点・報告は根拠のレビューを指す。`rounds_completed` は出さない。古い通知の payload と EventID は保存した値を使う。
 
@@ -263,6 +263,7 @@ SELECT rule, result, count(*) FROM chain_convergence_checks GROUP BY rule, resul
 | `GET /chains/{id}` | read | run、全工程（job/held の状態、`decided_branch`、取り込んだ verdict）、通知の送信状態 |
 | `POST /chains/{id}/cancel` | operate または登録トークン | §5 |
 | `POST /chains/{id}/resume` | register + publish、かつ operate または登録トークン | §15 |
+| `POST /chains/{id}/approval` | approve（登録者以外） | [承認工程](29-chain-approval.md) |
 
 - `GET /jobs/{id}`・`GET /jobs` に `chain_run_id`・`chain_seq`、`GET /gate/held` に `chain_run_id`・`chain_seq`・`cancel_reason`（いずれも未設定なら出さない）。
 - CLI（HTTP の薄い層。`$QUOTA_FLEET_TOKEN`、`$QUOTA_FLEET_API_URL` または `--url`）: `quota-fleet chain create -f def.yaml`、`chain list`、`chain show <id>`、`chain cancel <id> [--reason]`。YAML は JSON に変換して送る。

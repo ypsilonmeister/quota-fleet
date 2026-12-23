@@ -59,3 +59,18 @@ func (c *Config) validateChainPublish() error {
 	}
 	return nil
 }
+
+// HasApprover reports whether some configured token may decide the approvals of a run
+// owned by owner: it holds the approve scope and has another name (docs/29).
+func (c *Config) HasApprover(owner string) bool {
+	if c == nil {
+		return false
+	}
+	for _, t := range c.API.Tokens {
+		name := strings.TrimSpace(t.Name)
+		if name != "" && name != owner && strings.TrimSpace(t.Token) != "" && slices.Contains(t.Scopes, ScopeApprove) {
+			return true
+		}
+	}
+	return false
+}

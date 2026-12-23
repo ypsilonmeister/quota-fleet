@@ -78,7 +78,7 @@ type Sender struct {
 	sendTimeout time.Duration
 	grace       time.Duration
 
-	queue chan store.JobEvent
+	queue chan message
 	done  chan struct{}
 	// ctx is cancelled when Close gives up on pending messages.
 	ctx    context.Context
@@ -86,7 +86,33 @@ type Sender struct {
 
 	mu          sync.Mutex
 	closing     bool
+	queueClosed bool
 	unsubscribe func()
+}
+
+// message is one notification waiting to be sent; label names it in the log.
+type message struct {
+	label   string
+	payload Payload
+}
+
+// NotifyApproval queues a push for a chain run that waits for a person. It never blocks,
+// is attempted once and carries only the title and the gate: it may show on a lock screen.
+func (s *Sender) NotifyApproval(title, gate string) {
+	title = excerpt(title, maxTitleRunes)
+	m := message{label: "chain approval", payload: Payload{
+		Title: "承認待ち: " + title, Body: "工程: " + gate, URL: "/ui/approvals", Status: "approval",
+	}}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || s.queueClosed {
+		return
+	}
+	select {
+	case s.queue <- m:
+	default:
+		s.logger.Printf("WARNING: web push queue is full; no push for a chain approval")
+	}
 }
 
 // Start subscribes to st before returning, so every transition committed afterwards is
@@ -118,7 +144,7 @@ func Start(st *store.Store, opts Options) *Sender {
 		readTokens:  map[string]bool{},
 		sendTimeout: sendTimeout,
 		grace:       grace,
-		queue:       make(chan store.JobEvent, queueSize),
+		queue:       make(chan message, queueSize),
 		done:        make(chan struct{}),
 		ctx:         ctx,
 		cancel:      cancel,
@@ -158,14 +184,19 @@ func (s *Sender) Close() {
 // collect only moves events into the queue, so that the store never finds this
 // subscriber too slow while a push service is.
 func (s *Sender) collect(events <-chan store.JobEvent) {
-	defer close(s.queue)
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.queueClosed = true
+		close(s.queue)
+	}()
 	for events != nil {
 		for ev := range events {
 			if ev.Status != store.StatusDone && ev.Status != store.StatusFailed {
 				continue
 			}
 			select {
-			case s.queue <- ev:
+			case s.queue <- message{label: fmt.Sprintf("job %d", ev.JobID), payload: newPayload(ev)}:
 			default:
 				s.logger.Printf("WARNING: web push queue is full; no push for job %d (%s)", ev.JobID, ev.Status)
 			}
@@ -189,12 +220,12 @@ func (s *Sender) resubscribe() <-chan store.JobEvent {
 
 func (s *Sender) run() {
 	defer close(s.done)
-	for ev := range s.queue {
+	for m := range s.queue {
 		if s.ctx.Err() != nil {
-			s.logger.Printf("WARNING: shutting down; no web push for job %d (%s)", ev.JobID, ev.Status)
+			s.logger.Printf("WARNING: shutting down; no web push for %s", m.label)
 			continue
 		}
-		s.deliver(ev)
+		s.deliver(m)
 	}
 }
 
@@ -226,18 +257,18 @@ func (s *Sender) logUnauthorized() {
 	}
 }
 
-func (s *Sender) deliver(ev store.JobEvent) {
+func (s *Sender) deliver(m message) {
 	subs, _, err := s.recipients(s.ctx)
 	if err != nil {
-		s.logger.Printf("WARNING: web push for job %d: list subscriptions: %v", ev.JobID, err)
+		s.logger.Printf("WARNING: web push for %s: list subscriptions: %v", m.label, err)
 		return
 	}
 	if len(subs) == 0 {
 		return
 	}
-	message, err := json.Marshal(newPayload(ev))
+	data, err := json.Marshal(m.payload)
 	if err != nil {
-		s.logger.Printf("WARNING: web push for job %d: encode payload: %v", ev.JobID, err)
+		s.logger.Printf("WARNING: web push for %s: encode payload: %v", m.label, err)
 		return
 	}
 
@@ -249,7 +280,7 @@ func (s *Sender) deliver(ev store.JobEvent) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			s.send(ev.JobID, sub.Endpoint, message)
+			s.send(m.label, sub.Endpoint, data)
 		}()
 	}
 	wg.Wait()
@@ -300,7 +331,7 @@ func excerpt(text string, limit int) string {
 // send runs once a request slot is free. It reads the subscription again, because it may
 // have been removed or registered anew while it waited. A removal after that read does
 // not stop this message (docs/16).
-func (s *Sender) send(jobID int64, endpoint string, message []byte) {
+func (s *Sender) send(label, endpoint string, data []byte) {
 	// An endpoint is a capability URL, so only its host is logged.
 	host := "invalid endpoint"
 	if u, err := url.Parse(endpoint); err == nil {
@@ -309,7 +340,7 @@ func (s *Sender) send(jobID int64, endpoint string, message []byte) {
 	sub, found, err := s.store.GetPushSubscription(s.ctx, endpoint)
 	if err != nil {
 		// Not sent: it may have been removed.
-		s.logger.Printf("WARNING: web push for job %d to %s: read subscription: %v", jobID, host, err)
+		s.logger.Printf("WARNING: web push for %s to %s: read subscription: %v", label, host, err)
 		return
 	}
 	if !found || !s.readTokens[sub.TokenID] {
@@ -319,7 +350,7 @@ func (s *Sender) send(jobID int64, endpoint string, message []byte) {
 	defer cancel()
 
 	// webpush-go appends its padding to the slice it is given, so each request gets a copy.
-	resp, err := webpush.SendNotificationWithContext(ctx, bytes.Clone(message), &webpush.Subscription{
+	resp, err := webpush.SendNotificationWithContext(ctx, bytes.Clone(data), &webpush.Subscription{
 		Endpoint: sub.Endpoint,
 		Keys:     webpush.Keys{P256dh: sub.P256dh, Auth: sub.Auth},
 	}, &webpush.Options{
@@ -335,7 +366,7 @@ func (s *Sender) send(jobID int64, endpoint string, message []byte) {
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err
 		}
-		s.logger.Printf("WARNING: web push for job %d to %s failed: %v", jobID, host, err)
+		s.logger.Printf("WARNING: web push for %s to %s failed: %v", label, host, err)
 		return
 	}
 	defer resp.Body.Close()
@@ -350,6 +381,6 @@ func (s *Sender) send(jobID int64, endpoint string, message []byte) {
 		}
 		s.logger.Printf("web push subscription on %s expired (HTTP %d); deleted", host, resp.StatusCode)
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
-		s.logger.Printf("WARNING: web push for job %d to %s: HTTP %d", jobID, host, resp.StatusCode)
+		s.logger.Printf("WARNING: web push for %s to %s: HTTP %d", label, host, resp.StatusCode)
 	}
 }

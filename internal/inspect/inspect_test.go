@@ -138,6 +138,7 @@ func (f *fixture) fillAll(t *testing.T) {
 	f.fill(t, "chain_resume_provenance", map[string]any{"run_id": runID, "reused_artifacts_json": `[{"sha256":"aa","size":1,"unknown_key":"UNKNOWN_KEY"}]`})
 	f.fill(t, "chain_decision_resolutions", map[string]any{"stopped_run_id": runID})
 	f.fill(t, "chain_notifications", map[string]any{"run_id": runID})
+	f.fill(t, "chain_approvals", map[string]any{"run_id": runID})
 	f.fill(t, "workspace_holds", job)
 	f.fill(t, "leases", job)
 }

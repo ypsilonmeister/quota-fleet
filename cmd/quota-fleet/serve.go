@@ -142,6 +142,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 	jobNotifier := newNotifier(cfg.Notifier, deliveriesDir, st, logger)
 
 	var webPushPublicKey string
+	var approvalPush func(title, gate string)
 	if cfg.API.WebPush {
 		keyPath := filepath.Join(stateDir, push.KeyFileName)
 		keys, created, err := push.LoadOrCreateVAPIDKeys(keyPath)
@@ -163,6 +164,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 			Transport:    webPushTransport,
 		})
 		defer sender.Close()
+		approvalPush = sender.NotifyApproval
 	}
 
 	// docs/28: env_files are read once, and serve does not start without them.
@@ -210,6 +212,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		SelectorMode:        cfg.Selector.EffectiveMode(),
 		ChainSweepInterval:  cfg.EffectiveChainSweepInterval(),
 		ChainStallAfter:     cfg.Chains.EffectiveStallAfter(),
+		ChainApprovalPush:   approvalPush,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "init runtime failed: %v\n", err)

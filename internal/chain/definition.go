@@ -82,6 +82,9 @@ type Steps struct {
 	Review       *StepTemplate `json:"review"`
 	Fix          *StepTemplate `json:"fix"`
 	Publish      *StepTemplate `json:"publish"`
+	// Approval steps (docs/29); omitted they leave the canonical form unchanged.
+	DesignApproval  *StepTemplate `json:"design_approval,omitempty"`
+	PublishApproval *StepTemplate `json:"publish_approval,omitempty"`
 }
 
 // Workspace is shared by all steps of a run.
@@ -184,6 +187,16 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 	}
 	stateful, preconditioned := len(wire.Target) != 0, false
 	for name, step := range wire.Steps {
+		if gate := approvalGateName(name); gate != "" {
+			if name != gate || d.Version != 2 {
+				return nil, fmt.Errorf("%w: steps.%s is not allowed (use %s on v2)", ErrInvalidDefinition, name, gate)
+			}
+			fields, err := decodeStrictObject(step, []string{"action"})
+			if err != nil || string(bytes.TrimSpace(fields["action"])) != `"`+ApprovalAction+`"` {
+				return nil, fmt.Errorf("%w: steps.%s must be {action: %s}", ErrInvalidDefinition, name, ApprovalAction)
+			}
+			continue
+		}
 		publish := d.Version == 2 && strings.EqualFold(name, store.ChainStepPublish)
 		if publish && name != store.ChainStepPublish {
 			return nil, fmt.Errorf("%w: use steps.publish instead of steps.%s", ErrInvalidDefinition, name)
@@ -270,6 +283,15 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 		return nil, err
 	}
 	return &d, nil
+}
+
+func approvalGateName(name string) string {
+	for _, gate := range []string{store.ChainGateDesign, store.ChainGatePublish} {
+		if strings.EqualFold(name, gate) {
+			return gate
+		}
+	}
+	return ""
 }
 
 func validateConvergenceGuard(d *Definition, raw, guard []byte) error {
@@ -415,10 +437,18 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		for _, field := range []struct{ name, text string }{
 			{"title", t.Title}, {"instructions", t.Instructions}, {"acceptance_criteria", t.AcceptanceCriteria},
 		} {
-			if _, err := Expand(field.text, placeholderVars(name, d.Version, d.StateTarget != nil, d.ConvergenceGuard != nil, d.Managed())); err != nil {
+			vars := placeholderVars(name, d.Version, d.StateTarget != nil, d.ConvergenceGuard != nil, d.Managed())
+			// A comment in a title or in line-based acceptance criteria could add to them.
+			if field.name != "instructions" {
+				delete(vars, "approval.comment")
+			}
+			if _, err := Expand(field.text, vars); err != nil {
 				return fmt.Errorf("%w: steps.%s.%s: %v", ErrInvalidDefinition, name, field.name, err)
 			}
 		}
+	}
+	if err := d.normalizeApprovals(); err != nil {
+		return err
 	}
 	if err := d.validateStateChecks(); err != nil {
 		return err
@@ -544,6 +574,10 @@ func placeholderVars(step string, version int, stateTarget, guard, managed bool)
 		out["step.seq"] = "x"
 		out["prev.round"] = "x"
 		switch step {
+		case store.ChainStepDesignFix, store.ChainStepDesignReview, store.ChainStepFix, store.ChainStepReview:
+			out["approval.comment"] = "x"
+		}
+		switch step {
 		case store.ChainStepImplement:
 			out["publish_target.path"] = "x"
 			out["publish_target.nonce"] = "x"
@@ -631,6 +665,8 @@ type StepInput struct {
 	PublishPR      int
 	PrevRound      int
 	PrevReview     *store.ChainArtifact
+	// ApprovalComment is the comment of the human rejection this step follows.
+	ApprovalComment string
 	// PrevFindings carries the previous review's finding IDs (guarded runs only).
 	PrevFindings *PrevFindings
 	// StatePR is the saved state target PR number (v1 runs with state_target).
@@ -683,6 +719,10 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		vars["step.seq"] = strconv.Itoa(in.Seq)
 		vars["prev.round"] = strconv.Itoa(in.PrevRound)
 		switch in.Step {
+		case store.ChainStepDesignFix, store.ChainStepDesignReview, store.ChainStepFix, store.ChainStepReview:
+			vars["approval.comment"] = in.ApprovalComment
+		}
+		switch in.Step {
 		case store.ChainStepImplement:
 			vars["publish_target.path"] = PublishTargetPath(in.Run.ID, in.Seq)
 			vars["publish_target.nonce"] = in.VerdictNonce
@@ -691,7 +731,7 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 			vars["prev_review.unresolved_findings"] = "null"
 			vars["prev_review.reviewed_commit"] = ""
 			if in.PrevReview != nil {
-				vars["prev_review.verdict"] = in.PrevReview.Verdict
+				vars["prev_review.verdict"] = in.PrevReview.EffectiveVerdict()
 				if len(in.PrevReview.UnresolvedFindings) != 0 {
 					vars["prev_review.unresolved_findings"] = string(in.PrevReview.UnresolvedFindings)
 				}

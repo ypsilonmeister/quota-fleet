@@ -543,7 +543,7 @@ func verifyStepPreconditions(snap *ChainSnapshot, step string, p CreateJobParams
 		v.PR = snap.StateTarget.PR
 	}
 	if a := snap.Artifact; a != nil && a.Status == ChainArtifactCaptured &&
-		((step == ChainStepFix && a.Verdict == ChainBranchChangesNeeded) ||
+		((step == ChainStepFix && a.EffectiveVerdict() == ChainBranchChangesNeeded) ||
 			(step == ChainStepPublish && a.Verdict == ChainBranchOKToMerge)) {
 		v.ReviewedCommit = a.ReviewedCommit
 	}

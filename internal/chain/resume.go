@@ -183,7 +183,7 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 	switch run.StopReason {
 	case store.ChainStopMaxRoundsExceeded:
 		a := p.artifact(stop)
-		if !jobDone(stop) || a == nil || a.Status != store.ChainArtifactCaptured || a.Verdict != store.ChainBranchChangesNeeded {
+		if !jobDone(stop) || a == nil || a.Status != store.ChainArtifactCaptured || a.EffectiveVerdict() != store.ChainBranchChangesNeeded {
 			return nil, resumeErr(409, "stop_reason_not_resumable", "max_rounds_exceeded without a captured changes_needed verdict")
 		}
 		switch stop.Step {
@@ -204,15 +204,15 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 			entry = store.ChainStepDesignReview
 		case store.ChainStepDesignReview:
 			switch {
-			case a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchApproved:
+			case a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchApproved:
 				entry = store.ChainStepImplement
-			case a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchChangesNeeded:
+			case a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchChangesNeeded:
 				entry = store.ChainStepDesignFix
 			}
 		case store.ChainStepImplement, store.ChainStepFix:
 			entry = store.ChainStepReview
 		case store.ChainStepReview:
-			if a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchChangesNeeded {
+			if a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchChangesNeeded {
 				entry = store.ChainStepFix
 			}
 		}
@@ -225,7 +225,7 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 		// (tree_repeat) moved the head, so the completed fix itself is reviewed again.
 		a := p.artifact(stop)
 		switch {
-		case stop.Step == store.ChainStepReview && jobDone(stop) && a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchChangesNeeded:
+		case stop.Step == store.ChainStepReview && jobDone(stop) && a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchChangesNeeded:
 			cp, entry = stop, store.ChainStepFix
 		case stop.Step == store.ChainStepFix && jobDone(stop):
 			cp, entry = stop, store.ChainStepReview
@@ -357,8 +357,8 @@ func (p *ResumePlan) verifyCheckpoint(entry string) error {
 		if art == nil || art.Status != store.ChainArtifactCaptured || art.RunID != p.SourceRun.ID || art.Seq != cp.Seq {
 			return bad("no captured verdict")
 		}
-		if art.Verdict != verdict {
-			return bad("verdict is %q, expected %q", art.Verdict, verdict)
+		if art.EffectiveVerdict() != verdict {
+			return bad("verdict is %q, expected %q", art.EffectiveVerdict(), verdict)
 		}
 		return nil
 	}
@@ -386,7 +386,12 @@ func (p *ResumePlan) verifyCheckpoint(entry string) error {
 		if cp.Step != store.ChainStepDesignReview {
 			return bad("expected design_review")
 		}
-		return captured(store.ChainBranchApproved)
+		if err := captured(store.ChainBranchApproved); err != nil {
+			return err
+		}
+		if p.def.Steps.DesignApproval != nil && art.ApprovalState != store.ChainApprovalApproved {
+			return bad("the design has no human approval")
+		}
 	case store.ChainStepReview:
 		firstReview := cp.Step == store.ChainStepReview && p.StopStep.Step == store.ChainStepPublish
 		if cp.Step != store.ChainStepImplement && cp.Step != store.ChainStepFix && !firstReview {
@@ -484,7 +489,7 @@ func (p *ResumePlan) priorReview() *store.ChainArtifact {
 			continue
 		}
 		a := p.artifact(st)
-		if a != nil && a.Status == store.ChainArtifactCaptured && a.Verdict == store.ChainBranchChangesNeeded &&
+		if a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchChangesNeeded &&
 			a.RunID == p.SourceRun.ID && a.Seq == st.Seq && a.Repo == p.def.PublishRepo && commitRe.MatchString(a.ReviewedCommit) {
 			return a
 		}
