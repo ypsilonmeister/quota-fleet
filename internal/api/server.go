@@ -385,6 +385,12 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /chains", s.requireScope(config.ScopeRegister, s.handleCreateChain))
 	mux.HandleFunc("GET /chains", s.requireScope(config.ScopeRead, s.handleListChains))
 	mux.HandleFunc("GET /chains/{id}", s.requireScope(config.ScopeRead, s.handleGetChain))
+	mux.HandleFunc("GET /integration", s.requireScope(config.ScopeRead, s.handleIntegration))
+	mux.HandleFunc("POST /integration/entries/{id}/move", s.requireScope(config.ScopeOperate, s.handleIntegrationChange("move")))
+	mux.HandleFunc("POST /integration/entries/{id}/park", s.requireScope(config.ScopeOperate, s.handleIntegrationChange("park")))
+	mux.HandleFunc("POST /integration/entries/{id}/retry", s.requireScope(config.ScopeOperate, s.handleIntegrationChange("retry")))
+	mux.HandleFunc("POST /integration/entries/{id}/withdraw", s.requireScope(config.ScopeOperate, s.handleIntegrationChange("withdraw")))
+	mux.HandleFunc("GET /path-overlaps", s.requireScope(config.ScopeRead, s.handlePathOverlaps))
 	mux.HandleFunc("GET /review-outcomes", s.requireScope(config.ScopeRead, s.handleReviewOutcomes))
 	// operate, or the token that registered the run (checked in the handler, docs/22 §9).
 	mux.HandleFunc("POST /chains/{id}/cancel", s.handleCancelChain)

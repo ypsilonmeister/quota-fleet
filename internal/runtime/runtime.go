@@ -75,6 +75,8 @@ type Runtime struct {
 	ChainDriver  *ChainDriver
 	// ReviewOutcomes is nil unless chains.outcomes is enabled.
 	ReviewOutcomes *ReviewOutcomeChecker
+	// Integration is nil unless chains.integration lists a repository (docs/30).
+	Integration *IntegrationQueue
 	// Worktrees is nil when the adapter cannot reach workers (docs/28).
 	Worktrees *WorktreeJanitor
 
@@ -235,6 +237,15 @@ func New(opts Options) (*Runtime, error) {
 		Logger:         logger,
 		SecretScanner:  opts.SecretScanner,
 	})
+	// Entries of repositories removed from the configuration stop protecting worktrees.
+	if err := opts.Store.SyncIntegrationRepos(context.Background(), opts.Config.IntegrationRepositories()); err != nil {
+		return nil, fmt.Errorf("runtime: sync integration repositories: %w", err)
+	}
+	workdirs, _ := opts.Adapter.(adapter.WorkdirFileAccessProvider)
+	var integrationQueue *IntegrationQueue
+	if opts.Config != nil {
+		integrationQueue = NewIntegrationQueue(chainDriver, workdirs)
+	}
 	reconciler := NewReconciler(ReconcilerOptions{
 		Store:                 opts.Store,
 		Adapter:               opts.Adapter,
@@ -306,6 +317,7 @@ func New(opts Options) (*Runtime, error) {
 
 	return &Runtime{
 		recorder:     recorder,
+		Integration:  integrationQueue,
 		Worktrees:    janitor,
 		hostChecker:  checker,
 		Dispatcher:   dispatcher,
@@ -356,6 +368,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 			name string
 			fn   func(context.Context) error
 		}{"chain-driver", r.ChainDriver.Run})
+	}
+	if r.Integration != nil {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"integration-queue", r.Integration.Run})
 	}
 	if r.ReviewOutcomes != nil {
 		components = append(components, struct {

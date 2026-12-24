@@ -55,6 +55,8 @@ def main():
                         help="stop (or only record) a review/fix loop that does not converge")
     parser.add_argument("--change-guard", type=Path, metavar="FILE",
                         help="JSON object bounding what the chain may change (docs/28-change-guard.md)")
+    parser.add_argument("--predicted-paths", type=Path, metavar="FILE",
+                        help="JSON array of the files (or dir/**) this chain is expected to change (docs/30)")
     parser.add_argument("--project", help="project for quota attribution and caps (docs/29)")
     parser.add_argument("--approve-design", action="store_true", help="a person approves the design before implement (docs/29)")
     parser.add_argument("--approve-publish", action="store_true", help="a person approves the reviewed head before publish (docs/29)")
@@ -180,6 +182,14 @@ def main():
         definition["state_target"] = {"repo": repo, "branch": args.branch}
     if args.project:
         definition["project"] = args.project
+    if args.predicted_paths:
+        try:
+            paths = json.loads(args.predicted_paths.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        if not isinstance(paths, list) or not paths or not all(isinstance(path, str) for path in paths):
+            parser.error("predicted-paths must be a nonempty JSON array of strings")
+        definition["predicted_paths"] = paths
     if args.change_guard:
         try:
             guard = json.loads(args.change_guard.read_text(encoding="utf-8"))

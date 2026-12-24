@@ -357,10 +357,14 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 				artifact, capErr := s.captureVerdict(ctx, job)
 				var reports []store.ChainReportDigest
 				var reportErr error
+				var predicted *store.ChainPredictedPaths
 				if capErr == nil {
 					// Retried like the verdict; after the last attempt the job completes without
 					// digests, and a resume then refuses to reuse its reports.
 					reports, reportErr = s.captureReports(ctx, job)
+					if reportErr == nil {
+						predicted, reportErr = s.capturePredicted(ctx, job)
+					}
 				}
 				if reportErr != nil {
 					if ctx.Err() != nil {
@@ -371,6 +375,9 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 					if count < s.maxEvalRetries {
 						return nil
 					}
+					// The job completes without them; a declaration is recorded as
+					// unavailable so that it is not read as "no overlap".
+					predicted = s.unavailablePredicted(ctx, job)
 				}
 				if capErr != nil {
 					if ctx.Err() != nil {
@@ -417,7 +424,7 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 					s.startStateAttempt(ctx, job, source)
 					return nil
 				}
-				res, err := s.store.CompleteGuarded(ctx, job.ID, job.ClaimedBy, resultText, artifact, reports, guardResult)
+				res, err := s.store.CompleteGuarded(ctx, job.ID, job.ClaimedBy, resultText, artifact, reports, predicted, guardResult)
 				if err != nil {
 					if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrTokenMismatch) {
 						// Lost ownership; stop before delivery per docs/02-job-model.md.

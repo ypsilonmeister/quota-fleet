@@ -45,8 +45,10 @@ type ChainRunDTO struct {
 	CreatedAt         time.Time     `json:"created_at"`
 	UpdatedAt         time.Time     `json:"updated_at"`
 	ResumedFromRunID  string        `json:"resumed_from_run_id,omitempty"`
-	ResumedFromSeq    int           `json:"resumed_from_seq,omitempty"`
-	Priority          string        `json:"priority,omitempty"`
+	// IntegrationEntryID is set on a run serve created to resolve a conflict (docs/30).
+	IntegrationEntryID int64  `json:"integration_entry_id,omitempty"`
+	ResumedFromSeq     int    `json:"resumed_from_seq,omitempty"`
+	Priority           string `json:"priority,omitempty"`
 	// PendingApproval is set while the run waits for a person (docs/29).
 	PendingApproval *ChainPendingApprovalDTO `json:"pending_approval,omitempty"`
 	// Worktree is the managed worktree of the run (docs/28); only the ID in lists.
@@ -74,6 +76,7 @@ func toChainRunDTO(r *store.ChainRun) *ChainRunDTO {
 		MaxRounds: r.MaxRounds, MaxSteps: r.MaxSteps, StopReason: r.StopReason, StopDetail: r.StopDetail,
 		NextCheckAt: r.NextCheckAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 		ResumedFromRunID: r.ResumedFromRunID, ResumedFromSeq: r.ResumedFromSeq,
+		IntegrationEntryID: r.IntegrationEntryID,
 	}
 }
 
@@ -198,6 +201,11 @@ type ChainDetailResponse struct {
 	Approvals []ChainApprovalDTO `json:"approvals,omitempty"`
 	// ConvergenceChecks are the convergence_guard rule evaluations (Issue #120).
 	ConvergenceChecks []store.ChainConvergenceCheck `json:"convergence_checks,omitempty"`
+	// Path prediction (docs/30): a warning only.
+	PredictedPaths        *PredictedPathsDTO `json:"predicted_paths,omitempty"`
+	PathComparison        *PathComparisonDTO `json:"path_comparison,omitempty"`
+	PathOverlaps          []PathOverlapDTO   `json:"path_overlaps,omitempty"`
+	PathOverlapsRefreshed string             `json:"path_overlaps_refreshed_at,omitempty"`
 }
 
 // ListChainsResponse is returned by GET /chains.
@@ -352,6 +360,12 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// After the lookup: a run registered before the prefix was reserved is still answered.
+	if store.IsIntegrationRequestID(def.RequestID) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: request_id must not start with %q", chain.ErrInvalidDefinition, store.IntegrationRequestIDPrefix))
 		return
 	}
 
@@ -618,6 +632,10 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 			}
 		}
 		out.Steps = append(out.Steps, dto)
+	}
+	if err := s.addPathPrediction(ctx, &out, run); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read path overlaps")
+		return
 	}
 	if out.ConvergenceChecks, err = s.store.ListChainConvergenceChecks(ctx, run.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read convergence checks")

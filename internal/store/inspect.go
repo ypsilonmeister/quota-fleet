@@ -91,12 +91,26 @@ var InspectColumns = map[string]map[string]string{
 	"state_check_evidence": columnClasses(map[string]string{"default": "job_id generation attempt", "parsed": "evidence_json"}),
 	"chain_runs": columnClasses(map[string]string{
 		"default": "id definition_hash definition_version status current_seq revision round max_rounds max_steps stop_reason " +
-			"created_at updated_at next_check_at check_failures resumed_from_run_id resumed_from_seq worktree_allocation_id",
+			"created_at updated_at next_check_at check_failures resumed_from_run_id resumed_from_seq worktree_allocation_id " +
+			"integration_entry_id",
 		"prompt": "request_id title scope",
 		"notes":  "stop_detail",
 		"parsed": "definition_json",
 		"match":  "workspace_key state_target_key",
 		"never":  "owner publish_repo_id resume_request_hash",
+	}),
+	// Declared paths and repository names are not collected.
+	"chain_predicted_paths": columnClasses(map[string]string{"never": "run_id seq source status reason paths_json captured_at"}),
+	"chain_overlaps":        columnClasses(map[string]string{"never": "id repo_id subject_a subject_b path detected_at cleared_at"}),
+	"integration_entries": columnClasses(map[string]string{
+		"default": "id pr origin_run_id last_publish_run_id last_publish_seq position state reason draft_seen fleet_draft " +
+			"auto_attempts head_sha base_sha mergeable conflict_reads revision checked_at next_check_at failures",
+		"never": "repo_id repo worktree_allocation_id protected last_error",
+	}),
+	"integration_publishes": columnClasses(map[string]string{"default": "run_id seq entry_id outcome consumed_at"}),
+	"integration_attempts": columnClasses(map[string]string{
+		"default": "entry_id attempt head_sha base_sha phase reason run_id created_at intent_at finished_at",
+		"never":   "pr_node",
 	}),
 	"chain_steps": columnClasses(map[string]string{
 		"default": "run_id seq step round job_id held_id decided_from_seq decided_branch created_at kind",

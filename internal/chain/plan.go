@@ -35,7 +35,7 @@ func NewRunID() (string, error) {
 // (the run stops with admission_rejected); err is an internal failure.
 func PlanStep(ctx context.Context, adm *admission.Admission, d *Definition, in StepInput) (w store.ChainStepWrite, reject error, err error) {
 	needsNonce := in.Step == store.ChainStepReview || in.Step == store.ChainStepDesignReview || ((d.Version == 2 || d.StateTarget != nil) && in.Step == store.ChainStepImplement)
-	needsNonce = needsNonce || (d.Version == 2 && d.StateTarget != nil && in.Step == store.ChainStepFix)
+	needsNonce = needsNonce || (d.Version == 2 && (d.StateTarget != nil || d.Start == store.ChainStepResolve) && in.Step == store.ChainStepFix)
 	if needsNonce && in.VerdictNonce == "" {
 		if in.VerdictNonce, err = NewNonce(); err != nil {
 			return w, nil, err
@@ -51,7 +51,7 @@ func PlanStep(ctx context.Context, adm *admission.Admission, d *Definition, in S
 		role = "misc"
 	case store.ChainStepDesignReview:
 		role = "review"
-	case store.ChainStepDesignFix:
+	case store.ChainStepDesignFix, store.ChainStepResolve:
 		role = "fix"
 	}
 	dec := adm.Decide(ctx, admission.Request{Params: params, Role: role, ReviewOf: in.ReviewOf})

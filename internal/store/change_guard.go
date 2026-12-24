@@ -228,9 +228,9 @@ func (s *Store) LatestChangeGuardResult(ctx context.Context, jobID int64) (passe
 
 // CompleteGuarded is CompleteWithEvidence with the pass written in the same transaction.
 func (s *Store) CompleteGuarded(ctx context.Context, jobID int64, claimToken, resultText string, artifact *ChainArtifact,
-	reports []ChainReportDigest, guard *ChangeGuardResult) (*CompleteResult, error) {
+	reports []ChainReportDigest, predicted *ChainPredictedPaths, guard *ChangeGuardResult) (*CompleteResult, error) {
 	if guard == nil {
-		return s.CompleteWithEvidence(ctx, jobID, claimToken, resultText, artifact, reports)
+		return s.CompleteWithEvidence(ctx, jobID, claimToken, resultText, artifact, reports, predicted)
 	}
 	var out CompleteResult
 	err := s.withJobTx(ctx, func(conn *sql.Conn, changes *[]statusChange) error {
@@ -238,8 +238,8 @@ func (s *Store) CompleteGuarded(ctx context.Context, jobID int64, claimToken, re
 			return err
 		}
 		var extra func(*sql.Conn) error
-		if artifact != nil || len(reports) > 0 {
-			extra = func(conn *sql.Conn) error { return insertEvidenceTx(ctx, conn, jobID, artifact, reports) }
+		if artifact != nil || len(reports) > 0 || predicted != nil {
+			extra = func(conn *sql.Conn) error { return insertEvidenceTx(ctx, conn, jobID, artifact, reports, predicted) }
 		}
 		return s.completeTx(ctx, conn, changes, jobID, claimToken, resultText, extra, &out)
 	})

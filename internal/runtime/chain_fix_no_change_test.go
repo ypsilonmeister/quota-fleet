@@ -84,7 +84,7 @@ func completeFix(e *chainEnv, id, declared string) {
 	}
 	step := e.snapshot(id).Step
 	reports := []store.ChainReportDigest{{Name: chain.FixReportName(step.Round), SHA256: strings.Repeat("0", 64), Size: 1, FixOutcome: declared}}
-	if _, err := e.st.CompleteWithEvidence(e.ctx, job.ID, job.ClaimedBy, "ok", nil, reports); err != nil {
+	if _, err := e.st.CompleteWithEvidence(e.ctx, job.ID, job.ClaimedBy, "ok", nil, reports, nil); err != nil {
 		e.t.Fatal(err)
 	}
 }

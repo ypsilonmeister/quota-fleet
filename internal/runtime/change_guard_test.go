@@ -293,7 +293,7 @@ func TestChangeGuardResultIsAtomic(t *testing.T) {
 	job := e.launch(e.job("atomic").ID)
 	pass := &store.ChangeGuardResult{Passed: true, Evidence: &changeguard.Evidence{}}
 	e.exec(`CREATE TRIGGER refuse BEFORE UPDATE OF status ON jobs WHEN new.status = 'done' BEGIN SELECT RAISE(ABORT, 'no'); END`)
-	if _, err := e.st.CompleteGuarded(e.ctx, job.ID, job.ClaimedBy, "x", nil, nil, pass); err == nil {
+	if _, err := e.st.CompleteGuarded(e.ctx, job.ID, job.ClaimedBy, "x", nil, nil, nil, pass); err == nil {
 		t.Fatal("completed")
 	}
 	if n := e.countRows(`SELECT count(*) FROM change_guard_results`); n != 0 {
@@ -305,7 +305,7 @@ func TestChangeGuardResultIsAtomic(t *testing.T) {
 	if _, err := e.st.Complete(e.ctx, job.ID, job.ClaimedBy, "x"); !errors.Is(err, store.ErrChangeGuardRequired) {
 		t.Fatalf("%v", err)
 	}
-	if _, err := e.st.CompleteGuarded(e.ctx, job.ID, "stale", "x", nil, nil, pass); err == nil {
+	if _, err := e.st.CompleteGuarded(e.ctx, job.ID, "stale", "x", nil, nil, nil, pass); err == nil {
 		t.Fatal("a lost claim wrote")
 	}
 }

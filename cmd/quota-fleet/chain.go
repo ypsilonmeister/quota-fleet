@@ -39,6 +39,13 @@ func runChain(args []string, stdout, stderr io.Writer) int {
 		return runChainDecide("approve", args[1:], stdout, stderr)
 	case "reject":
 		return runChainDecide("reject", args[1:], stdout, stderr)
+	case "overlaps":
+		fs, apiURL := newChainFlagSet("chain overlaps", stderr)
+		repo := fs.String("repo", "", "owner/repo filter")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 1
+		}
+		return newChainClient(*apiURL).do(http.MethodGet, "/path-overlaps"+repoQuery(*repo), nil, stdout, stderr)
 	case "resume":
 		return runChainResume(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
@@ -58,6 +65,7 @@ func printChainUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet chain approve <run_id> --seq N [--comment ...] [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet chain reject <run_id> --seq N --comment ... [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet chain show <run_id> [--url URL]")
+	fmt.Fprintln(w, "  quota-fleet chain overlaps [--repo owner/repo] [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet chain cancel <run_id> [--reason ...] [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet chain resume <source_run_id> --request-id KEY [--entry-step design_review|review|...] [--on-stale reject|reverify] [--max-rounds N] [--reason ...] [--url URL]")
 }
