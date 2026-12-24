@@ -101,18 +101,7 @@ BEGIN
     OR (json_extract(s.definition_json, '$.steps.design_approval.action') IS NOT NULL
       AND json_extract(NEW.definition_json, '$.steps.design_approval.action') IS NULL));
 END;
-CREATE TRIGGER IF NOT EXISTS trg_chain_approval_step BEFORE INSERT ON chain_steps
-WHEN NEW.step = 'publish' OR (NEW.step = 'implement' AND NEW.decided_from_seq IS NOT NULL)
-BEGIN
-  SELECT RAISE(ABORT, 'chain approval is required')
-  FROM chain_runs r WHERE r.id = NEW.run_id
-    AND json_extract(r.definition_json, '$.steps.' ||
-      CASE NEW.step WHEN 'publish' THEN 'publish_approval' ELSE 'design_approval' END || '.action') IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM chain_approvals a
-      WHERE a.run_id = NEW.run_id AND a.seq = NEW.decided_from_seq AND a.state = 'approved'
-        AND a.gate = CASE NEW.step WHEN 'publish' THEN 'publish_approval' ELSE 'design_approval' END);
-END;
-`
+` + chainApprovalStepTrigger
 
 const chainApprovalColumns = `run_id, seq, gate, state, verdict_hash, reviewed_commit, comment, decided_by, requested_at, decided_at,
 	COALESCE((SELECT s.round FROM chain_steps s WHERE s.run_id = chain_approvals.run_id AND s.seq = chain_approvals.seq), 0)`
@@ -365,3 +354,18 @@ func requestChainApprovalTx(ctx context.Context, c *sql.Conn, snap *ChainSnapsho
 	payload.Approval = ap
 	return true, insertChainNotificationTx(ctx, c, run.ID, run.Revision+1, ChainNotifyApprovalRequested, payload.json(), nowStr)
 }
+
+// chainApprovalStepTrigger is also recreated by the chain_steps rebuild.
+const chainApprovalStepTrigger = `
+CREATE TRIGGER IF NOT EXISTS trg_chain_approval_step BEFORE INSERT ON chain_steps
+WHEN NEW.step = 'publish' OR (NEW.step = 'implement' AND NEW.decided_from_seq IS NOT NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'chain approval is required')
+  FROM chain_runs r WHERE r.id = NEW.run_id
+    AND json_extract(r.definition_json, '$.steps.' ||
+      CASE NEW.step WHEN 'publish' THEN 'publish_approval' ELSE 'design_approval' END || '.action') IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM chain_approvals a
+      WHERE a.run_id = NEW.run_id AND a.seq = NEW.decided_from_seq AND a.state = 'approved'
+        AND a.gate = CASE NEW.step WHEN 'publish' THEN 'publish_approval' ELSE 'design_approval' END);
+END;
+`

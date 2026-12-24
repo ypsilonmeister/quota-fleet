@@ -104,8 +104,8 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	req.OnStaleCheckpoint = strings.TrimSpace(req.OnStaleCheckpoint)
 	req.Reason = strings.TrimSpace(req.Reason)
 	switch {
-	case req.RequestID == "" || strings.HasPrefix(req.RequestID, store.ReservedRequestIDPrefix) || len(req.RequestID) > maxResumeRequestIDLen:
-		writeResumeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("request_id is required, at most %d bytes and must not start with %q", maxResumeRequestIDLen, store.ReservedRequestIDPrefix), nil)
+	case req.RequestID == "" || strings.HasPrefix(req.RequestID, store.ReservedRequestIDPrefix) || store.IsIntegrationRequestID(req.RequestID) || len(req.RequestID) > maxResumeRequestIDLen:
+		writeResumeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("request_id is required, at most %d bytes and must not start with %q or %q", maxResumeRequestIDLen, store.ReservedRequestIDPrefix, store.IntegrationRequestIDPrefix), nil)
 		return
 	case len(req.Reason) > maxResumeReasonLen:
 		writeResumeError(w, http.StatusBadRequest, "invalid_request", "reason is too long", nil)
@@ -448,29 +448,13 @@ func (s *Server) writePlanError(w http.ResponseWriter, err error) {
 
 // verifyWorkdirGit returns the workdir HEAD after checking git state (§3.1).
 func (s *Server) verifyWorkdirGit(ctx context.Context, w http.ResponseWriter, fa adapter.FileAccess) (string, bool) {
-	res, err := fa.RunCommand(ctx, "git rev-parse --verify HEAD")
+	head, problem, message, err := adapter.VerifyWorkdirGit(ctx, fa)
 	if err != nil {
 		writeResumeError(w, http.StatusServiceUnavailable, "host_unavailable", err.Error(), nil)
 		return "", false
 	}
-	head := strings.TrimSpace(res.Stdout)
-	if res.ExitCode != 0 || !resumeHeadRe.MatchString(head) {
-		writeResumeError(w, http.StatusConflict, "git_state_invalid", "git rev-parse --verify HEAD did not return a commit SHA", nil)
-		return "", false
-	}
-	// .qf-chain (chain files) and .fleet (the runtime's per-job files) are written into
-	// every workdir by the fleet itself.
-	res, err = fa.RunCommand(ctx, "git status --porcelain -- ':(exclude).qf-chain' ':(exclude).fleet'")
-	if err != nil {
-		writeResumeError(w, http.StatusServiceUnavailable, "host_unavailable", err.Error(), nil)
-		return "", false
-	}
-	if res.ExitCode != 0 {
-		writeResumeError(w, http.StatusConflict, "git_state_invalid", "git status failed in the workdir", nil)
-		return "", false
-	}
-	if strings.TrimSpace(res.Stdout) != "" {
-		writeResumeError(w, http.StatusConflict, "workdir_dirty", "the workdir has uncommitted changes outside .qf-chain and .fleet", nil)
+	if problem != "" {
+		writeResumeError(w, http.StatusConflict, problem, message, nil)
 		return "", false
 	}
 	return head, true

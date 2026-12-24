@@ -43,6 +43,8 @@ steps:
 - 例外は `worktree_spec.managed: true`（[docs/28](28-managed-worktrees.md)）。`workdir` は空にし、fleet が run に 1 つ割り当てて全工程と resume 先の run が共有する。
 - 変数は `{{round}}`・`{{prev.job_id}}`・`{{run.id}}`・`{{run.scope}}`、review だけ `{{verdict.path}}`・`{{verdict.nonce}}`、fix と publish だけ `{{verdict.reviewed_commit}}`。未知・その工程で使えない変数は登録時に 400（生成時も同じ `chain.Expand` を通る）。
 - **review の instructions には `{{verdict.path}}` と `{{verdict.nonce}}` が必須**（v2 に無い追加の検証。書けないと必ず `verdict_unavailable` で止まるため）。
+- v2 は任意の `predicted_paths`（触る予定のファイルか `dir/**`）を持てる。他の run との重なりは警告だけで、登録も起動順も変わらない（[docs/30](30-integration-queue.md)）。
+- 開始点 `resolve` と `steps.resolve` は、統合キューの衝突解消 run を作る `serve` 専用で、`POST /chains` では 400（docs/30）。
 - 上限: 本文 64 KiB、`instructions` 1 本 32 KiB。
 - 正規化した JSON と SHA-256（`definition_hash`）、`definition_version: 1` を保存し、以後変えない。`request_id` が既存で hash と owner（登録トークン名）が同じなら既存を 200、どちらかが違えば 409。
 - run・seq=1 の `chain_steps`・最初の工程の `jobs` 行（または `held_jobs` 行）・`gate_decisions` を **1 トランザクション**で書く（`Store.CreateChainRun`）。admission が要求を拒否したら 400。
@@ -104,6 +106,7 @@ codex の `exec resume` は `--model` がないとセッションのモデルで
 
 - 工程のジョブ・保持の `request_id` は `chain:<run_id>:<seq>`。分岐名や round を含めないので、同じ seq に 2 つの工程はできない（`chain_steps` の主キー `(run_id, seq)` と `request_id` の UNIQUE）。
 - `chain:` は予約。`POST /jobs` は 400、Store の `CreateJob`・`HoldJob`（CLI・MCP もここを通る）も `ErrInvalidInput`。起動時の移行で、チェーン外の `jobs` / `held_jobs` に `chain:` で始まるキーがあれば **起動を拒否**する。
+- `integration:` で始まる run の `request_id` も予約で、`serve` の統合 run だけが使う（docs/30）。
 - 工程を作るトランザクションの中で、同じキーが `jobs` にも `held_jobs` にも無いことを確かめてから挿入する（F12 の UNIQUE が別々の問題）。
 
 ## 4. 原子的な工程確定（`Store.AdvanceChain`）
@@ -500,6 +503,8 @@ quota-fleet chain resume <source_run_id> --request-id <冪等キー> \
 - 停止理由が `step_failed`、`verdict_unavailable`、`publish_target_unavailable`、`release_failed`、`admission_rejected`、`step_cancelled`、`max_rounds_exceeded`、`fix_no_change`、`non_convergence`、または送信予定の確定前に止まった `publish_precondition_failed`・`secret_detected`・`secret_scan_incomplete`。それ以外（`design_changes_needed`、`step_budget_exceeded`、`internal_inconsistency`、`publish_rejected`、`publish_outcome_unknown` など）は拒否する。`publish_target_changed` は現在は送信予定の確定後にしか起きないため、拒否になる。`publish_precondition_failed` の detail で再開できるのは `grant_unavailable`、`github_auth_unavailable`、`target_unavailable`、`target_mismatch`、`intent_unavailable`、`pr_body_stale`、`secret_scan_unavailable`。`pr_body_stale` で PR が Ready の場合は Draft に戻してから再開する（§13）。
 - 停止工程の前に完了済みの工程がある。seq 1 で止まった run は再利用する成果がないので `no_reusable_checkpoint`（再開 run の場合は元の run ID を `details` に返す）。
 - 再開 run の seq 1 の fix が `fix_no_change` で止まった場合、checkpoint のレビューは元の run にある。`round_limit.resume_command` はその run を指し、止まった run の再開は `no_reusable_checkpoint`（`details.checkpoint_run_id`）になる。案内した run を再開すると、同じトランザクションで `chain_decision_resolutions` に記録し、止まった run は `decision=resumed`、`decision_resolved_by_run_id` に新しい run ID を返す。
+
+統合キューの run（`start: resolve`、docs/30）では、完了した resolve を implement / fix と同じ「コードを作った工程」として checkpoint にする。resolve で停止した run は再開できない。
 
 | 停止した工程 | 開始工程（既定） | 指定できる手前の工程 |
 |---|---|---|

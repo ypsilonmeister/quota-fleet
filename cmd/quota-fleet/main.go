@@ -53,6 +53,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runMCP(args[1:], stdout, stderr)
 	case "chain":
 		return runChain(args[1:], stdout, stderr)
+	case "integration":
+		return runIntegration(args[1:], stdout, stderr)
 	case "secret":
 		return runSecret(args[1:], stdout, stderr)
 	case "worktree":
@@ -83,6 +85,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet usage validate [options]")
 	fmt.Fprintln(w, "  quota-fleet projects [--json] [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet agents [check|events] [options]")
+	fmt.Fprintln(w, "  quota-fleet integration list|move|park|retry|withdraw")
 	fmt.Fprintln(w, "  quota-fleet chain <create|list|show|cancel> [options]")
 	fmt.Fprintln(w, "  quota-fleet worktree <list|show|cleanup|forget> [options]")
 	fmt.Fprintln(w, "  quota-fleet plan --dry-run [options]")

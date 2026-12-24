@@ -162,6 +162,8 @@ type ChainsConfig struct {
 	Publish ChainPublishConfig `yaml:"publish"`
 	// Outcomes reads the final state of reviewed pull requests (docs/29).
 	Outcomes ReviewOutcomesConfig `yaml:"outcomes"`
+	// Integration queues Ready pull requests per repository (docs/30).
+	Integration IntegrationConfig `yaml:"integration"`
 	// SweepInterval is the Chain Driver period; empty uses runtime.shepherd_interval.
 	SweepInterval string `yaml:"sweep_interval"`
 	// StallAfter reports a step that has not finished for this long (default 24h).
@@ -914,6 +916,9 @@ func (c *Config) Validate() error {
 		errs = append(errs, err)
 	}
 	if err := c.validateChainPublish(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.validateIntegration(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := c.validateReviewOutcomes(); err != nil {

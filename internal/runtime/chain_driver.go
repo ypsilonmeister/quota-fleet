@@ -195,6 +195,11 @@ func (d *ChainDriver) SweepOnce(ctx context.Context) error {
 		}
 	}
 
+	// Path overlaps follow finished runs, publish targets and the queue (docs/30).
+	if err := d.store.RefreshPathOverlaps(ctx, d.now()); err != nil {
+		d.logger.Printf("chain driver: refresh path overlaps: %v", err)
+	}
+
 	// T2: notifications.
 	d.sendNotifications(ctx)
 
@@ -384,7 +389,7 @@ func (d *ChainDriver) inheritSession(ctx context.Context, runID string, def *cha
 	var lineage []string
 	switch step {
 	case store.ChainStepFix:
-		lineage = []string{store.ChainStepImplement, store.ChainStepFix}
+		lineage = []string{store.ChainStepImplement, store.ChainStepFix, store.ChainStepResolve}
 	case store.ChainStepDesignFix:
 		lineage = []string{store.ChainStepDesign, store.ChainStepDesignFix}
 	case store.ChainStepReview, store.ChainStepDesignReview:

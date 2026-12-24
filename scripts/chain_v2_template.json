@@ -1,7 +1,7 @@
 {
   "design": {
     "title": "Design",
-    "instructions": "Read the issue and repository. Write the design, including the issue URL and verification plan, to .qf-chain/{{run.id}}/design.md. Create its parent directory. Leave operational files under .qf-chain uncommitted throughout the run.",
+    "instructions": "Read the issue and repository. Write the design, including the issue URL and verification plan, to .qf-chain/{{run.id}}/design.md. Create its parent directory. Leave operational files under .qf-chain uncommitted throughout the run. Also declare the files the implementation is expected to change: write .qf-chain/{{run.id}}/predicted-paths.json as {\"schema\":\"qf.predicted-paths/1\",\"run_id\":\"{{run.id}}\",\"seq\":{{step.seq}},\"paths\":[...]} with up to 200 repository-relative file paths, including new files. Use a dir/** entry only when the files cannot be named. Rewrite it with the current seq even when the list is unchanged.",
     "acceptance_criteria": "file_nonempty: .qf-chain/{{run.id}}/design.md\ncontains: .qf-chain/{{run.id}}/design.md :: $issue"
   },
   "design_review": {
@@ -11,7 +11,7 @@
   },
   "design_fix": {
     "title": "Revise design round {{round}}",
-    "instructions": "Read .qf-chain/{{run.id}}/design.md and the latest .qf-chain/{{run.id}}/design-review.md. Revise design.md to address the findings. If you reverse an earlier design decision, record what changed and why in design.md. Preserve the issue URL and verification plan. Keep .qf-chain out of commits.",
+    "instructions": "Read .qf-chain/{{run.id}}/design.md and the latest .qf-chain/{{run.id}}/design-review.md. Revise design.md to address the findings. If you reverse an earlier design decision, record what changed and why in design.md. Preserve the issue URL and verification plan. Keep .qf-chain out of commits. Also declare the files the implementation is expected to change: write .qf-chain/{{run.id}}/predicted-paths.json as {\"schema\":\"qf.predicted-paths/1\",\"run_id\":\"{{run.id}}\",\"seq\":{{step.seq}},\"paths\":[...]} with up to 200 repository-relative file paths, including new files. Use a dir/** entry only when the files cannot be named. Rewrite it with the current seq even when the list is unchanged.",
     "acceptance_criteria": "file_nonempty: .qf-chain/{{run.id}}/design.md\ncontains: .qf-chain/{{run.id}}/design.md :: $issue"
   },
   "implement": {

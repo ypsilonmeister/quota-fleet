@@ -419,6 +419,9 @@ func worktreeReferenced(ctx context.Context, q queryRower, a *WorktreeAllocation
 	}{
 		{`SELECT 1 FROM chain_runs WHERE status = 'running' AND (worktree_allocation_id = ? OR workspace_key = ?)`,
 			[]any{a.ID, ChainWorkspaceKey(a.Host, a.Path)}},
+		// A queued pull request may still need its checkout to be resolved or fixed.
+		{`SELECT 1 FROM integration_entries WHERE state != 'done' AND protected = 1 AND worktree_allocation_id = ?`,
+			[]any{a.ID}},
 		{`SELECT 1 FROM jobs WHERE status IN ('draft','queued','waiting','claimed') AND (worktree_allocation_id = ? OR (host = ? AND ` + jobPath + `))`,
 			append([]any{a.ID, a.Host}, jobArgs...)},
 		{`SELECT 1 FROM held_jobs WHERE status = 'held' AND (worktree_allocation_id = ?

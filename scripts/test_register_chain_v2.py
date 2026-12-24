@@ -81,6 +81,18 @@ class RegisterChainTest(unittest.TestCase):
                     for text in (self.convergence["review"], "{{prev_review.finding_ids}}", "## Finding IDs"):
                         self.assertIn(text, review)
 
+    def test_predicted_paths(self):
+        self.assertNotIn("predicted_paths", json.loads(self.render().stdout))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "paths.json"
+            path.write_text('["a.go", "docs/**"]', encoding="utf-8")
+            definition = json.loads(self.render("--predicted-paths", str(path)).stdout)
+            self.assertEqual(definition["predicted_paths"], ["a.go", "docs/**"])
+            for name in ("design", "design_fix"):
+                self.assertIn("predicted-paths.json", definition["steps"][name]["instructions"])
+            path.write_text('{"a.go": 1}', encoding="utf-8")
+            self.render("--predicted-paths", str(path), expected_code=2)
+
     def test_managed_worktree(self):
         workspace = json.loads(self.render(location=("--managed-worktree",)).stdout)["workspace"]
         self.assertNotIn("workdir", workspace)

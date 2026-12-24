@@ -43,6 +43,7 @@ const (
 	ChainStepImplement    = "implement"
 	ChainStepReview       = "review"
 	ChainStepFix          = "fix"
+	ChainStepResolve      = "resolve"
 	ChainStepPublish      = "publish"
 )
 
@@ -99,6 +100,15 @@ func IsReservedRequestID(requestID string) bool {
 	return strings.HasPrefix(strings.TrimSpace(requestID), ReservedRequestIDPrefix)
 }
 
+// IntegrationRequestIDPrefix marks the request_ids of integration runs; only
+// CreateIntegrationRun may use it (docs/30).
+const IntegrationRequestIDPrefix = "integration:"
+
+// IsIntegrationRequestID reports whether requestID uses the integration-reserved prefix.
+func IsIntegrationRequestID(requestID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(requestID), IntegrationRequestIDPrefix)
+}
+
 // ChainStepRequestID returns the request_id of step seq in run runID: chain:<run_id>:<seq>.
 // It carries neither the branch nor the round, so one seq can never hold two steps.
 func ChainStepRequestID(runID string, seq int) string {
@@ -118,26 +128,29 @@ type ChainRun struct {
 	WorkspaceKey      string
 	// WorktreeAllocationID is the managed worktree every step of the run uses (docs/28).
 	WorktreeAllocationID string
-	ID                   string
-	RequestID            string
-	Owner                string
-	Title                string
-	Scope                string
-	DefinitionJSON       string
-	DefinitionHash       string
-	DefinitionVersion    int
-	Status               ChainRunStatus
-	CurrentSeq           int
-	Revision             int
-	Round                int
-	MaxRounds            int
-	MaxSteps             int
-	StopReason           string
-	StopDetail           string
-	NextCheckAt          *time.Time
-	CheckFailures        int
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
+	// IntegrationEntryID is set only on a run serve created to resolve a queued pull
+	// request's conflict (docs/30).
+	IntegrationEntryID int64
+	ID                 string
+	RequestID          string
+	Owner              string
+	Title              string
+	Scope              string
+	DefinitionJSON     string
+	DefinitionHash     string
+	DefinitionVersion  int
+	Status             ChainRunStatus
+	CurrentSeq         int
+	Revision           int
+	Round              int
+	MaxRounds          int
+	MaxSteps           int
+	StopReason         string
+	StopDetail         string
+	NextCheckAt        *time.Time
+	CheckFailures      int
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 // ChainStep is a row of chain_steps.
