@@ -46,7 +46,7 @@ type ListChainsResult struct {
 func registerChainReadTools(srv *mcp.Server, client *Client) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "get_chain",
-		Description: "Get a chain run with its full step history, notifications, and available resume information. " +
+		Description: "Get a chain run with its full step history, notifications, model_selection (why each model was chosen), and available resume information. " +
 			"Use GET /chains/{id} directly if the result exceeds the MCP response limit.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in chainIDInput) (*mcp.CallToolResult, any, error) {
 		path, err := chainPath(in.ID)
@@ -132,7 +132,8 @@ func registerChainWriteTools(srv *mcp.Server, client *Client) {
 	srv.AddTool(&mcp.Tool{
 		Name: "create_chain",
 		Description: "Register a v2 chain using the same definition as POST /chains. " +
-			"Reuse definition.request_id for resends. The first step may be queued or held.",
+			"Reuse definition.request_id for resends. The first step may be queued or held. " +
+			"With chains.model_selection.mode apply, a step may omit agent/model and may set weight (light|standard|heavy).",
 		InputSchema: json.RawMessage(`{"type":"object","required":["definition"],"properties":{
 			"definition":{"type":"object","description":"The v2 JSON definition accepted by POST /chains"}
 		}}`),

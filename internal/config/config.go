@@ -138,6 +138,7 @@ type Config struct {
 	Scheduling          SchedulingConfig       `yaml:"scheduling"`
 	SecretScan          SecretScanConfig       `yaml:"secret_scan"`
 	Worktrees           WorktreesConfig        `yaml:"worktrees"`
+	Artifacts           ArtifactsConfig        `yaml:"artifacts"`
 	// Projects are the names quota consumption can be attributed to (docs/29).
 	Projects map[string]ProjectConfig `yaml:"projects"`
 }
@@ -173,6 +174,8 @@ type ChainsConfig struct {
 	FixHeadTimeout string `yaml:"fix_head_timeout"`
 	// MaxRoundsCap rejects max_rounds above it (default 10).
 	MaxRoundsCap int `yaml:"max_rounds_cap"`
+	// ModelSelection chooses the models of unspecified v2 steps at registration (docs/28).
+	ModelSelection ModelSelectionConfig `yaml:"model_selection"`
 }
 
 // EffectiveChainSweepInterval returns chains.sweep_interval or the Shepherd interval.
@@ -912,6 +915,9 @@ func (c *Config) Validate() error {
 	if err := c.Worktrees.validate(); err != nil {
 		errs = append(errs, err)
 	}
+	if err := c.Artifacts.validate(); err != nil {
+		errs = append(errs, err)
+	}
 	if err := c.validateCooldown(); err != nil {
 		errs = append(errs, err)
 	}
@@ -1007,6 +1013,9 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("runtime.signal_max_bytes must be >= 0 (got %d)", c.Runtime.SignalMaxBytes))
 	}
 
+	if err := c.Chains.ModelSelection.validate(); err != nil {
+		errs = append(errs, err)
+	}
 	if err := validatePositiveDuration("chains.sweep_interval", c.Chains.SweepInterval); err != nil {
 		errs = append(errs, err)
 	}

@@ -128,6 +128,9 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 	if err := migrateChainFixNoChange(ctx, db); err != nil {
 		return err
 	}
+	if err := ensureTableColumn(ctx, db, "chain_runs", "selection_json", `ALTER TABLE chain_runs ADD COLUMN selection_json TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
 	if err := migrateSecretScan(ctx, db); err != nil {
 		return err
 	}
@@ -177,7 +180,7 @@ func init() {
 		"prompt": "request_id title scope",
 		"notes":  "stop_detail",
 		"parsed": "definition_json",
-		"never":  "owner",
+		"never":  "owner selection_json",
 	})
 	registerInspectColumns("chain_steps", map[string]string{
 		"default": "run_id seq step round job_id held_id decided_from_seq decided_branch created_at kind",

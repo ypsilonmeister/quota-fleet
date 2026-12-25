@@ -65,6 +65,9 @@ const (
 	ReasonDBSchemaMissingTables  = "db_schema_missing_tables"
 	ReasonDBInstanceIDMismatch   = "db_instance_id_mismatch"
 	ReasonDBInstanceIDUnset      = "db_instance_id_unset"
+	ReasonArtifactStateUnreadable     = "artifact_state_unreadable"
+	ReasonArtifactInventoryUnavail    = "artifact_inventory_unavailable"
+	ReasonArtifactInventorySkipped    = "artifact_inventory_skipped"
 
 	// Hosts / Host Gate / Agents
 	ReasonRuntimeAdapterMock                 = "runtime_adapter_mock"

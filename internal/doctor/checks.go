@@ -21,6 +21,7 @@ import (
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/agentver"
+	"github.com/ypsilonmeister/quota-fleet/internal/chainselect"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/push"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
@@ -134,6 +135,7 @@ func Run(ctx context.Context, opts Options) Report {
 	dbState := checkDatabase(ctx, dbPath, cfg, isLinux, opts)
 	rep.Checks = append(rep.Checks, dbState.Checks...)
 	rep.Checks = append(rep.Checks, checkBackup(dbPath))
+	rep.Checks = append(rep.Checks, checkArtifacts(cfg, dbPath, isLinux))
 
 	// 4. API probe (§4.10) — run before host_gate / agents / quota.cooldowns so live data is available
 	apiRes := runAPIProbe(ctx, cfg, opts, getenv)
@@ -308,7 +310,7 @@ func checkConfig(cfgPath string, redactor *Redactor, getenv func(string) string)
 	// Register all known secrets immediately after parsing.
 	redactor.AddConfig(cfg, getenv)
 
-	if err := cfg.Validate(); err != nil {
+	if err := errors.Join(cfg.Validate(), chainselect.ValidateConfig(cfg)); err != nil {
 		// §4.2 / §5.1: NEVER output cfg.Validate() raw error string or input fragments.
 		errCount := countJoinedErrors(err)
 		checks = append(checks, Check{

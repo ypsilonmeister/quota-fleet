@@ -643,7 +643,9 @@ func TestManagedWorktreeResume(t *testing.T) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	e.exec(`INSERT INTO worktree_allocations(id, host, endpoint_json, root, path, repo_path, branch, state, created_at, updated_at)
 		VALUES (?, '', '{}', ?, ?, ?, 'b', 'present', ?, ?)`, id, e.dir, e.workdir, e.workdir, now, now)
-	e.exec(`UPDATE chain_runs SET worktree_allocation_id = ? WHERE id = ?`, id, src.ID)
+	// The saved model selection travels with the worktree.
+	const selection = `{"steps":[{"step":"fix","agent":"codex","model":"gpt-picked","auto":true,"reason":"why"}]}`
+	e.exec(`UPDATE chain_runs SET worktree_allocation_id = ?, selection_json = ? WHERE id = ?`, id, selection, src.ID)
 	for state, code := range map[string]string{
 		"reserved": "worktree_not_prepared", "removing": "worktree_cleanup_in_progress", "removed": "worktree_removed",
 	} {
@@ -660,6 +662,9 @@ func TestManagedWorktreeResume(t *testing.T) {
 		t.Fatalf("resumed run: %+v %+v", run.WorktreeAllocationID, out.Run.Worktree)
 	}
 	job := e.snapshot(run.ID).Job
+	if run.SelectionJSON != selection {
+		t.Fatalf("resumed selection: %q", run.SelectionJSON)
+	}
 	if job.WorktreeAllocationID != id || job.Workdir != e.workdir {
 		t.Fatalf("resumed job: %+v", job)
 	}

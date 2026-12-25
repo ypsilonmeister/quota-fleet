@@ -15,7 +15,7 @@ import (
 // planNextStep prepares the next step write (or a stop override) for a ChainActionAdvance decision.
 func (d *ChainDriver) planNextStep(ctx context.Context, snap *store.ChainSnapshot, planned store.ChainDecision) (*store.ChainStepWrite, *store.ChainDecision, error) {
 	runID := snap.Run.ID
-	def, err := chain.DecodeStored(snap.Run.DefinitionJSON)
+	def, err := chain.EffectiveDefinition(snap.Run)
 	if err != nil {
 		stop := store.ChainDecision{Action: store.ChainActionStop, StopReason: store.ChainStopInternalInconsistency, StopDetail: err.Error()}
 		return nil, &stop, nil

@@ -209,6 +209,13 @@ class RegisterChainTest(unittest.TestCase):
                     self.assertIn("do not write the publish target", fix["instructions"])
                     self.assertFalse(any("not_head_sha" in c for c in fix["state_checks"]))
 
+    def test_omitted_agent_leaves_the_choice_to_the_server(self):
+        self.settings["implement"] = {"weight": "heavy"}
+        steps = json.loads(self.render().stdout)["steps"]
+        self.assertNotIn("agent", steps["implement"])
+        self.assertEqual(steps["implement"]["weight"], "heavy")
+        self.assertEqual(steps["review"]["agent"], "codex")
+
     def test_non_string_effort(self):
         for value in (123, None, True, [], {}):
             with self.subTest(value=value):

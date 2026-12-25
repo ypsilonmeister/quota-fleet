@@ -3,11 +3,13 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -109,5 +111,44 @@ func TestPlanLaunchFencingByLauncher(t *testing.T) {
 	}
 	if wplan.Fenced || wplan.AttemptDir != "" || win.SupportsLaunchFencing(wjob) || wplan.Nonce != LaunchNonce(wjob) {
 		t.Fatalf("windows plan = %+v", wplan)
+	}
+}
+
+func TestVerifyLaunchBinding(t *testing.T) {
+	host := config.HostConfig{Transport: "ssh", SSH: "user@box", OS: "linux"}
+	var plan LaunchPlan
+	bindPlan(&plan, host, "/srv/repo", "/srv/repo/.fleet/runs/1")
+
+	wd, err := VerifyLaunchBinding(host, plan.Binding, plan.EndpointFP)
+	if err != nil || wd != "/srv/repo" {
+		t.Fatalf("valid binding: wd=%q err=%v", wd, err)
+	}
+
+	// Credentials changes must not break verification.
+	credHost := host
+	credHost.KeyFile = "/other/key"
+	credHost.KnownHostsFile = "/other/known_hosts"
+	if _, err := VerifyLaunchBinding(credHost, plan.Binding, plan.EndpointFP); err != nil {
+		t.Fatalf("credentials changed should still match: %v", err)
+	}
+
+	// Malformed JSON -> ErrBindingInvalid.
+	if _, err := VerifyLaunchBinding(host, "{bad-json", plan.EndpointFP); !errors.Is(err, ErrBindingInvalid) {
+		t.Fatalf("bad json err = %v, want ErrBindingInvalid", err)
+	}
+	if _, err := VerifyLaunchBinding(host, `{"transport":"ssh"}`, ""); !errors.Is(err, ErrBindingInvalid) {
+		t.Fatalf("missing workdir err = %v, want ErrBindingInvalid", err)
+	}
+
+	// Endpoint fingerprint mismatch -> ErrEndpointChanged.
+	if _, err := VerifyLaunchBinding(host, plan.Binding, "deadbeef"); !errors.Is(err, ErrEndpointChanged) {
+		t.Fatalf("fp mismatch err = %v, want ErrEndpointChanged", err)
+	}
+
+	// Connection endpoint changed -> ErrEndpointChanged.
+	changed := host
+	changed.SSH = "user@other-box"
+	if _, err := VerifyLaunchBinding(changed, plan.Binding, plan.EndpointFP); !errors.Is(err, ErrEndpointChanged) {
+		t.Fatalf("ssh changed err = %v, want ErrEndpointChanged", err)
 	}
 }

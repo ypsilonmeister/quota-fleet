@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/chainselect"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
@@ -35,6 +36,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStatus(args[1:], stdout, stderr)
 	case "backup":
 		return runBackup(args[1:], stdout, stderr)
+	case "artifacts":
+		return runArtifacts(args[1:], stdout, stderr)
 	case "inspect":
 		return runInspect(args[1:], stdout, stderr)
 	case "serve":
@@ -79,9 +82,11 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet init [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet serve [--config fleet.yaml] [--db path/to/fleet.db] [--listen 127.0.0.1:8737]")
 	fmt.Fprintln(w, "  quota-fleet backup [--config fleet.yaml] [--db PATH] [--keep N]")
+	fmt.Fprintln(w, "  quota-fleet artifacts prune [--config fleet.yaml] [--db PATH] [--dry-run] [--json]")
 	fmt.Fprintln(w, "  quota-fleet inspect <id> [--bundle] [--include CLASS] [--confirm DIGEST] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job <create|list|get|cancel|requeue> [options]")
 	fmt.Fprintln(w, "  quota-fleet gate <check|decisions|held|release> [options]")
+	fmt.Fprintln(w, "  quota-fleet usage stats [options]")
 	fmt.Fprintln(w, "  quota-fleet usage validate [options]")
 	fmt.Fprintln(w, "  quota-fleet projects [--json] [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet agents [check|events] [options]")
@@ -122,6 +127,11 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
+		fmt.Fprintf(stderr, "config check failed: %v\n", err)
+		return 1
+	}
+
+	if err := chainselect.ValidateConfig(cfg); err != nil {
 		fmt.Fprintf(stderr, "config check failed: %v\n", err)
 		return 1
 	}

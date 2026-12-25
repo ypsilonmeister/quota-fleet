@@ -329,6 +329,43 @@ func TestIntegrationQueueSerializesAndResolves(t *testing.T) {
 	e.wantEntry(19, integration.StateWaiting, "")
 }
 
+// A run registered with its models left open keeps them in selection_json; the integration
+// run must be composed with those models.
+func TestIntegrationUsesSelectedModels(t *testing.T) {
+	e := newIntegrationEnv(t)
+	origin := e.publish(17, nil)
+	d, err := chain.DecodeStored(origin.DefinitionJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := &chain.ModelSelection{}
+	for name, t := range map[string]*chain.StepTemplate{"implement": d.Steps.Implement, "review": d.Steps.Review, "fix": d.Steps.Fix} {
+		t.Agent, t.Model = "", ""
+		sel.Steps = append(sel.Steps, chain.StepSelection{Step: name, Agent: "codex", Model: "picked-" + name, Auto: true, Reason: "why " + name})
+	}
+	js, _, err := d.CanonicalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(sel)
+	if _, err := e.raw().Exec(`UPDATE chain_runs SET definition_json = ?, selection_json = ? WHERE id = ?`, js, string(raw), origin.ID); err != nil {
+		t.Fatal(err)
+	}
+	run := e.conflict(17)
+	got, err := chain.DecodeStored(run.DefinitionJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, step := range map[string]*chain.StepTemplate{"fix": got.Steps.Resolve, "review": got.Steps.Review} {
+		if step.Agent != "codex" || step.Model != "picked-"+name {
+			t.Errorf("%s: %s/%s", name, step.Agent, step.Model)
+		}
+	}
+	if job := e.snapshot(run.ID).Job; job.Agent != "codex" || job.Model != "picked-fix" {
+		t.Fatalf("resolve job: %s/%s", job.Agent, job.Model)
+	}
+}
+
 func TestIntegrationChangesNeededParksAndRetries(t *testing.T) {
 	e := newIntegrationEnv(t)
 	e.publish(17, nil)

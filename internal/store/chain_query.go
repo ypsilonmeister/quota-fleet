@@ -14,7 +14,7 @@ const chainRunColumns = `
 	id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 	status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
 	next_check_at, check_failures, created_at, updated_at, publish_repo_id,
-	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key, worktree_allocation_id,
+	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key, selection_json, worktree_allocation_id,
 	integration_entry_id
 `
 
@@ -34,7 +34,7 @@ func scanChainRun(s rowScanner) (*ChainRun, error) {
 	if err := s.Scan(&r.ID, &r.RequestID, &r.Owner, &r.Title, &r.Scope, &r.DefinitionJSON, &r.DefinitionHash,
 		&r.DefinitionVersion, &status, &r.CurrentSeq, &r.Revision, &r.Round, &r.MaxRounds, &r.MaxSteps,
 		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt, &r.PublishRepoID,
-		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey, &r.StateTargetKey, &r.WorktreeAllocationID, &r.IntegrationEntryID); err != nil {
+		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey, &r.StateTargetKey, &r.SelectionJSON, &r.WorktreeAllocationID, &r.IntegrationEntryID); err != nil {
 		return nil, err
 	}
 	r.Status = ChainRunStatus(status)

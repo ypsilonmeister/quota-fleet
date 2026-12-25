@@ -16,6 +16,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
 	"github.com/ypsilonmeister/quota-fleet/internal/secretscan"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
+	"github.com/ypsilonmeister/quota-fleet/internal/usagestats"
 )
 
 // Options configures the resident Runtime bundle (Dispatcher, Launcher, Shepherd, Reconciler, GateChecker, AgentChecker).
@@ -79,16 +80,19 @@ type Runtime struct {
 	Integration *IntegrationQueue
 	// Worktrees is nil when the adapter cannot reach workers (docs/28).
 	Worktrees *WorktreeJanitor
+	// Artifacts is nil when the adapter does not expose a Transport.
+	Artifacts *ArtifactJanitor
 
 	hostChecker *hostChecker
 	recorder    *snapshotRecorder
 	notifyCh    chan struct{}
 	logger      *log.Logger
 
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	started bool
+	mu         sync.Mutex
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	started    bool
+	usageStats *usagestats.Loop
 }
 
 // New constructs a Runtime from opts, wiring Dispatcher, Launcher, Shepherd, and Reconciler together.
@@ -315,10 +319,16 @@ func New(opts Options) (*Runtime, error) {
 		janitor = NewWorktreeJanitor(opts.Store, cleaner, opts.Config, notifier, logger)
 	}
 
+	var artifactJanitor *ArtifactJanitor
+	if tp, ok := opts.Adapter.(adapter.ArtifactTransportProvider); ok {
+		artifactJanitor = NewArtifactJanitor(opts.Store, tp.Transport(), opts.Config, opts.StateDir, opts.Now, logger)
+	}
+
 	return &Runtime{
 		recorder:     recorder,
 		Integration:  integrationQueue,
 		Worktrees:    janitor,
+		Artifacts:    artifactJanitor,
 		hostChecker:  checker,
 		Dispatcher:   dispatcher,
 		Launcher:     launcher,
@@ -328,6 +338,7 @@ func New(opts Options) (*Runtime, error) {
 		AgentChecker: agentChecker,
 		ModelProber:  modelProber,
 		ChainDriver:  chainDriver,
+		usageStats:   newUsageStatsLoop(opts, logger),
 		notifyCh:     notifyCh,
 		logger:       logger,
 
@@ -387,6 +398,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 			fn   func(context.Context) error
 		}{"worktree-janitor", r.Worktrees.Run})
 	}
+	if r.Artifacts != nil && r.Artifacts.Enabled() {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"artifact-janitor", r.Artifacts.Run})
+	}
 	if r.GateChecker != nil && r.GateChecker.Enabled() {
 		components = append(components, struct {
 			name string
@@ -410,6 +427,13 @@ func (r *Runtime) Start(ctx context.Context) error {
 			name string
 			fn   func(context.Context) error
 		}{"agent-models", r.ModelProber.Run})
+	}
+
+	if r.usageStats != nil {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"usage-stats", r.usageStats.Run})
 	}
 
 	for _, comp := range components {
@@ -516,4 +540,16 @@ func deliverAndMark(ctx context.Context, st *store.Store, notifier Notifier, job
 		return err
 	}
 	return nil
+}
+
+// newUsageStatsLoop aggregates consumption statistics in every mode (docs/28).
+func newUsageStatsLoop(opts Options, logger *log.Logger) *usagestats.Loop {
+	if opts.Store == nil || opts.Config == nil {
+		return nil
+	}
+	sel := opts.Config.Chains.ModelSelection
+	return &usagestats.Loop{
+		Store: opts.Store, Pools: opts.Config.Pools, Window: sel.EffectiveWindow(),
+		Interval: sel.EffectiveRefreshInterval(), Now: opts.Now, Logger: logger,
+	}
 }

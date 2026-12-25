@@ -512,7 +512,9 @@ func (q *IntegrationQueue) verify(ctx context.Context, e *store.IntegrationEntry
 		if err != nil {
 			return nil, nil, err
 		}
-		def, err := chain.DecodeStored(run.DefinitionJSON)
+		// The models chosen at registration (docs/28) are in selection_json, not in the
+		// stored definition.
+		def, err := chain.EffectiveDefinition(run)
 		return run, def, err
 	}
 	originRun, origin, err := load(e.OriginRunID)
