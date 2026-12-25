@@ -136,6 +136,8 @@ func Aggregate(jobs []store.UsageSampleJob, launches []store.LaunchPoint, opts O
 	intervals := map[string][]interval{}
 	pools := map[int64]string{}
 	status := map[int64]store.Status{}
+	// The claim of each job whose interval comes from the job itself.
+	own := map[int64]string{}
 	var samples []sample
 	for _, sj := range jobs {
 		j := sj.Job
@@ -147,6 +149,7 @@ func Aggregate(jobs []store.UsageSampleJob, launches []store.LaunchPoint, opts O
 		}
 		if ok {
 			intervals[pool] = append(intervals[pool], iv)
+			own[j.ID] = store.ClaimNonce(j.ClaimedBy)
 		}
 		if j.Status != store.StatusDone || sj.Step == "" {
 			continue
@@ -167,9 +170,13 @@ func Aggregate(jobs []store.UsageSampleJob, launches []store.LaunchPoint, opts O
 		samples = append(samples, s)
 	}
 
-	// Recorded claims cover earlier attempts, which the job itself no longer shows.
+	// Recorded claims cover earlier attempts, which the job itself no longer shows. The claim
+	// already taken from the job keeps its measured interval: the record starts at the claim.
 	if opts.Overlap != OverlapClaimedCompleted {
 		for _, a := range opts.Attempts {
+			if nonce, ok := own[a.JobID]; ok && nonce == a.ClaimNonce {
+				continue
+			}
 			end := a.End
 			if end.IsZero() {
 				end = opts.Now

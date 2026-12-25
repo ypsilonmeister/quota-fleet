@@ -65,6 +65,7 @@ type LaunchPoint struct {
 // outlives a requeue, unlike the measurements on the job. A zero End is still open.
 type AttemptInterval struct {
 	JobID      int64
+	ClaimNonce string
 	Pool       string
 	Start, End time.Time
 }
@@ -134,7 +135,7 @@ func (s *Store) LoadUsageSamples(ctx context.Context) ([]UsageSampleJob, []Launc
 		return nil, nil, nil, err
 	}
 
-	rows, err = tx.QueryContext(ctx, `SELECT job_id, pool, started_at, ended_at FROM usage_intervals`)
+	rows, err = tx.QueryContext(ctx, `SELECT job_id, claim_nonce, pool, started_at, ended_at FROM usage_intervals`)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -146,7 +147,7 @@ func (s *Store) LoadUsageSamples(ctx context.Context) ([]UsageSampleJob, []Launc
 			started string
 			ended   sql.NullString
 		)
-		if err := rows.Scan(&a.JobID, &a.Pool, &started, &ended); err != nil {
+		if err := rows.Scan(&a.JobID, &a.ClaimNonce, &a.Pool, &started, &ended); err != nil {
 			return nil, nil, nil, err
 		}
 		if a.Start, err = parseTime(started); err != nil {

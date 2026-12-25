@@ -103,6 +103,24 @@ func TestRecordedAttemptOverlaps(t *testing.T) {
 	}
 }
 
+// The record of a job's last claim starts before its measurement; it must not widen the
+// interval the job already gives.
+func TestRecordedLastAttemptIsNotAddedTwice(t *testing.T) {
+	a, b := done(1, 10, 20, 1), done(2, 21, 30, 1)
+	a.Job.ClaimedBy, b.Job.ClaimedBy = "a", "b"
+	a.Job.UsageStart.ClaimNonce, a.Job.UsageEnd.ClaimNonce = store.ClaimNonce("a"), store.ClaimNonce("a")
+	b.Job.UsageStart.ClaimNonce, b.Job.UsageEnd.ClaimNonce = store.ClaimNonce("b"), store.ClaimNonce("b")
+	claimed := at(19)
+	b.Job.ClaimedAt = &claimed
+	res := Aggregate([]store.UsageSampleJob{a, b}, nil, Options{Now: at(1000), Attempts: []store.AttemptInterval{
+		{JobID: 1, ClaimNonce: store.ClaimNonce("a"), Pool: "claude", Start: at(10), End: at(20)},
+		{JobID: 2, ClaimNonce: store.ClaimNonce("b"), Pool: "claude", Start: at(19), End: at(30)},
+	}})
+	if len(res.Stats) != 1 || res.Stats[0].SoloWeekly.N != 2 || res.Stats[0].AllWeekly.N != 2 {
+		t.Fatalf("%+v", res.Stats)
+	}
+}
+
 func TestClaimNonceMismatchIsIgnored(t *testing.T) {
 	// A measurement of an earlier claim does not widen the interval of the last one.
 	stale := other(2, store.StatusFailed, "claude", 30, 40)
