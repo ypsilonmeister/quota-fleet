@@ -650,6 +650,36 @@ configured database path with owner-only permissions and ownership appropriate
 for the runtime user. Restart `serve` with the matching `instance_id` and
 verify the restored records. Keep the original snapshot in the backup directory.
 
+## Run artifact retention
+
+Run artifacts stored under `.fleet/runs/<job_id>/` are automatically compressed
+and pruned by `quota-fleet serve` (or manually via `quota-fleet artifacts prune`).
+Database records (jobs, chains, gate decisions, usage consumption) and the
+`.fleet/runs/<job_id>/attempts/<nonce>/` layout are never modified.
+
+Configure retention in `fleet.yaml`:
+
+```yaml
+artifacts:
+  mode: enforce          # enforce (default) | report-only | off
+  compress_after: 168h   # gzip logs after 7 days ("0" disables compression)
+  keep_completed: 336h   # delete done/cancelled artifacts after 14 days
+  keep_failed: 720h      # delete failed/stopped-chain artifacts after 30 days
+  sweep_interval: 6h     # periodic sweep interval in serve
+```
+
+Manual run and inspection:
+
+```bash
+./quota-fleet artifacts prune --config fleet.yaml --dry-run
+./quota-fleet artifacts prune --config fleet.yaml [--db PATH] [--json]
+./quota-fleet doctor --config fleet.yaml
+```
+
+`quota-fleet doctor` reports the total run artifact size and last cleanup
+timestamp under `storage.artifacts` (using `<state_dir>/artifact-retention.json`
+and read-only local directory scanning).
+
 ## Supported OS boundaries (v1)
 
 | OS | Release binary | `quota-fleet serve` and local worker execution |
@@ -735,7 +765,7 @@ the missing control plane around them.
 
 ## Repository layout
 
-- `cmd/quota-fleet/` — CLI entrypoint (`init`, `serve`, `job`, `gate`, `usage validate`, `agents`, `chain`, `mcp`, `mcp config`, `config check`, `status`, `version`, `doctor`, `backup`, `inspect`, `plan`, `worktree`)
+- `cmd/quota-fleet/` — CLI entrypoint (`init`, `serve`, `job`, `gate`, `usage validate`, `agents`, `chain`, `mcp`, `mcp config`, `config check`, `status`, `version`, `doctor`, `backup`, `artifacts`, `inspect`, `plan`, `worktree`)
 - `examples/usage-generator/` — smoke-test Schema v1 snapshot generator (non-operational) and `flock` atomic deploy helper
 - `examples/enforce-demo/` — scripted hold → release demonstration under `gate_mode: enforce` (synthetic data, mock adapter)
 - `internal/` — store, config, API server, runtime, SSH/local adapter, quota gate, Selector, admission (Selector → gate), chain definitions and branching, evaluator, web UI, MCP server, Web Push, agent version and model probes

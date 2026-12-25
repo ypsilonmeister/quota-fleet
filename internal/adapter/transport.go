@@ -307,6 +307,11 @@ func withTransportTimeout(ctx context.Context, timeout time.Duration) (context.C
 	return context.WithTimeout(ctx, timeout)
 }
 
+// ExpandLocalTilde expands a leading "~" or "~/" using os.UserHomeDir.
+func ExpandLocalTilde(p string) string {
+	return expandLocalTilde(p)
+}
+
 func expandLocalTilde(p string) string {
 	if p == "~" {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {

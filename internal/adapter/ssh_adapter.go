@@ -42,6 +42,18 @@ type SSHAdapter struct {
 // reads the database itself: the caller supplies this function (Issue #177).
 type LaunchBindingSource func(ctx context.Context, jobID int64) (nonce, bindingJSON string, err error)
 
+// ArtifactTransportProvider exposes the underlying Transport for artifact retention sweeps.
+type ArtifactTransportProvider interface {
+	Transport() Transport
+}
+
+var _ ArtifactTransportProvider = (*SSHAdapter)(nil)
+
+// Transport returns the underlying Transport configured on this SSHAdapter.
+func (a *SSHAdapter) Transport() Transport {
+	return a.transport
+}
+
 // SetLaunchBindingSource installs the snapshot reader. Until it is called every operation
 // resolves the host from the current configuration.
 func (a *SSHAdapter) SetLaunchBindingSource(src LaunchBindingSource) {
