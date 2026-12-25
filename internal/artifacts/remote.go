@@ -56,7 +56,14 @@ func buildRemoteActionScript(
 	actionStr := string(action)
 
 	var b strings.Builder
-	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	line := func(format string, args ...any) {
+		if len(args) == 0 {
+			b.WriteString(format)
+			b.WriteByte('\n')
+			return
+		}
+		fmt.Fprintf(&b, format+"\n", args...)
+	}
 	line("%s", remoteStartTimeFunc)
 	line("base=%s", adapter.ShellPath(target.BaseDir))
 	line("job_id=%s", adapter.ShellQuote(jobIDStr))
@@ -76,6 +83,7 @@ func buildRemoteActionScript(
 	line(`done`)
 
 	line(`all_nonces="$nonces"`)
+	line(`never_started=`)
 	line(`att_root="$job_dir/attempts"`)
 	line(`if [ -e "$att_root" ] || [ -L "$att_root" ]; then`)
 	line(`  if [ -L "$att_root" ] || [ ! -d "$att_root" ]; then printf 'SKIP:symlink\n'; exit 0; fi`)
@@ -85,18 +93,12 @@ func buildRemoteActionScript(
 	line(`    [ -d "$x" ] || continue`)
 	line(`    n=${x##*/}`)
 	line(`    all_nonces="$all_nonces $n"`)
-	line(`    o=$(readlink "$x/owner" 2>/dev/null) || o=`)
 	line(`    if [ ! -e "$x/owner" ] && [ ! -L "$x/owner" ]; then`)
-	line(`      if [ "$enforce" = "1" ]; then`)
-	line(`        if ln -s revoked "$x/owner" 2>/dev/null; then`)
-	line(`          if [ "$action" = "compress" ]; then : > "$x/stopped" 2>/dev/null || true; fi`)
-	line(`          continue`)
-	line(`        fi`)
-	line(`        o=$(readlink "$x/owner" 2>/dev/null) || o=`)
-	line(`      else`)
-	line(`        continue`)
-	line(`      fi`)
+	line(`      never_started=1`)
+	line(`      continue`)
 	line(`    fi`)
+	line(`    if [ ! -L "$x/owner" ]; then printf 'SKIP:unreadable_owner\n'; exit 0; fi`)
+	line(`    o=$(readlink "$x/owner" 2>/dev/null) || o=`)
 	line(`    case "$o" in`)
 	line(`      revoked) ;;`)
 	line(`      run)`)
@@ -118,22 +120,22 @@ func buildRemoteActionScript(
 	// PID file checks with <starttime> verification via qf_stt.
 	line(`check_pid_dir() {`)
 	line(`  pd="$1"; pn="$2"`)
-	line(`  [ -e "$pd/agent.pid" ] || return 0`)
+	line(`  [ -e "$pd/agent.pid" ] || [ -L "$pd/agent.pid" ] || return 0`)
 	line(`  if [ -L "$pd/agent.pid" ] || [ ! -f "$pd/agent.pid" ]; then printf 'SKIP:process_check_failed\n'; exit 0; fi`)
 	line(`  p=; st=`)
-	line(`  read -r p st < "$pd/agent.pid" 2>/dev/null || { printf 'SKIP:process_check_failed\n'; exit 0; }`)
+	line(`  read -r p st 2>/dev/null < "$pd/agent.pid" || { printf 'SKIP:process_check_failed\n'; exit 0; }`)
 	line(`  case "$p" in ''|0*|*[!0-9]*) [ -e "$pd/agent.exit" ] && return 0; printf 'SKIP:process_check_failed\n'; exit 0 ;; esac`)
 	line(`  if [ -n "$st" ]; then`)
 	line(`    case "$st" in *[!0-9]*) [ -e "$pd/agent.exit" ] && return 0; printf 'SKIP:process_check_failed\n'; exit 0 ;; esac`)
 	line(`    if cur=$(qf_stt "$p"); then`)
 	line(`      if [ "$cur" = "$st" ]; then`)
-	line(`        if [ -n "$pn" ] && env_out=$(LC_ALL=C tr '\000' '\n' < "/proc/$p/environ" 2>/dev/null); then`)
+	line(`        if [ -n "$pn" ] && env_out=$(LC_ALL=C tr '\000' '\n' 2>/dev/null < "/proc/$p/environ"); then`)
 	line(`          if printf '%s\n' "$env_out" | grep -Fxq -e "QF_LAUNCH_NONCE=$pn"; then printf 'SKIP:process_running\n'; exit 0; fi`)
 	line(`        else`)
 	line(`          printf 'SKIP:process_running\n'; exit 0`)
 	line(`        fi`)
 	line(`      fi`)
-	line(`    elif [ ! -r /proc/self/stat ]; then`)
+	line(`    elif [ -d "/proc/$p" ] || [ ! -r /proc/self/stat ]; then`)
 	line(`      printf 'SKIP:process_check_failed\n'; exit 0`)
 	line(`    fi`)
 	line(`  else`)
@@ -157,17 +159,56 @@ func buildRemoteActionScript(
 	line(`if [ -n "$patterns" ]; then`)
 	line(`  for p in /proc/[0-9]*; do`)
 	line(`    [ -r "$p/environ" ] || continue`)
-	line(`    env_out=$(LC_ALL=C tr '\000' '\n' < "$p/environ" 2>/dev/null) || continue`)
+	line(`    env_out=$(LC_ALL=C tr '\000' '\n' 2>/dev/null < "$p/environ") || continue`)
 	line(`    if printf '%s\n' "$env_out" | grep -Fxq -e "$patterns"; then printf 'SKIP:process_running\n'; exit 0; fi`)
 	line(`  done`)
 	line(`fi`)
 
-	// Action: compress
+	// Pass 1 for compress: validate all allowlist files and existing .gz files before any mutation.
+	line(`validate_compress_dir() {`)
+	line(`  vd_dir="$1"`)
+	line(`  for f in "$vd_dir"/agent.log "$vd_dir"/agent.err.log "$vd_dir"/agent.resume-rejected.log "$vd_dir"/prompt.txt "$vd_dir"/agent.retry-?*.log; do`)
+	line(`    [ -e "$f" ] || [ -L "$f" ] || continue`)
+	line(`    if [ -L "$f" ] || [ ! -f "$f" ]; then printf 'SKIP:symlink\n'; exit 0; fi`)
+	line(`    if [ -e "$f.gz" ] || [ -L "$f.gz" ]; then`)
+	line(`      if [ -L "$f.gz" ] || [ ! -f "$f.gz" ]; then printf 'SKIP:symlink\n'; exit 0; fi`)
+	line(`    fi`)
+	line(`  done`)
+	line(`}`)
+	line(`if [ "$action" = "compress" ]; then`)
+	line(`  validate_compress_dir "$job_dir"`)
+	line(`  if [ -d "$att_root" ]; then for x in "$att_root"/*; do [ -d "$x" ] && validate_compress_dir "$x"; done; fi`)
+	line(`  for x in "$job_dir"/attempt-*; do [ -d "$x" ] && validate_compress_dir "$x"; done`)
+	line(`fi`)
+
+	// Revoke ownerless attempts only after all read-only safety checks and pre-validation passed.
+	line(`if [ "$enforce" = "1" ] && [ -n "$never_started" ] && [ -d "$att_root" ]; then`)
+	line(`  for x in "$att_root"/*; do`)
+	line(`    [ -d "$x" ] || continue`)
+	line(`    if [ -e "$x/owner" ] || [ -L "$x/owner" ]; then continue; fi`)
+	line(`    if ln -s revoked "$x/owner" 2>/dev/null; then`)
+	line(`      if [ "$action" = "compress" ]; then : > "$x/stopped" 2>/dev/null || true; fi`)
+	line(`      continue`)
+	line(`    fi`)
+	line(`    if [ ! -L "$x/owner" ]; then printf 'SKIP:attempt_unconfirmed\n'; exit 0; fi`)
+	line(`    n=${x##*/}`)
+	line(`    o=$(readlink "$x/owner" 2>/dev/null) || o=`)
+	line(`    case "$o" in`)
+	line(`      revoked) ;;`)
+	line(`      run)`)
+	line(`        if [ -e "$x/done" ] || [ -e "$x/stopped" ] || [ -e "$x/agent.exit" ]; then :;`)
+	line(`        else case "$opstopped" in *" $n "*) ;; *) printf 'SKIP:attempt_unconfirmed\n'; exit 0 ;; esac; fi ;;`)
+	line(`      *) printf 'SKIP:attempt_unconfirmed\n'; exit 0 ;;`)
+	line(`    esac`)
+	line(`  done`)
+	line(`fi`)
+
+	// Action: compress (Pass 2)
 	line(`if [ "$action" = "compress" ]; then`)
 	line(`  comp_files=0; reclaimed=0`)
 	line(`  compress_dir() {`)
 	line(`    cd_dir="$1"`)
-	line(`    for f in "$cd_dir"/agent.log "$cd_dir"/agent.err.log "$cd_dir"/agent.resume-rejected.log "$cd_dir"/prompt.txt "$cd_dir"/agent.retry-*.log; do`)
+	line(`    for f in "$cd_dir"/agent.log "$cd_dir"/agent.err.log "$cd_dir"/agent.resume-rejected.log "$cd_dir"/prompt.txt "$cd_dir"/agent.retry-?*.log; do`)
 	line(`      [ -e "$f" ] || [ -L "$f" ] || continue`)
 	line(`      if [ -L "$f" ] || [ ! -f "$f" ]; then printf 'SKIP:symlink\n'; exit 0; fi`)
 	line(`      if [ -e "$f.gz" ] || [ -L "$f.gz" ]; then`)
@@ -255,14 +296,9 @@ func parseRemoteActionOutput(stdout string) targetOutcome {
 func scanRemoteInventory(ctx context.Context, tr adapter.Transport, host config.HostConfig, extraWorkdirs []string) (InventoryStats, error) {
 	var stats InventoryStats
 	root := strings.TrimSpace(host.WorkdirRoot)
-	if root == "" {
-		stats.HostsSkipped = 1
-		return stats, nil
-	}
-	if config.PathDenied(root, host.DenyPaths) {
-		stats.HostsSkipped = 1
-		return stats, nil
-	}
+	scanRoot := root != "" && !config.PathDenied(root, host.DenyPaths)
+
+	seenExtra := make(map[string]struct{}, len(extraWorkdirs))
 	var extras []string
 	for _, wd := range extraWorkdirs {
 		wd = strings.TrimSpace(wd)
@@ -272,18 +308,42 @@ func scanRemoteInventory(ctx context.Context, tr adapter.Transport, host config.
 		if config.PathDenied(path.Join(wd, ".fleet", "runs"), host.DenyPaths) {
 			continue
 		}
+		norm := config.NormalizeRemotePath(wd)
+		if norm == "" {
+			norm = wd
+		}
+		if _, dup := seenExtra[norm]; dup {
+			continue
+		}
+		seenExtra[norm] = struct{}{}
 		extras = append(extras, adapter.ShellPath(wd))
 	}
 
+	if !scanRoot && len(extras) == 0 {
+		stats.HostsSkipped = 1
+		return stats, nil
+	}
+
 	var b strings.Builder
-	fmt.Fprintf(&b, "root=%s\n", adapter.ShellPath(root))
+	if scanRoot {
+		fmt.Fprintf(&b, "root=%s\n", adapter.ShellPath(root))
+	} else {
+		fmt.Fprintf(&b, "root=''\n")
+	}
 	fmt.Fprintf(&b, `
 bytes=0; files=0; jobs=0; gz=0
+nl=$(printf '\nx'); nl=${nl%%x}
+seen_runs="$nl"
 scan_runs() {
   r="$1/.fleet/runs"
   [ ! -L "$1" ] && [ -d "$1" ] || return 0
   [ ! -L "$1/.fleet" ] && [ -d "$1/.fleet" ] || return 0
   [ ! -L "$r" ] && [ -d "$r" ] || return 0
+  real_r=$(cd -P -- "$r" 2>/dev/null && pwd -P) || return 0
+  case "$seen_runs" in
+    *"$nl$real_r$nl"*) return 0 ;;
+  esac
+  seen_runs="$seen_runs$real_r$nl"
   for jd in "$r"/*; do
     [ ! -L "$jd" ] && [ -d "$jd" ] || continue
     jobs=$((jobs + 1))
@@ -297,14 +357,14 @@ scan_runs() {
       files=$((files + 1))
       bn=${nm##*/}
       case "$bn" in
-        agent.log.gz|agent.err.log.gz|agent.resume-rejected.log.gz|prompt.txt.gz|agent.retry-*.log.gz) gz=$((gz + 1)) ;;
+        agent.log.gz|agent.err.log.gz|agent.resume-rejected.log.gz|prompt.txt.gz|agent.retry-?*.log.gz) gz=$((gz + 1)) ;;
       esac
     done <<QF_FILES
 $out
 QF_FILES
   done
 }
-if [ ! -L "$root" ] && [ -d "$root" ]; then
+if [ -n "$root" ] && [ ! -L "$root" ] && [ -d "$root" ]; then
   for d in "$root"/*; do
     [ ! -L "$d" ] && [ -d "$d" ] || continue
     bn=${d##*/}

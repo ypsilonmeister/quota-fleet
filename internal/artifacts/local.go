@@ -3,6 +3,8 @@ package artifacts
 import (
 	"compress/gzip"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -77,10 +79,12 @@ func applyLocalJobTarget(
 	}
 
 	expandedBase := adapter.ExpandLocalTilde(target.BaseDir)
+	runsDir := filepath.Join(expandedBase, ".fleet", "runs")
+	var runsInfo os.FileInfo
 	for _, dir := range []string{
 		expandedBase,
 		filepath.Join(expandedBase, ".fleet"),
-		filepath.Join(expandedBase, ".fleet", "runs"),
+		runsDir,
 	} {
 		info, err := os.Lstat(dir)
 		if err != nil {
@@ -92,9 +96,11 @@ func applyLocalJobTarget(
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return targetOutcome{Skipped: true, SkipReason: "symlink"}
 		}
+		if dir == runsDir {
+			runsInfo = info
+		}
 	}
 
-	runsDir := filepath.Join(expandedBase, ".fleet", "runs")
 	runsRoot, err := os.OpenRoot(runsDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -103,6 +109,14 @@ func applyLocalJobTarget(
 		return targetOutcome{Err: fmt.Errorf("open runs root: %w", err)}
 	}
 	defer runsRoot.Close()
+
+	openedRuns, err := runsRoot.Stat(".")
+	if err != nil {
+		return targetOutcome{Err: fmt.Errorf("stat opened runs root: %w", err)}
+	}
+	if !os.SameFile(runsInfo, openedRuns) {
+		return targetOutcome{Err: fmt.Errorf("runs dir %q changed while opening", runsDir)}
+	}
 
 	jobIDStr := strconv.FormatInt(jobID, 10)
 	jobInfo, err := runsRoot.Lstat(jobIDStr)
@@ -186,15 +200,17 @@ func applyLocalJobTarget(
 		}
 	}
 
-	// Fencing check on every attempts/<nonce>/.
+	// Pass 1 fencing check on every attempts/<nonce>/: verify existing owners without mutating yet.
+	var ownerlessAttempts []string
 	for _, attRel := range attemptRelDirs {
 		nonce := filepath.Base(attRel)
 		ownerRel := filepath.Join(attRel, "owner")
-		ok, skipReason, err := checkOrRevokeOwner(runsRoot, runsDir, ownerRel, attRel, nonce, opSet, enforce, action == ActionCompress)
-		if err != nil {
-			return targetOutcome{Err: err}
-		}
-		if !ok {
+		state, skipReason := inspectOwner(runsRoot, ownerRel, attRel, nonce, opSet)
+		switch state {
+		case ownerCheckOK:
+		case ownerCheckMissing:
+			ownerlessAttempts = append(ownerlessAttempts, attRel)
+		default:
 			return targetOutcome{Skipped: true, SkipReason: skipReason}
 		}
 	}
@@ -249,9 +265,35 @@ func applyLocalJobTarget(
 		return targetOutcome{Skipped: true, SkipReason: reason}
 	}
 
+	// For compression, validate all allowlist files and existing .gz files before any mutation.
+	var candidates []compressCandidate
+	if action == ActionCompress {
+		var skipReason string
+		var err error
+		candidates, skipReason, err = collectCompressCandidates(runsRoot, artifactDirs)
+		if err != nil {
+			return targetOutcome{Err: err}
+		}
+		if skipReason != "" {
+			return targetOutcome{Skipped: true, SkipReason: skipReason}
+		}
+	}
+
+	// Revoke ownerless attempts only after all read-only safety checks and pre-validation passed.
+	if enforce && len(ownerlessAttempts) > 0 {
+		for _, attRel := range ownerlessAttempts {
+			nonce := filepath.Base(attRel)
+			ownerRel := filepath.Join(attRel, "owner")
+			ok, skipReason := revokeOwnerlessAttempt(runsRoot, ownerRel, attRel, nonce, opSet, action == ActionCompress)
+			if !ok {
+				return targetOutcome{Skipped: true, SkipReason: skipReason}
+			}
+		}
+	}
+
 	switch action {
 	case ActionCompress:
-		return compressLocalDirs(runsRoot, runsDir, artifactDirs, enforce)
+		return compressLocalCandidates(runsRoot, candidates, enforce)
 	case ActionDelete:
 		bytesCount, err := dirSizeLstat(runsRoot, jobIDStr)
 		if err != nil {
@@ -268,80 +310,105 @@ func applyLocalJobTarget(
 	}
 }
 
-func checkOrRevokeOwner(
+type ownerCheckState int
+
+const (
+	ownerCheckOK ownerCheckState = iota
+	ownerCheckMissing
+	ownerCheckSkip
+)
+
+func checkOwnerTarget(runsRoot *os.Root, attRel, nonce, target string, opStopped map[string]struct{}) (bool, string) {
+	switch target {
+	case "revoked":
+		return true, ""
+	case "run":
+		for _, marker := range []string{"done", "stopped", "agent.exit"} {
+			if _, err := runsRoot.Lstat(filepath.Join(attRel, marker)); err == nil {
+				return true, ""
+			}
+		}
+		if _, ok := opStopped[nonce]; ok {
+			return true, ""
+		}
+		return false, "attempt_unconfirmed"
+	default:
+		return false, "unreadable_owner"
+	}
+}
+
+func inspectOwner(
 	runsRoot *os.Root,
-	runsDir string,
 	ownerRel string,
 	attRel string,
 	nonce string,
 	opStopped map[string]struct{},
-	enforce bool,
-	writeStoppedOnRevoke bool,
-) (bool, string, error) {
-	checkTarget := func(target string) (bool, string) {
-		switch target {
-		case "revoked":
-			return true, ""
-		case "run":
-			for _, marker := range []string{"done", "stopped", "agent.exit"} {
-				if _, err := runsRoot.Lstat(filepath.Join(attRel, marker)); err == nil {
-					return true, ""
-				}
-			}
-			if _, ok := opStopped[nonce]; ok {
-				return true, ""
-			}
-			return false, "attempt_unconfirmed"
-		default:
-			return false, "unreadable_owner"
-		}
-	}
-
+) (ownerCheckState, string) {
 	info, err := runsRoot.Lstat(ownerRel)
 	if errors.Is(err, os.ErrNotExist) {
-		if !enforce {
-			return true, "", nil
-		}
-		ownerAbs := filepath.Join(runsDir, ownerRel)
-		err = os.Symlink("revoked", ownerAbs)
-		if err == nil {
-			if writeStoppedOnRevoke {
-				if f, ferr := openRootFileNoFollow(runsRoot, filepath.Join(attRel, "stopped"), os.O_CREATE|os.O_WRONLY, 0o600); ferr == nil {
-					_ = f.Close()
-				}
-			}
-			return true, "", nil
-		}
-		if errors.Is(err, os.ErrExist) {
-			info, err = runsRoot.Lstat(ownerRel)
-			if err != nil {
-				return false, "attempt_unconfirmed", nil
-			}
-		} else {
-			return false, "attempt_unconfirmed", nil
-		}
-	} else if err != nil {
-		return false, "unreadable_owner", nil
+		return ownerCheckMissing, ""
 	}
-
-	if info.Mode()&os.ModeSymlink == 0 {
-		return false, "unreadable_owner", nil
-	}
-	target, err := os.Readlink(filepath.Join(runsDir, ownerRel))
 	if err != nil {
-		return false, "unreadable_owner", nil
+		return ownerCheckSkip, "unreadable_owner"
 	}
-	ok, reason := checkTarget(target)
-	return ok, reason, nil
+	if info.Mode()&os.ModeSymlink == 0 {
+		return ownerCheckSkip, "unreadable_owner"
+	}
+	target, err := runsRoot.Readlink(ownerRel)
+	if err != nil {
+		return ownerCheckSkip, "unreadable_owner"
+	}
+	ok, reason := checkOwnerTarget(runsRoot, attRel, nonce, target, opStopped)
+	if !ok {
+		return ownerCheckSkip, reason
+	}
+	return ownerCheckOK, ""
 }
 
-func compressLocalDirs(runsRoot *os.Root, runsDir string, relDirs []string, enforce bool) targetOutcome {
-	var out targetOutcome
+func revokeOwnerlessAttempt(
+	runsRoot *os.Root,
+	ownerRel string,
+	attRel string,
+	nonce string,
+	opStopped map[string]struct{},
+	writeStoppedOnRevoke bool,
+) (bool, string) {
+	err := runsRoot.Symlink("revoked", ownerRel)
+	if err == nil {
+		if writeStoppedOnRevoke {
+			if f, ferr := openRootFileNoFollow(runsRoot, filepath.Join(attRel, "stopped"), os.O_CREATE|os.O_WRONLY, 0o600); ferr == nil {
+				_ = f.Close()
+			}
+		}
+		return true, ""
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return false, "attempt_unconfirmed"
+	}
+	// Concurrent creator raced with us: re-inspect through runsRoot.
+	state, reason := inspectOwner(runsRoot, ownerRel, attRel, nonce, opStopped)
+	if state == ownerCheckOK {
+		return true, ""
+	}
+	if reason == "" {
+		reason = "attempt_unconfirmed"
+	}
+	return false, reason
+}
+
+type compressCandidate struct {
+	srcRel     string
+	gzRel      string
+	srcInfo    os.FileInfo
+	prevGZSize int64
+}
+
+func collectCompressCandidates(runsRoot *os.Root, relDirs []string) ([]compressCandidate, string, error) {
+	var candidates []compressCandidate
 	for _, relDir := range relDirs {
 		entries, err := fs.ReadDir(runsRoot.FS(), relDir)
 		if err != nil {
-			out.Err = fmt.Errorf("readdir %s: %w", relDir, err)
-			return out
+			return nil, "", fmt.Errorf("readdir %s: %w", relDir, err)
 		}
 		names := make(map[string]struct{}, len(entries))
 		for _, e := range entries {
@@ -360,51 +427,76 @@ func compressLocalDirs(runsRoot *os.Root, runsDir string, relDirs []string, enfo
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
-				out.Err = fmt.Errorf("lstat %s: %w", srcRel, err)
-				return out
+				return nil, "", fmt.Errorf("lstat %s: %w", srcRel, err)
 			}
 			if !srcInfo.Mode().IsRegular() {
-				out.Skipped = true
-				out.SkipReason = "symlink"
-				return out
+				return nil, "symlink", nil
 			}
 			var prevGZSize int64
 			if _, hasGZ := names[name+".gz"]; hasGZ {
 				gzInfo, err := runsRoot.Lstat(gzRel)
 				if err != nil && !errors.Is(err, os.ErrNotExist) {
-					out.Err = fmt.Errorf("lstat %s: %w", gzRel, err)
-					return out
+					return nil, "", fmt.Errorf("lstat %s: %w", gzRel, err)
 				}
 				if err == nil {
 					if !gzInfo.Mode().IsRegular() {
-						out.Skipped = true
-						out.SkipReason = "symlink"
-						return out
+						return nil, "symlink", nil
 					}
 					prevGZSize = gzInfo.Size()
 				}
 			}
+			candidates = append(candidates, compressCandidate{
+				srcRel:     srcRel,
+				gzRel:      gzRel,
+				srcInfo:    srcInfo,
+				prevGZSize: prevGZSize,
+			})
+		}
+	}
+	return candidates, "", nil
+}
 
-			if !enforce {
-				out.CompressedFiles++
-				continue
-			}
-
-			gzSize, err := compressLocalFileAtomic(runsRoot, runsDir, srcRel, gzRel, srcInfo)
-			if err != nil {
-				out.Err = err
-				return out
-			}
-			out.CompressedFiles++
-			if saved := srcInfo.Size() + prevGZSize - gzSize; saved > 0 {
-				out.ReclaimedBytes += saved
-			}
+func compressLocalCandidates(runsRoot *os.Root, candidates []compressCandidate, enforce bool) targetOutcome {
+	var out targetOutcome
+	if !enforce {
+		out.CompressedFiles = len(candidates)
+		return out
+	}
+	for _, c := range candidates {
+		gzSize, err := compressLocalFileAtomic(runsRoot, c.srcRel, c.gzRel, c.srcInfo)
+		if err != nil {
+			out.Err = err
+			return out
+		}
+		out.CompressedFiles++
+		if saved := c.srcInfo.Size() + c.prevGZSize - gzSize; saved > 0 {
+			out.ReclaimedBytes += saved
 		}
 	}
 	return out
 }
 
-func compressLocalFileAtomic(runsRoot *os.Root, runsDir, srcRel, gzRel string, expected os.FileInfo) (int64, error) {
+func createRootTempFile(runsRoot *os.Root, dirRel string) (*os.File, string, error) {
+	var buf [8]byte
+	for i := 0; i < 64; i++ {
+		if _, err := rand.Read(buf[:]); err != nil {
+			return nil, "", fmt.Errorf("generate temp suffix: %w", err)
+		}
+		name := ".qf-compress-" + hex.EncodeToString(buf[:]) + ".tmp"
+		rel := filepath.Join(dirRel, name)
+		f, err := openRootFileNoFollow(runsRoot, rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		return f, rel, nil
+	}
+	return nil, "", errors.New("exhausted temp filename retries")
+}
+
+func compressLocalFileAtomic(runsRoot *os.Root, srcRel, gzRel string, expected os.FileInfo) (int64, error) {
 	srcFile, err := openRootFileNoFollow(runsRoot, srcRel, os.O_RDONLY, 0)
 	if err != nil {
 		return 0, fmt.Errorf("open %s: %w", srcRel, err)
@@ -419,16 +511,14 @@ func compressLocalFileAtomic(runsRoot *os.Root, runsDir, srcRel, gzRel string, e
 		return 0, fmt.Errorf("file %s changed while opening", srcRel)
 	}
 
-	dirAbs := filepath.Join(runsDir, filepath.Dir(srcRel))
-	tmp, err := os.CreateTemp(dirAbs, ".qf-compress-*.tmp")
+	tmp, tmpRel, err := createRootTempFile(runsRoot, filepath.Dir(srcRel))
 	if err != nil {
-		return 0, fmt.Errorf("create temp file in %s: %w", dirAbs, err)
+		return 0, fmt.Errorf("create temp file in %s: %w", filepath.Dir(srcRel), err)
 	}
-	tmpPath := tmp.Name()
 	keepTmp := false
 	defer func() {
 		if !keepTmp {
-			_ = os.Remove(tmpPath)
+			_ = runsRoot.Remove(tmpRel)
 		}
 	}()
 	if err := tmp.Chmod(0o600); err != nil {
@@ -459,11 +549,10 @@ func compressLocalFileAtomic(runsRoot *os.Root, runsDir, srcRel, gzRel string, e
 		return 0, fmt.Errorf("close temp file: %w", err)
 	}
 	modTime := openedInfo.ModTime()
-	_ = os.Chtimes(tmpPath, modTime, modTime)
+	_ = runsRoot.Chtimes(tmpRel, modTime, modTime)
 
-	gzAbs := filepath.Join(runsDir, gzRel)
-	if err := os.Rename(tmpPath, gzAbs); err != nil {
-		return 0, fmt.Errorf("rename %s -> %s: %w", tmpPath, gzAbs, err)
+	if err := runsRoot.Rename(tmpRel, gzRel); err != nil {
+		return 0, fmt.Errorf("rename %s -> %s: %w", tmpRel, gzRel, err)
 	}
 	keepTmp = true
 

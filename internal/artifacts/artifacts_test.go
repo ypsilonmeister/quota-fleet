@@ -577,4 +577,214 @@ func TestRemoteActionScriptAndTildeHandling(t *testing.T) {
 	if err != nil || inv.TotalBytes != 4096 || inv.FileCount != 3 || inv.JobDirCount != 1 || inv.CompressedFileCount != 1 {
 		t.Fatalf("unexpected remote inventory: %+v err=%v", inv, err)
 	}
+	if strings.Contains(unescaped, "%!s(MISSING)") {
+		t.Fatalf("remote script contains format verb error")
+	}
+	for _, want := range []string{
+		`[ -e "$pd/agent.pid" ] || [ -L "$pd/agent.pid" ] || return 0`,
+		`elif [ -d "/proc/$p" ] || [ ! -r /proc/self/stat ]; then`,
+		`2>/dev/null < "/proc/$p/environ"`,
+		`2>/dev/null < "$p/environ"`,
+		`agent.retry-?*.log`,
+	} {
+		if !strings.Contains(unescaped, want) {
+			t.Errorf("remote script missing %q", want)
+		}
+	}
+}
+
+func TestScanRemoteInventoryRealShellNoDoubleCountAndEmptyRoot(t *testing.T) {
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "workdirs")
+	repo := filepath.Join(root, "repo")
+	outside := filepath.Join(tmp, "outside")
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	// 12 bytes regular file + 10 bytes valid retry gz + 8 bytes invalid empty-suffix retry gz.
+	writeFile(t, filepath.Join(repo, ".fleet", "runs", "1", "agent.log"), []byte("hello world\n"), now)
+	writeFile(t, filepath.Join(repo, ".fleet", "runs", "1", "agent.retry-1.log.gz"), []byte("0123456789"), now)
+	writeFile(t, filepath.Join(repo, ".fleet", "runs", "1", "agent.retry-.log.gz"), []byte("01234567"), now)
+	writeFile(t, filepath.Join(outside, ".fleet", "runs", "2", "agent.log.gz"), []byte("12345"), now)
+
+	tr := adapter.NewLocalTransport(adapter.LocalTransportOptions{})
+	host := config.HostConfig{Transport: "ssh", SSH: "u@h", OS: "linux", WorkdirRoot: root}
+
+	// Pass repo (already inside workdir_root) twice in extraWorkdirs plus trailing slash.
+	inv, err := scanRemoteInventory(context.Background(), tr, host, []string{repo, repo + "/", outside})
+	if err != nil {
+		t.Fatalf("scanRemoteInventory: %v", err)
+	}
+	// Expected: repo (12+10+8 = 30 bytes, 3 files, 1 job, 1 valid gz) + outside (5 bytes, 1 file, 1 job, 1 valid gz)
+	if inv.TotalBytes != 35 || inv.FileCount != 4 || inv.JobDirCount != 2 || inv.CompressedFileCount != 2 || inv.HostsScanned != 1 || inv.HostsSkipped != 0 {
+		t.Fatalf("scanRemoteInventory with overlap = %+v, want bytes=35 files=4 jobs=2 gz=2 scanned=1 skipped=0", inv)
+	}
+
+	// Empty workdir_root with explicit extraWorkdirs must still scan extraWorkdirs.
+	hostNoRoot := config.HostConfig{Transport: "ssh", SSH: "u@h", OS: "linux", WorkdirRoot: ""}
+	inv2, err := scanRemoteInventory(context.Background(), tr, hostNoRoot, []string{outside})
+	if err != nil {
+		t.Fatalf("scanRemoteInventory empty root: %v", err)
+	}
+	if inv2.TotalBytes != 5 || inv2.FileCount != 1 || inv2.JobDirCount != 1 || inv2.CompressedFileCount != 1 || inv2.HostsScanned != 1 || inv2.HostsSkipped != 0 {
+		t.Fatalf("scanRemoteInventory empty root = %+v, want bytes=5 files=1 jobs=1 gz=1 scanned=1 skipped=0", inv2)
+	}
+}
+
+func TestCompressSymlinkMixedNoPartialMutationLocalAndRemote(t *testing.T) {
+	dbPath, stateDir, _, wd, cfg, st := newTestFixture(t)
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-10 * 24 * time.Hour)
+
+	// Local: regular agent.log + symlink prompt.txt in same job dir -> must skip with zero mutations.
+	jobID := insertJobSQL(t, dbPath, "mixed-sym-local", "done", "local", wd, old)
+	attDir := filepath.Join(wd, ".fleet", "runs", strconv.FormatInt(jobID, 10), "attempts", "n-mix")
+	origLog := []byte("must remain uncompressed\n")
+	writeFile(t, filepath.Join(attDir, "agent.log"), origLog, old)
+	outsideFile := filepath.Join(t.TempDir(), "secret.txt")
+	writeFile(t, outsideFile, []byte("secret"), old)
+	if err := os.Symlink(outsideFile, filepath.Join(attDir, "prompt.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("revoked", filepath.Join(attDir, "owner")); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := RunSweep(context.Background(), SweepOptions{
+		Config:   cfg,
+		Store:    st,
+		StateDir: stateDir,
+		Mode:     config.ArtifactModeEnforce,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Result.SkippedJobs != 1 || rep.Result.CompressedFiles != 0 || rep.Jobs[0].Reason != "symlink" {
+		t.Fatalf("local mixed symlink rep = %+v jobs=%+v", rep.Result, rep.Jobs)
+	}
+	gotLog, err := os.ReadFile(filepath.Join(attDir, "agent.log"))
+	if err != nil || !bytes.Equal(gotLog, origLog) {
+		t.Fatalf("agent.log was mutated despite symlink skip: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(attDir, "agent.log.gz")); !os.IsNotExist(err) {
+		t.Fatalf("agent.log.gz must not be created when symlink present")
+	}
+
+	// Remote (real /bin/sh via LocalTransport): regular agent.log + symlink prompt.txt -> SKIP:symlink, agent.log untouched.
+	remBase := t.TempDir()
+	remAtt := filepath.Join(remBase, ".fleet", "runs", "77", "attempts", "n-rem")
+	writeFile(t, filepath.Join(remAtt, "agent.log"), origLog, old)
+	if err := os.Symlink(outsideFile, filepath.Join(remAtt, "prompt.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("revoked", filepath.Join(remAtt, "owner")); err != nil {
+		t.Fatal(err)
+	}
+	tr := adapter.NewLocalTransport(adapter.LocalTransportOptions{})
+	remTarget := JobTarget{
+		HostName: "remote",
+		Host:     config.HostConfig{Transport: "ssh", SSH: "u@h", OS: "linux"},
+		BaseDir:  remBase,
+	}
+	out := applyRemoteJobTarget(context.Background(), tr, remTarget, 77, ActionCompress, true, nil, nil)
+	if !out.Skipped || out.SkipReason != "symlink" || out.CompressedFiles != 0 {
+		t.Fatalf("remote mixed symlink outcome = %+v", out)
+	}
+	gotRemLog, err := os.ReadFile(filepath.Join(remAtt, "agent.log"))
+	if err != nil || !bytes.Equal(gotRemLog, origLog) {
+		t.Fatalf("remote agent.log was mutated despite symlink skip: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(remAtt, "agent.log.gz")); !os.IsNotExist(err) {
+		t.Fatalf("remote agent.log.gz must not be created when symlink present")
+	}
+}
+
+func TestRemoteRealShellDanglingPIDAndDeferredOwnerRevoke(t *testing.T) {
+	tr := adapter.NewLocalTransport(adapter.LocalTransportOptions{})
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	// 1. Dangling agent.pid symlink must fail closed with SKIP:process_check_failed.
+	base1 := t.TempDir()
+	jobDir1 := filepath.Join(base1, ".fleet", "runs", "101")
+	writeFile(t, filepath.Join(jobDir1, "agent.log"), []byte("data\n"), now)
+	if err := os.Symlink("/nonexistent/pid/target", filepath.Join(jobDir1, "agent.pid")); err != nil {
+		t.Fatal(err)
+	}
+	target1 := JobTarget{HostName: "remote", Host: config.HostConfig{Transport: "ssh", SSH: "u@h", OS: "linux"}, BaseDir: base1}
+	out1 := applyRemoteJobTarget(context.Background(), tr, target1, 101, ActionDelete, true, nil, nil)
+	if !out1.Skipped || out1.SkipReason != "process_check_failed" {
+		t.Fatalf("dangling agent.pid symlink outcome = %+v, want process_check_failed", out1)
+	}
+	if _, err := os.Stat(filepath.Join(jobDir1, "agent.log")); err != nil {
+		t.Fatalf("jobDir1 should remain untouched on dangling agent.pid symlink")
+	}
+
+	// 2. Ownerless attempt + unconfirmed sibling attempt -> skips with attempt_unconfirmed and creates NO owner symlink.
+	base2 := t.TempDir()
+	attA := filepath.Join(base2, ".fleet", "runs", "102", "attempts", "a-ownerless")
+	attB := filepath.Join(base2, ".fleet", "runs", "102", "attempts", "b-running")
+	writeFile(t, filepath.Join(attA, "agent.log"), []byte("a\n"), now)
+	writeFile(t, filepath.Join(attB, "agent.log"), []byte("b\n"), now)
+	if err := os.Symlink("run", filepath.Join(attB, "owner")); err != nil {
+		t.Fatal(err)
+	}
+	target2 := JobTarget{HostName: "remote", Host: config.HostConfig{Transport: "ssh", SSH: "u@h", OS: "linux"}, BaseDir: base2}
+	out2 := applyRemoteJobTarget(context.Background(), tr, target2, 102, ActionCompress, true, nil, nil)
+	if !out2.Skipped || out2.SkipReason != "attempt_unconfirmed" {
+		t.Fatalf("remote deferred owner revoke outcome = %+v, want attempt_unconfirmed", out2)
+	}
+	if _, err := os.Lstat(filepath.Join(attA, "owner")); !os.IsNotExist(err) {
+		t.Fatalf("owner symlink must NOT be created on skipped job")
+	}
+
+	// 3. Same deferred owner revoke guarantee on local path.
+	dbPath, stateDir, _, wd, cfg, st := newTestFixture(t)
+	old := now.Add(-10 * 24 * time.Hour)
+	jobID := insertJobSQL(t, dbPath, "local-deferred-owner", "done", "local", wd, old)
+	locAttA := filepath.Join(wd, ".fleet", "runs", strconv.FormatInt(jobID, 10), "attempts", "a-ownerless")
+	locAttB := filepath.Join(wd, ".fleet", "runs", strconv.FormatInt(jobID, 10), "attempts", "b-running")
+	writeFile(t, filepath.Join(locAttA, "agent.log"), []byte("a\n"), old)
+	writeFile(t, filepath.Join(locAttB, "agent.log"), []byte("b\n"), old)
+	if err := os.Symlink("run", filepath.Join(locAttB, "owner")); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := RunSweep(context.Background(), SweepOptions{
+		Config:   cfg,
+		Store:    st,
+		StateDir: stateDir,
+		Mode:     config.ArtifactModeEnforce,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Result.SkippedJobs != 1 || rep.Jobs[0].Reason != "attempt_unconfirmed" {
+		t.Fatalf("local deferred owner revoke rep = %+v jobs=%+v", rep.Result, rep.Jobs)
+	}
+	if _, err := os.Lstat(filepath.Join(locAttA, "owner")); !os.IsNotExist(err) {
+		t.Fatalf("local owner symlink must NOT be created on skipped job")
+	}
+
+	// 4. Real /bin/sh remote compress and delete end-to-end.
+	base3 := t.TempDir()
+	att3 := filepath.Join(base3, ".fleet", "runs", "103", "attempts", "n-ok")
+	writeFile(t, filepath.Join(att3, "agent.log"), bytes.Repeat([]byte("remote compress line\n"), 50), now)
+	if err := os.Symlink("revoked", filepath.Join(att3, "owner")); err != nil {
+		t.Fatal(err)
+	}
+	target3 := JobTarget{HostName: "remote", Host: config.HostConfig{Transport: "ssh", SSH: "u@h", OS: "linux"}, BaseDir: base3}
+	outC := applyRemoteJobTarget(context.Background(), tr, target3, 103, ActionCompress, true, nil, nil)
+	if outC.Err != nil || outC.Skipped || outC.CompressedFiles != 1 || outC.ReclaimedBytes <= 0 {
+		t.Fatalf("remote real compress outcome = %+v", outC)
+	}
+	if _, err := os.Stat(filepath.Join(att3, "agent.log.gz")); err != nil {
+		t.Fatalf("remote real compress missing agent.log.gz: %v", err)
+	}
+	outD := applyRemoteJobTarget(context.Background(), tr, target3, 103, ActionDelete, true, nil, nil)
+	if outD.Err != nil || outD.Skipped || !outD.Deleted || outD.ReclaimedBytes <= 0 {
+		t.Fatalf("remote real delete outcome = %+v", outD)
+	}
+	if _, err := os.Stat(filepath.Join(base3, ".fleet", "runs", "103")); !os.IsNotExist(err) {
+		t.Fatalf("remote real delete did not remove job dir")
+	}
 }

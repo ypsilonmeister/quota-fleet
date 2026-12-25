@@ -139,10 +139,8 @@ func RunSweep(ctx context.Context, opts SweepOptions) (SweepReport, error) {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		if strings.TrimSpace(j.Workdir) != "" {
-			addExtraWorkdir(j.Host, j.Workdir)
-		}
-		if targets, _ := ResolveJobTargets(opts.Config, j); len(targets) > 0 {
+		targets, skipReason := ResolveJobTargets(opts.Config, j)
+		if skipReason == "" {
 			for _, t := range targets {
 				addExtraWorkdir(t.HostName, t.BaseDir)
 			}
@@ -161,7 +159,6 @@ func RunSweep(ctx context.Context, opts SweepOptions) (SweepReport, error) {
 			continue
 		}
 
-		targets, skipReason := ResolveJobTargets(opts.Config, j)
 		if skipReason != "" {
 			report.Result.SkippedJobs++
 			report.Jobs = append(report.Jobs, JobOutcome{JobID: j.ID, Host: j.Host, Action: string(action), Outcome: "skipped", Reason: skipReason})
