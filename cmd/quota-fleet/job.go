@@ -20,6 +20,7 @@ import (
 
 	"github.com/ypsilonmeister/quota-fleet/internal/api"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/criteria"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -214,7 +215,8 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 	// the request_id as sent (review r2); a lookup error is reported, not skipped.
 	localCfg, _ := config.Load(cfgPath)
 	// docs/28: the same scan as POST /jobs, with the same resend rule.
-	if err := checkDirectSecrets(ctx, st, localCfg, params, stderr); err != nil {
+	withhold, err := checkDirectSecrets(ctx, st, localCfg, params, stderr)
+	if err != nil {
 		if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
 			if !errors.Is(gerr, store.ErrNotFound) {
 				err = gerr
@@ -229,6 +231,21 @@ func runJobCreate(args []string, stdout, stderr io.Writer) int {
 				err = gerr
 			}
 			fmt.Fprintf(stderr, "job create failed: %v\n", err)
+			return 1
+		}
+	}
+	// Issue #232: validate acceptance_criteria with the same grammar and resend rule as POST /jobs.
+	if err := criteria.Validate(params.AcceptanceCriteria); err != nil {
+		if _, gerr := st.GetJobByExactRequestID(ctx, requestID); gerr != nil {
+			msg := err.Error()
+			var se *criteria.SyntaxError
+			if withhold && errors.As(err, &se) {
+				msg = se.RedactedError()
+			}
+			if !errors.Is(gerr, store.ErrNotFound) {
+				msg = gerr.Error()
+			}
+			fmt.Fprintf(stderr, "job create failed: %s\n", msg)
 			return 1
 		}
 	}

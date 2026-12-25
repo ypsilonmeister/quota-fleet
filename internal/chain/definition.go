@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/changeguard"
+	"github.com/ypsilonmeister/quota-fleet/internal/criteria"
 	"github.com/ypsilonmeister/quota-fleet/internal/integration"
 	"github.com/ypsilonmeister/quota-fleet/internal/jsonsafe"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
@@ -44,6 +45,44 @@ const (
 
 // ErrInvalidDefinition marks a definition the server rejects with 400.
 var ErrInvalidDefinition = errors.New("invalid chain definition")
+
+// StepCriteriaError reports a malformed acceptance_criteria line in a named step template.
+type StepCriteriaError struct {
+	Step string
+	Err  *criteria.SyntaxError
+}
+
+func (e *StepCriteriaError) Error() string {
+	return fmt.Sprintf("%v: steps.%s.%s", ErrInvalidDefinition, e.Step, e.Err.Error())
+}
+
+// RedactedError formats the error without quoting the offending acceptance_criteria line.
+func (e *StepCriteriaError) RedactedError() string {
+	return fmt.Sprintf("%v: steps.%s.%s", ErrInvalidDefinition, e.Step, e.Err.RedactedError())
+}
+
+func (e *StepCriteriaError) Unwrap() []error {
+	return []error{ErrInvalidDefinition, e.Err}
+}
+
+// ValidateAcceptanceCriteria validates every job step template's raw acceptance_criteria
+// using the shared criteria grammar. Placeholders must already have been checked by Expand.
+func (d *Definition) ValidateAcceptanceCriteria() error {
+	for _, name := range d.JobSteps() {
+		t := d.Step(name)
+		if t == nil {
+			continue
+		}
+		if err := criteria.Validate(t.AcceptanceCriteria); err != nil {
+			var se *criteria.SyntaxError
+			if errors.As(err, &se) {
+				return &StepCriteriaError{Step: name, Err: se}
+			}
+			return fmt.Errorf("%w: steps.%s.%v", ErrInvalidDefinition, name, err)
+		}
+	}
+	return nil
+}
 
 // StepTemplate is what a user may write for one step. Everything else (request_id,
 // parent_id, draft, host/workdir, chain columns) is decided by the server; unknown keys

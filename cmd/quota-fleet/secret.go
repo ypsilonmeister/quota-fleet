@@ -69,10 +69,12 @@ func runSecret(args []string, stdout, stderr io.Writer) int {
 
 // checkDirectSecrets applies the registration scan to `job create --direct`, which does
 // not go through the API. Without a readable fleet.yaml the built-in rules apply.
-func checkDirectSecrets(ctx context.Context, st *store.Store, cfg *config.Config, params store.CreateJobParams, stderr io.Writer) error {
+// The returned withhold flag mirrors registrationScan.withhold: it is true unless the
+// scan ran cleanly with zero blocked and zero allowed findings.
+func checkDirectSecrets(ctx context.Context, st *store.Store, cfg *config.Config, params store.CreateJobParams, stderr io.Writer) (bool, error) {
 	mode := cfg.EffectiveSecretScanMode()
 	if mode == config.SecretScanOff {
-		return nil
+		return true, nil
 	}
 	res, err := func() (secretscan.Result, error) {
 		var res secretscan.Result
@@ -97,16 +99,17 @@ func checkDirectSecrets(ctx context.Context, st *store.Store, cfg *config.Config
 	if err != nil {
 		if mode == config.SecretScanDryRun {
 			fmt.Fprintln(stderr, "WARNING: secret scan (dry_run) could not run")
-			return nil
+			return true, nil
 		}
-		return err
+		return true, err
 	}
+	withhold := res.BlockedTotal > 0 || res.AllowedTotal > 0
 	if res.BlockedTotal == 0 {
-		return nil
+		return withhold, nil
 	}
 	if mode == config.SecretScanDryRun {
 		fmt.Fprintf(stderr, "WARNING: dry_run: %s\n", api.SecretRejectionMessage(res))
-		return nil
+		return true, nil
 	}
-	return errors.New(api.SecretRejectionMessage(res))
+	return true, errors.New(api.SecretRejectionMessage(res))
 }

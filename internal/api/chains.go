@@ -392,6 +392,16 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err := def.ValidateAcceptanceCriteria(); err != nil {
+		msg := err.Error()
+		var se *chain.StepCriteriaError
+		if scan.withhold && errors.As(err, &se) {
+			msg = se.RedactedError()
+		}
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+
 	if def.ChangeGuard != nil && store.WorkdirOSForHost(s.cfg, def.Workspace.Host) == store.WorkdirOSWindows {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: %s", chain.ErrInvalidDefinition, changeGuardWindowsMessage))
 		return
