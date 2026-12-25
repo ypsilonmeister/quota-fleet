@@ -97,7 +97,7 @@ var InspectColumns = map[string]map[string]string{
 		"notes":  "stop_detail",
 		"parsed": "definition_json",
 		"match":  "workspace_key state_target_key",
-		"never":  "owner publish_repo_id resume_request_hash",
+		"never":  "owner publish_repo_id resume_request_hash selection_json",
 	}),
 	// Declared paths and repository names are not collected.
 	"chain_predicted_paths": columnClasses(map[string]string{"never": "run_id seq source status reason paths_json captured_at"}),
@@ -203,7 +203,10 @@ var InspectColumns = map[string]map[string]string{
 		"claim_token code reason generation failures observed_at next_attempt_at waiting_since waiting_generation " +
 		"checking_since reported_key"}),
 	"job_precondition_evidence": columnClasses(map[string]string{"never": "job_id generation evidence_json"}),
-	"job_change_guards":         columnClasses(map[string]string{"never": "job_id guard_json base_sha repo_root recorded_at"}),
+	"usage_stats": columnClasses(map[string]string{"never": "pool agent model effort step_kind solo_weekly_n solo_weekly_median " +
+		"solo_weekly_max solo_short_n solo_short_median solo_short_max all_weekly_n all_weekly_median all_weekly_max " +
+		"all_short_n all_short_median all_short_max granularity computed_at"}),
+	"job_change_guards": columnClasses(map[string]string{"never": "job_id guard_json base_sha repo_root recorded_at"}),
 	"chain_change_bases": columnClasses(map[string]string{"never": "run_id base_sha repo_root source_job_id " +
 		"inherited_from_run_id recorded_at"}),
 	"pr_outcomes": columnClasses(map[string]string{

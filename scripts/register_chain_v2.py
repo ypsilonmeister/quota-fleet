@@ -44,7 +44,7 @@ def main():
     parser.add_argument("--trial", required=True, type=int)
     parser.add_argument("--max-rounds", type=int, default=3)
     parser.add_argument("--step-settings", required=True, type=Path,
-                        help="JSON object keyed by job step, with agent and optional model, effort, or acceptance_criteria; "
+                        help="JSON object keyed by job step, with optional agent, model, effort, weight, or acceptance_criteria; "
                              "review and design_review also take a boolean fresh_session")
     parser.add_argument("--url", help="quota-fleet API URL")
     parser.add_argument("--state-checks", action="store_true", help="verify the GitHub PR and branch at job completion")
@@ -139,13 +139,17 @@ def main():
             if not isinstance(fresh_session, bool):
                 parser.error(f"{name} fresh_session must be true or false")
         if (not isinstance(config, dict)
-                or config.keys() - {"agent", "model", "effort", "acceptance_criteria"}
-                or any(not isinstance(value, str) for value in config.values())
-                or not config.get("agent", "").strip()):
-            parser.error(f"{name} needs an agent and optional model, effort, or acceptance_criteria strings")
+                or config.keys() - {"agent", "model", "effort", "weight", "acceptance_criteria"}
+                or any(not isinstance(value, str) for value in config.values())):
+            parser.error(f"{name} takes optional agent, model, effort, weight, or acceptance_criteria strings")
         step["instructions"] = f"Issue: {args.issue}\n" + step["instructions"].replace("$repo", repo)
         step["acceptance_criteria"] = step["acceptance_criteria"].replace("$issue", args.issue)
-        step["agent"] = config["agent"]
+        # Without an agent the server chooses the model (chains.model_selection, docs/28).
+        step.pop("agent", None)
+        if config.get("agent", "").strip():
+            step["agent"] = config["agent"]
+        if config.get("weight"):
+            step["weight"] = config["weight"]
         if fresh_session:
             step["fresh_session"] = True
         if config.get("model"):

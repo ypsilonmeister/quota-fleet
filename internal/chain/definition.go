@@ -109,6 +109,10 @@ type StepTemplate struct {
 	OnRateLimit string `json:"on_rate_limit,omitempty"`
 	// StateChecks are GitHub state conditions of the step's job (docs/25).
 	StateChecks statecheck.List `json:"state_checks,omitempty"`
+	// Weight is how heavy a v2 job step is: light, heavy, or standard (omitted).
+	Weight string `json:"weight,omitempty"`
+	// Selection is the model selection reason of an effective definition; never stored.
+	Selection string `json:"-"`
 	// Preconditions are judged right before the step's job is launched (docs/28).
 	Preconditions statecheck.Preconditions `json:"preconditions,omitempty"`
 }
@@ -283,6 +287,16 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 				// The struct decoder accepts null for a bool, so check the raw value.
 				if s := string(bytes.TrimSpace(v)); s != "true" && s != "false" {
 					return nil, fmt.Errorf("%w: steps.%s.fresh_session must be a boolean", ErrInvalidDefinition, name)
+				}
+			}
+			if strings.EqualFold(k, "weight") {
+				var w string
+				if d.Version != 2 || publish {
+					return nil, fmt.Errorf("%w: weight is only allowed on v2 job steps", ErrInvalidDefinition)
+				}
+				if string(bytes.TrimSpace(v)) == "null" || json.Unmarshal(v, &w) != nil ||
+					(w != "" && w != WeightLight && w != WeightStandard && w != WeightHeavy) {
+					return nil, fmt.Errorf("%w: steps.%s.weight must be light, standard or heavy", ErrInvalidDefinition, name)
 				}
 			}
 			if !publish && strings.EqualFold(k, "require_body_head") {
@@ -508,11 +522,21 @@ func (d *Definition) normalize(maxRoundsCap int, internal ...bool) error {
 		if t.Title == "" {
 			return fmt.Errorf("%w: steps.%s.title must not be empty", ErrInvalidDefinition, name)
 		}
-		if t.Agent == "" {
-			return fmt.Errorf("%w: steps.%s.agent is required in C1", ErrInvalidDefinition, name)
+		if t.Weight == WeightStandard {
+			t.Weight = ""
 		}
-		if err := store.ValidateEffort(t.Agent, t.Effort); err != nil {
-			return fmt.Errorf("%w: steps.%s.effort: %v", ErrInvalidDefinition, name, err)
+		switch {
+		case t.Agent == "" && d.Version != 2:
+			return fmt.Errorf("%w: steps.%s.agent is required in C1", ErrInvalidDefinition, name)
+		case t.Agent == "":
+			// The agent may be chosen at registration (docs/28); the pair is checked then.
+			if t.Effort != "" && !slices.Contains(store.ValidEfforts, t.Effort) {
+				return fmt.Errorf("%w: steps.%s.effort: unknown effort %q", ErrInvalidDefinition, name, t.Effort)
+			}
+		default:
+			if err := store.ValidateEffort(t.Agent, t.Effort); err != nil {
+				return fmt.Errorf("%w: steps.%s.effort: %v", ErrInvalidDefinition, name, err)
+			}
 		}
 		if strings.TrimSpace(t.Instructions) == "" {
 			return fmt.Errorf("%w: steps.%s.instructions must not be empty", ErrInvalidDefinition, name)

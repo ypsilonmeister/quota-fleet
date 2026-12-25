@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/ypsilonmeister/quota-fleet/internal/chainselect"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
@@ -82,6 +83,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet inspect <id> [--bundle] [--include CLASS] [--confirm DIGEST] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job <create|list|get|cancel|requeue> [options]")
 	fmt.Fprintln(w, "  quota-fleet gate <check|decisions|held|release> [options]")
+	fmt.Fprintln(w, "  quota-fleet usage stats [options]")
 	fmt.Fprintln(w, "  quota-fleet usage validate [options]")
 	fmt.Fprintln(w, "  quota-fleet projects [--json] [--url URL]")
 	fmt.Fprintln(w, "  quota-fleet agents [check|events] [options]")
@@ -122,6 +124,11 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
+		fmt.Fprintf(stderr, "config check failed: %v\n", err)
+		return 1
+	}
+
+	if err := chainselect.ValidateConfig(cfg); err != nil {
 		fmt.Fprintf(stderr, "config check failed: %v\n", err)
 		return 1
 	}

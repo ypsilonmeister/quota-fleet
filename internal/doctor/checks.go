@@ -21,6 +21,7 @@ import (
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/agentver"
+	"github.com/ypsilonmeister/quota-fleet/internal/chainselect"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/push"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
@@ -308,7 +309,7 @@ func checkConfig(cfgPath string, redactor *Redactor, getenv func(string) string)
 	// Register all known secrets immediately after parsing.
 	redactor.AddConfig(cfg, getenv)
 
-	if err := cfg.Validate(); err != nil {
+	if err := errors.Join(cfg.Validate(), chainselect.ValidateConfig(cfg)); err != nil {
 		// §4.2 / §5.1: NEVER output cfg.Validate() raw error string or input fragments.
 		errCount := countJoinedErrors(err)
 		checks = append(checks, Check{

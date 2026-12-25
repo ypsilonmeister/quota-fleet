@@ -20,6 +20,8 @@ func runUsage(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "validate":
 		return runUsageValidate(args[1:], stdout, stderr)
+	case "stats":
+		return runUsageStats(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printUsageCmdHelp(stdout)
 		return 0
@@ -32,6 +34,7 @@ func runUsage(args []string, stdout, stderr io.Writer) int {
 
 func printUsageCmdHelp(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
+	fmt.Fprintln(w, "  quota-fleet usage stats [--config fleet.yaml] [--json] [--overlap claimed-completed] [--until RFC3339]")
 	fmt.Fprintln(w, "  quota-fleet usage validate [--file path/to/usage.json] [--config fleet.yaml] [--format legacy|v1] [--stale-after 45m] [--ignore-stale] [--check-deploy] [--reject-older-than path/to/existing.json] [--now RFC3339] [--json]")
 }
 

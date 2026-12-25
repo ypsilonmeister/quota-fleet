@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
+	"github.com/ypsilonmeister/quota-fleet/internal/chainselect"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -195,6 +196,8 @@ type ChainDetailResponse struct {
 	ResumeProvenance *store.ChainResumeProvenance `json:"resume_provenance,omitempty"`
 	// ResumedByRunIDs lists the runs created from this run by a resume.
 	ResumedByRunIDs []string `json:"resumed_by_run_ids,omitempty"`
+	// ModelSelection is set when the server chose any step's model (docs/28).
+	ModelSelection *chain.ModelSelection `json:"model_selection,omitempty"`
 	// PROutcome is the last observed state of the run's pull request (docs/29).
 	PROutcome *PROutcomeDTO `json:"pr_outcome,omitempty"`
 	// Approvals is the history of human approvals of this run.
@@ -369,6 +372,14 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	apply := def.Version == 2 && s.modelSelection().Apply()
+	if !apply {
+		if err := def.CheckAgentsPresent(); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
 	// Before GitHub, a hold or a run: a secret is rejected (docs/28).
 	if scan.blocked {
 		scan.reject()
@@ -407,12 +418,42 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// effective has the blanks filled; definition_json and its hash keep the request.
+	effective, selectionJSON := def, ""
+	if apply {
+		selection, err := s.selectChainModels(ctx, def)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, chainselect.ErrNoCandidate) {
+				status = http.StatusBadRequest
+			}
+			writeError(w, status, err.Error())
+			return
+		}
+		if selection.HasAuto() {
+			effective = chain.ApplySelection(def, selection)
+			raw, err := json.Marshal(selection)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			selectionJSON = string(raw)
+		}
+		for _, name := range effective.JobSteps() {
+			t := effective.Step(name)
+			if err := store.ValidateEffort(t.Agent, t.Effort); err != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: steps.%s.effort: %v", chain.ErrInvalidDefinition, name, err))
+				return
+			}
+		}
+	}
+
 	if def.Project != "" && !s.store.ProjectAllowed(def.Project) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: unknown project %q (declare it in projects)", chain.ErrInvalidDefinition, def.Project))
 		return
 	}
 
-	if status, err := s.checkChainEffort(ctx, def); err != nil {
+	if status, err := s.checkChainEffort(ctx, effective); err != nil {
 		writeError(w, status, err.Error())
 		return
 	}
@@ -455,7 +496,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		in.Workspace = &ws
 		workspaceKey = store.ChainWorkspaceKey(ws.Host, ws.Workdir)
 	}
-	first, reject, err := chain.PlanStep(ctx, scan.admission(s.adm), def, in)
+	first, reject, err := chain.PlanStep(ctx, scan.admission(s.adm), effective, in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -472,6 +513,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		DefinitionJSON:    defJSON,
 		DefinitionHash:    defHash,
 		DefinitionVersion: def.EffectiveVersion(),
+		SelectionJSON:     selectionJSON,
 		PublishRepoID:     repoID,
 		WorkspaceKey:      workspaceKey,
 		Worktree:          alloc,
@@ -573,6 +615,10 @@ func (s *Server) writeChainDetail(w http.ResponseWriter, r *http.Request, runID 
 		out.Run.Worktree = &WorktreeRefDTO{ID: a.ID, Path: a.Path, Branch: a.Branch, State: a.State}
 	}
 	out.Run.ChainDecisionStatus = outcome.ChainDecisionStatus
+	if out.ModelSelection, err = chain.DecodeSelection(run.SelectionJSON); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	approvals, err := s.store.ListChainApprovals(ctx, run.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read approvals")

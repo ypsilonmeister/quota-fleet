@@ -139,18 +139,20 @@ type ChainRun struct {
 	DefinitionJSON     string
 	DefinitionHash     string
 	DefinitionVersion  int
-	Status             ChainRunStatus
-	CurrentSeq         int
-	Revision           int
-	Round              int
-	MaxRounds          int
-	MaxSteps           int
-	StopReason         string
-	StopDetail         string
-	NextCheckAt        *time.Time
-	CheckFailures      int
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	// SelectionJSON is the model selection made at registration (docs/28), or "".
+	SelectionJSON string
+	Status        ChainRunStatus
+	CurrentSeq    int
+	Revision      int
+	Round         int
+	MaxRounds     int
+	MaxSteps      int
+	StopReason    string
+	StopDetail    string
+	NextCheckAt   *time.Time
+	CheckFailures int
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // ChainStep is a row of chain_steps.
@@ -508,6 +510,7 @@ type CreateChainRunParams struct {
 	DefinitionJSON    string
 	DefinitionHash    string
 	DefinitionVersion int
+	SelectionJSON     string
 	MaxRounds         int
 	MaxSteps          int
 	// RunID, when set, is used as the run ID (the first step's payload may embed it).
