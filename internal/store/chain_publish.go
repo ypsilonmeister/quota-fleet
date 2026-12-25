@@ -365,3 +365,22 @@ func (s *Store) FinishChainPublish(ctx context.Context, p *ChainPublishClaim, re
 		return insertChainNotificationTx(ctx, c, r.ID, r.Revision+1, ChainNotifyCompleted, buildChainPayload(snap, ChainRunCompleted, "", detail), now)
 	})
 }
+
+func init() {
+	registerInspectColumns("chain_publish", map[string]string{
+		"default": "run_id seq repo pr review_seq verdict_hash expected_sha state started_at deadline finished_at " +
+			"observed_sha observed_draft reason require_body_head",
+		"notes": "detail observed_body_head",
+		"never": "repo_id pr_node attempt_id",
+	})
+	registerInspectColumns("chain_publish_targets", map[string]string{
+		"default": "run_id seq job_id status pr raw_sha256",
+	})
+	registerInspectColumns("chain_runs", map[string]string{
+		"never": "publish_repo_id",
+	})
+	registerInspectColumns("chain_artifacts", map[string]string{
+		"default": "repo pr",
+		"parsed":  "unresolved_findings_json",
+	})
+}

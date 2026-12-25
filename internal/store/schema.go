@@ -348,3 +348,101 @@ CREATE TABLE IF NOT EXISTS launch_attempts (
 );
 CREATE INDEX IF NOT EXISTS idx_launch_attempts_job_created ON launch_attempts(job_id, created_at);
 `
+
+func init() {
+	registerInspectColumns("jobs", map[string]string{
+		"default": "id status agent host parent_id attempts claimed_at completed_at delivered_at created_at updated_at " +
+			"model launched_model pool alt_pools selected_agent selected_model selected_pool selection_reason selection_mode " +
+			"effort session_source session_fallback rate_limit_retries retry_after on_rate_limit",
+		"prompt":     "request_id title target_ref instructions acceptance_criteria",
+		"evaluation": "result_text last_error",
+		"parsed":     "usage_start usage_end",
+		"match":      "claimed_by session_id workdir worktree_spec session_account session_endpoint",
+		"never":      "created_by admission_request",
+	})
+	registerInspectColumns("held_jobs", map[string]string{
+		"default": "id status pool alt_pools released_job_id released_pool released_at cancelled_at created_at updated_at " +
+			"error_count version",
+		"prompt": "request_id",
+		"notes":  "reason last_error cancel_reason",
+		"parsed": "payload_json snapshot_summary",
+	})
+	registerInspectColumns("gate_decisions", map[string]string{
+		"default": "id job_id held_id held mode requested_pool alt_pools decision blocked_by selected_pool bypassed measured_at decided_at",
+		"notes":   "reason",
+	})
+	registerInspectColumns("job_agent_changes", map[string]string{
+		"default": "id created_at target_type held_id job_id chain_run_id chain_seq from_agent from_model from_pool " +
+			"from_alt_pools from_effort to_agent to_model to_pool to_alt_pools to_effort",
+		"notes": "reason",
+		"never": "actor request_id",
+	})
+	registerInspectColumns("launch_attempts", map[string]string{
+		"default": "job_id nonce created_at planned_mode planned_model pinned fallback_model fallback_pinned session_policy " +
+			"capture_method fenced observed_mode rejected_log outcome",
+		"notes": "revoke_error",
+		"match": "resume_session_id session_id endpoint_fp account_fp expected_account binding_json attempt_dir capture_target",
+	})
+	registerInspectColumns("host_gate_attempts", map[string]string{
+		"default": "job_id phase tracked unknown",
+		"match":   "token",
+		"never":   "reconciled_epoch",
+	})
+	registerInspectColumns("host_gate_preparations", map[string]string{
+		"default": "job_id failures repair retry_at reason",
+	})
+	registerInspectColumns("signal_outbox", map[string]string{
+		"default": "id job_id src event created_at dispatched_at",
+		"never":   "event_id env hop",
+	})
+	registerInspectColumns("pool_cooldowns", map[string]string{
+		"default": "pool active_until triggered_at consecutive_hits last_job_id last_agent cleared_at updated_at",
+		"notes":   "last_pattern cleared_reason",
+	})
+	registerInspectColumns("usage_snapshot_history", map[string]string{
+		"never": "id first_seen_at last_seen_at poll_seconds format status error_code content_hash snapshot_json",
+	})
+	registerInspectColumns("cooldown_events", map[string]string{
+		"never": "id pool event at active_until triggered_at consecutive_hits job_id reason_code",
+	})
+	registerInspectColumns("decision_log", map[string]string{
+		"default": "id created_at job_id review_job_id verdict score model",
+	})
+	registerInspectColumns("workspace_holds", map[string]string{
+		"default": "job_id acquired_at",
+		"match":   "claim_token workdir branch hold_id",
+		"never":   "host",
+	})
+	registerInspectColumns("leases", map[string]string{
+		"default": "job_id expires_at created_at updated_at",
+		"match":   "claim_token holder",
+	})
+	registerInspectColumns("meta", map[string]string{
+		"match": "key value",
+		"never": "updated_at",
+	})
+	registerInspectColumns("host_gate", map[string]string{
+		"never": "host connection generation paused_at observed_at responded diagnostic successes failures incident_at unknown isolated isolation_epoch backoff_at backoff_until",
+	})
+	registerInspectColumns("agent_models", map[string]string{
+		"never": "host agent models_json source status error_detail checked_at updated_at",
+	})
+	registerInspectColumns("agent_versions", map[string]string{
+		"never": "host agent version_raw version status error_detail checked_at",
+	})
+	registerInspectColumns("agent_version_events", map[string]string{
+		"never": "id event_type agent host old_version new_version detail manual_update created_at",
+	})
+	registerInspectColumns("burndown_history", map[string]string{
+		"never": "id pool window_key fired_at job_id note",
+	})
+	registerInspectColumns("reconciler_dedup", map[string]string{
+		"never": "dedup_key first_seen_at last_reported_at count",
+	})
+	registerInspectColumns("push_subscriptions", map[string]string{
+		"never": "endpoint p256dh auth created_at user_agent token_id",
+	})
+	registerInspectColumns("push_deleted_endpoints", map[string]string{
+		"never": "endpoint_hash deleted_at",
+	})
+}

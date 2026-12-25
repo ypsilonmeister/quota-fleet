@@ -553,3 +553,12 @@ func verifyStepPreconditions(snap *ChainSnapshot, step string, p CreateJobParams
 	}
 	return nil
 }
+
+func init() {
+	registerInspectColumns("job_preconditions", map[string]string{
+		"never": "job_id checks_json registrant uses_github state claim_token code reason generation failures observed_at next_attempt_at waiting_since waiting_generation checking_since reported_key",
+	})
+	registerInspectColumns("job_precondition_evidence", map[string]string{
+		"never": "job_id generation evidence_json",
+	})
+}

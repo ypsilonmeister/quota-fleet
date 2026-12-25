@@ -471,3 +471,20 @@ func chainNonConvergence(ctx context.Context, q queryRower, snap *ChainSnapshot)
 	}
 	return out, nil
 }
+
+func init() {
+	// finding_ids_json holds validated IDs only (r<round>-<number>).
+	registerInspectColumns("chain_artifacts", map[string]string{
+		"default": "finding_ids_json",
+	})
+	registerInspectColumns("chain_fix_trees", map[string]string{
+		"default": "run_id seq job_id state result kind generation confirm_sha confirmed head_sha tree_sha ref_sha " +
+			"pr_head_sha matched_run_id matched_seq matched_commit done_seen_at attempts next_attempt_at finalized_at",
+		"notes": "detail",
+	})
+	// The evidence quotes review findings.
+	registerInspectColumns("chain_convergence_checks", map[string]string{
+		"default":    "run_id seq rule mode result action observed threshold created_at",
+		"evaluation": "evidence_json",
+	})
+}

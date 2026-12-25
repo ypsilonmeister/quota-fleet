@@ -267,3 +267,15 @@ func (s *Store) FailChangeGuard(ctx context.Context, jobID int64, claimToken, re
 	}
 	return out, nil
 }
+
+func init() {
+	registerInspectColumns("job_change_guards", map[string]string{
+		"never": "job_id guard_json base_sha repo_root recorded_at",
+	})
+	registerInspectColumns("chain_change_bases", map[string]string{
+		"never": "run_id base_sha repo_root source_job_id inherited_from_run_id recorded_at",
+	})
+	registerInspectColumns("change_guard_results", map[string]string{
+		"never": "job_id claim_token passed evidence_json checked_at",
+	})
+}

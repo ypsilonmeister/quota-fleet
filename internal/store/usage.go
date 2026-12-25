@@ -238,3 +238,9 @@ func sameResetTimestamp(a, b string) bool {
 	}
 	return a == b
 }
+
+func init() {
+	registerInspectColumns("usage_intervals", map[string]string{
+		"never": "job_id claim_nonce pool started_at ended_at",
+	})
+}

@@ -248,3 +248,10 @@ func budgetSample(raw string) *quota.UsageSample {
 	}
 	return out
 }
+
+func init() {
+	// jobs.project is also migrated here, but registered once in scheduling.go to avoid duplication.
+	registerInspectColumns("usage_intervals", map[string]string{
+		"never": "project start_json end_json",
+	})
+}

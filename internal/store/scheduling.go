@@ -287,3 +287,18 @@ func ensureSchedulingSchema(ctx context.Context, db *sql.DB) error {
 	_, err := db.ExecContext(ctx, schedulingSchemaSQL)
 	return err
 }
+
+func init() {
+	registerInspectColumns("schedule_decisions", map[string]string{
+		"default": "id decided_at kind job_id project priority effective_priority waited_ms project_used project_limit " +
+			"fifo_job_id limit_job_id shadow_job_id strict_job_id pool held_id fifo_held_id shadow_held_id strict_held_id " +
+			"limits_mode priority_mode",
+		"never": "traces_json",
+	})
+	// jobs.project is classified as "default" per docs/29-project-scheduling.md:71 and
+	// internal/inspect/sections.go:208 (matching schedule_decisions.project). project_budget.go
+	// also runs ALTER TABLE jobs ADD COLUMN project, so it is registered once here.
+	registerInspectColumns("jobs", map[string]string{
+		"default": "project priority",
+	})
+}

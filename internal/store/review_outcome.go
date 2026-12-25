@@ -328,3 +328,13 @@ func (s *Store) ReviewOutcomeInputs(ctx context.Context) ([]reviewoutcome.Review
 	}
 	return reviews, decisions, nil
 }
+
+func init() {
+	registerInspectColumns("pr_outcomes", map[string]string{
+		"default": "pr repo state head_sha decided_at observed_at next_check_at failures last_error",
+		"never":   "repo_id",
+	})
+	registerInspectColumns("review_outcome_changes", map[string]string{
+		"default": "job_id change_after",
+	})
+}

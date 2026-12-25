@@ -798,3 +798,19 @@ func (s *Store) ChainWorktree(ctx context.Context, run *ChainRun) (*WorktreeAllo
 	}
 	return s.GetWorktree(ctx, run.WorktreeAllocationID)
 }
+
+func init() {
+	// Paths, the repository and the endpoint of managed worktrees are not collected.
+	registerInspectColumns("worktree_allocations", map[string]string{
+		"never": "id host endpoint_json root path repo_path branch base_ref base_sha state removing_from prepare_started_at generation attention last_check archive_path created_at updated_at removed_at",
+	})
+	registerInspectColumns("jobs", map[string]string{
+		"default": "worktree_allocation_id",
+	})
+	registerInspectColumns("held_jobs", map[string]string{
+		"default": "worktree_allocation_id",
+	})
+	registerInspectColumns("chain_runs", map[string]string{
+		"default": "worktree_allocation_id",
+	})
+}
