@@ -21,6 +21,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/agentver"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/criteria"
 	"github.com/ypsilonmeister/quota-fleet/internal/jsonsafe"
 	"github.com/ypsilonmeister/quota-fleet/internal/push"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
@@ -718,6 +719,19 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	// resend after the project was removed from fleet.yaml keeps its result.
 	if werr == nil && explicitProject && !s.store.ProjectAllowed(admReq.Params.Project) {
 		werr = fmt.Errorf("%w: unknown project %q (declare it in projects)", store.ErrInvalidInput, admReq.Params.Project)
+	}
+	// Issue #232: validate acceptance_criteria before Selector and Gate, sharing the
+	// evaluator's grammar and withholding raw text whenever secret scanning did not
+	// complete cleanly with zero findings.
+	if werr == nil {
+		if cerr := criteria.Validate(admReq.Params.AcceptanceCriteria); cerr != nil {
+			msg := cerr.Error()
+			var se *criteria.SyntaxError
+			if scan.withhold && errors.As(cerr, &se) {
+				msg = se.RedactedError()
+			}
+			werr = fmt.Errorf("%w: %s", store.ErrInvalidInput, msg)
+		}
 	}
 	// A deferred secret rejection stays: it is not to be replaced by this error.
 	if werr != nil && deferred == nil {
