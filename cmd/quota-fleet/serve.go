@@ -66,10 +66,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		listen = cfg.API.ListenAddr()
 	}
 
-	stateDir := cfg.StateDir
-	if stateDir == "" {
-		stateDir = filepath.Dir(dbPath)
-	}
+	stateDir := config.EffectiveArtifactStateDir(cfg, dbPath)
 	deliveriesDir := cfg.Runtime.EffectiveDeliveriesDir(stateDir)
 
 	var execAdapter adapter.Adapter
@@ -416,6 +413,18 @@ func printServeBanner(w io.Writer, logger *log.Logger, cfg *config.Config, liste
 	fmt.Fprintf(w, "  api_auth:  %s\n", apiAuthSummary)
 	fmt.Fprintf(w, "  agents_check: %s\n", agentsCheckSummary)
 	fmt.Fprintf(w, "  models_check: %s\n", modelsCheckSummary)
+	artifactsMode := cfg.Artifacts.EffectiveMode()
+	if artifactsMode == config.ArtifactModeOff {
+		fmt.Fprintf(w, "  artifacts: off\n")
+	} else {
+		fmt.Fprintf(w, "  artifacts: %s (compress_after=%s, keep_completed=%s, keep_failed=%s, sweep_interval=%s)\n",
+			artifactsMode,
+			cfg.Artifacts.EffectiveCompressAfter(),
+			cfg.Artifacts.EffectiveKeepCompleted(),
+			cfg.Artifacts.EffectiveKeepFailed(),
+			cfg.Artifacts.EffectiveSweepInterval(),
+		)
+	}
 	fmt.Fprintf(w, "  ui_url:    %s\n", formatPlannedUIURL(listen))
 	if cfg.API.WebPush {
 		fmt.Fprintf(w, "  web_push:  enabled\n")

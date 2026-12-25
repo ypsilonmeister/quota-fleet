@@ -138,6 +138,7 @@ type Config struct {
 	Scheduling          SchedulingConfig       `yaml:"scheduling"`
 	SecretScan          SecretScanConfig       `yaml:"secret_scan"`
 	Worktrees           WorktreesConfig        `yaml:"worktrees"`
+	Artifacts           ArtifactsConfig        `yaml:"artifacts"`
 	// Projects are the names quota consumption can be attributed to (docs/29).
 	Projects map[string]ProjectConfig `yaml:"projects"`
 }
@@ -910,6 +911,9 @@ func (c *Config) Validate() error {
 	}
 
 	if err := c.Worktrees.validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.Artifacts.validate(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := c.validateCooldown(); err != nil {

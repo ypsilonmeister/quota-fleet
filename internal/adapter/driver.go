@@ -1302,6 +1302,12 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// ShellPath quotes a remote POSIX filesystem path while allowing a leading `~/` to expand
+// via `$HOME` on the target host.
+func ShellPath(p string) string {
+	return shellPath(p)
+}
+
 // shellPath quotes a remote POSIX filesystem path while allowing a leading `~/` to expand
 // via `$HOME` on the target host.
 func shellPath(p string) string {

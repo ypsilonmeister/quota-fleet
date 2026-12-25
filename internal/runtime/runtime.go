@@ -79,6 +79,8 @@ type Runtime struct {
 	Integration *IntegrationQueue
 	// Worktrees is nil when the adapter cannot reach workers (docs/28).
 	Worktrees *WorktreeJanitor
+	// Artifacts is nil when the adapter does not expose a Transport.
+	Artifacts *ArtifactJanitor
 
 	hostChecker *hostChecker
 	recorder    *snapshotRecorder
@@ -315,10 +317,16 @@ func New(opts Options) (*Runtime, error) {
 		janitor = NewWorktreeJanitor(opts.Store, cleaner, opts.Config, notifier, logger)
 	}
 
+	var artifactJanitor *ArtifactJanitor
+	if tp, ok := opts.Adapter.(adapter.ArtifactTransportProvider); ok {
+		artifactJanitor = NewArtifactJanitor(opts.Store, tp.Transport(), opts.Config, opts.StateDir, opts.Now, logger)
+	}
+
 	return &Runtime{
 		recorder:     recorder,
 		Integration:  integrationQueue,
 		Worktrees:    janitor,
+		Artifacts:    artifactJanitor,
 		hostChecker:  checker,
 		Dispatcher:   dispatcher,
 		Launcher:     launcher,
@@ -386,6 +394,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 			name string
 			fn   func(context.Context) error
 		}{"worktree-janitor", r.Worktrees.Run})
+	}
+	if r.Artifacts != nil && r.Artifacts.Enabled() {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"artifact-janitor", r.Artifacts.Run})
 	}
 	if r.GateChecker != nil && r.GateChecker.Enabled() {
 		components = append(components, struct {

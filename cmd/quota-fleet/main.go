@@ -35,6 +35,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStatus(args[1:], stdout, stderr)
 	case "backup":
 		return runBackup(args[1:], stdout, stderr)
+	case "artifacts":
+		return runArtifacts(args[1:], stdout, stderr)
 	case "inspect":
 		return runInspect(args[1:], stdout, stderr)
 	case "serve":
@@ -79,6 +81,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  quota-fleet init [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet serve [--config fleet.yaml] [--db path/to/fleet.db] [--listen 127.0.0.1:8737]")
 	fmt.Fprintln(w, "  quota-fleet backup [--config fleet.yaml] [--db PATH] [--keep N]")
+	fmt.Fprintln(w, "  quota-fleet artifacts prune [--config fleet.yaml] [--db PATH] [--dry-run] [--json]")
 	fmt.Fprintln(w, "  quota-fleet inspect <id> [--bundle] [--include CLASS] [--confirm DIGEST] [--config fleet.yaml]")
 	fmt.Fprintln(w, "  quota-fleet job <create|list|get|cancel|requeue> [options]")
 	fmt.Fprintln(w, "  quota-fleet gate <check|decisions|held|release> [options]")

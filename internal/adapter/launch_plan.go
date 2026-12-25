@@ -3,11 +3,19 @@ package adapter
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
+)
+
+var (
+	// ErrBindingInvalid indicates a malformed or incomplete launch_attempts.binding_json payload.
+	ErrBindingInvalid = errors.New("adapter: launch binding is invalid")
+	// ErrEndpointChanged indicates that a launch attempt's recorded endpoint differs from host or endpointFP.
+	ErrEndpointChanged = errors.New("adapter: launch binding endpoint changed")
 )
 
 // LaunchPlan is everything one attempt is going to run, decided once before the launch
@@ -104,6 +112,50 @@ func bindPlan(plan *LaunchPlan, host config.HostConfig, workdir, runDir string) 
 func endpointFingerprint(host config.HostConfig, workdir string) string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{host.Transport, host.SSH, host.OS, workdir}, "|")))
 	return fmt.Sprintf("%x", sum[:16])
+}
+
+// VerifyLaunchBinding validates bindingJSON against endpointFP (when non-empty) and host's
+// current endpoint (transport, ssh, os). It returns the bound workdir on success.
+func VerifyLaunchBinding(host config.HostConfig, bindingJSON, endpointFP string) (string, error) {
+	if strings.TrimSpace(bindingJSON) == "" {
+		return "", ErrBindingInvalid
+	}
+	var b launchBinding
+	if err := json.Unmarshal([]byte(bindingJSON), &b); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrBindingInvalid, err)
+	}
+	if strings.TrimSpace(b.Workdir) == "" || (strings.TrimSpace(b.Transport) == "" && strings.TrimSpace(b.SSH) == "") {
+		return "", fmt.Errorf("%w: missing transport/ssh or workdir", ErrBindingInvalid)
+	}
+	if endpointFP != "" {
+		got := endpointFingerprint(config.HostConfig{Transport: b.Transport, SSH: b.SSH, OS: b.OS}, b.Workdir)
+		if got != endpointFP {
+			return "", fmt.Errorf("%w: endpoint_fp mismatch", ErrEndpointChanged)
+		}
+	}
+	normOS := func(s string) string {
+		v := strings.ToLower(strings.TrimSpace(s))
+		if v == "" {
+			return "linux"
+		}
+		return v
+	}
+	normTransport := func(tr, ssh string) string {
+		v := strings.ToLower(strings.TrimSpace(tr))
+		if v != "" {
+			return v
+		}
+		if strings.TrimSpace(ssh) != "" {
+			return "ssh"
+		}
+		return "local"
+	}
+	if normTransport(b.Transport, b.SSH) != normTransport(host.Transport, host.SSH) ||
+		strings.TrimSpace(b.SSH) != strings.TrimSpace(host.SSH) ||
+		normOS(b.OS) != normOS(host.OS) {
+		return "", fmt.Errorf("%w: host endpoint differs from recorded binding", ErrEndpointChanged)
+	}
+	return b.Workdir, nil
 }
 
 // EndpointFingerprinter is implemented by an adapter that can tell where a job would run
