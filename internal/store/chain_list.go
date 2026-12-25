@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 )
@@ -135,4 +136,112 @@ func scanChainListJob(row rowScanner) (*Job, error) {
 	var err error
 	job.UpdatedAt, err = parseTime(updatedAt)
 	return &job, err
+}
+
+// ListChainRunsPage lists runs newest first; the cursor is "<created_at>|<id>".
+func (s *Store) ListChainRunsPage(ctx context.Context, f ListChainRunsFilter) (*ListChainRunsPage, error) {
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	load := listChainRunsPage
+	if f.IncludeCurrentStep {
+		load = s.listChainRunsWithCurrentSteps
+	}
+	page, err := load(ctx, tx, f)
+	if err != nil {
+		return nil, err
+	}
+	page.Decisions, err = loadChainDecisions(ctx, tx, page.Runs)
+	if err != nil {
+		return nil, err
+	}
+	page.Approvals, err = loadPendingApprovals(ctx, tx, page.Runs)
+	if err != nil {
+		return nil, err
+	}
+	return page, tx.Commit()
+}
+
+func (s *Store) listChainRunsWithCurrentSteps(ctx context.Context, db hostGateReader, f ListChainRunsFilter) (*ListChainRunsPage, error) {
+	page, err := listChainRunsPage(ctx, db, f)
+	if err != nil {
+		return nil, err
+	}
+	page.CurrentSteps, err = s.loadCurrentChainSteps(ctx, db, page.Runs)
+	return page, err
+}
+
+func listChainRunsPage(ctx context.Context, db hostGateReader, f ListChainRunsFilter) (*ListChainRunsPage, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = DefaultListLimit
+	}
+	if limit > MaxListLimit {
+		limit = MaxListLimit
+	}
+	var (
+		conds []string
+		args  []any
+	)
+	if f.Status != "" {
+		if !f.Status.Valid() {
+			return nil, fmt.Errorf("%w: invalid chain status %q", ErrInvalidInput, f.Status)
+		}
+		conds = append(conds, "status = ?")
+		args = append(args, string(f.Status))
+	}
+	if f.AwaitingApproval {
+		conds = append(conds, "status = 'running' AND EXISTS (SELECT 1 FROM chain_approvals p WHERE p.run_id = chain_runs.id AND p.state = 'pending')")
+	}
+	scope := f.Scope
+	if !f.IncludeCurrentStep {
+		scope = strings.TrimSpace(scope)
+	}
+	if scope != "" {
+		conds = append(conds, "scope = ?")
+		args = append(args, scope)
+	}
+	if c := strings.TrimSpace(f.Cursor); c != "" {
+		ts, id, err := parseCompositeTimeStringCursor(c)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid cursor %q: %v", ErrInvalidInput, c, err)
+		}
+		conds = append(conds, "(created_at < ? OR (created_at = ? AND id < ?))")
+		args = append(args, ts, ts, id)
+	}
+	q := `SELECT ` + chainRunColumns + ` FROM chain_runs`
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	q += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	args = append(args, limit+1)
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runs []*ChainRun
+	for rows.Next() {
+		r, err := scanChainRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	page := &ListChainRunsPage{}
+	if len(runs) > limit {
+		page.HasMore = true
+		runs = runs[:limit]
+	}
+	page.Runs = runs
+	if page.HasMore {
+		last := runs[len(runs)-1]
+		page.NextCursor = formatCompositeTimeStringCursor(last.CreatedAt, last.ID)
+	}
+	return page, nil
 }

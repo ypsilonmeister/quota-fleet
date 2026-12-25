@@ -176,3 +176,17 @@ func (s *Store) SaveChainFixHead(ctx context.Context, h *ChainFixHead) error {
 		truncateBytes(h.Detail, 300), finalized, h.RunID, h.Seq)
 	return err
 }
+
+func init() {
+	registerInspectColumns("chain_fix_heads", map[string]string{
+		"default": "run_id seq job_id state source result compared_commit head_sha ref_sha pr_head_sha done_seen_at " +
+			"attempts next_attempt_at last_observed_sha finalized_at",
+		"notes": "detail",
+	})
+	registerInspectColumns("chain_decision_resolutions", map[string]string{
+		"default": "stopped_run_id resolved_by_run_id checkpoint_run_id recorded_at",
+	})
+	registerInspectColumns("chain_report_digests", map[string]string{
+		"default": "fix_outcome",
+	})
+}

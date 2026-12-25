@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -123,4 +124,70 @@ func (s *Store) ChainNotificationPendingStats(ctx context.Context) (*ChainNotifi
 		out.OldestPending = &t
 	}
 	return out, nil
+}
+
+// chainStopPayload is the JSON body of chain notifications.
+type chainStopPayload struct {
+	Outcome        string           `json:"outcome"`
+	DecisionAtStop string           `json:"decision_at_stop,omitempty"`
+	RoundLimit     *ChainRoundLimit `json:"round_limit,omitempty"`
+	SecretScan     *ChainSecretScan `json:"secret_scan,omitempty"`
+	RunningJobID   *int64           `json:"running_job_id,omitempty"`
+	PublishMayRun  *bool            `json:"publish_may_run,omitempty"`
+	RunID          string           `json:"run_id"`
+	Title          string           `json:"title"`
+	Scope          string           `json:"scope,omitempty"`
+	Status         string           `json:"status"`
+	StopReason     string           `json:"stop_reason,omitempty"`
+	StopDetail     string           `json:"stop_detail,omitempty"`
+	Seq            int              `json:"seq"`
+	Step           string           `json:"step,omitempty"`
+	Round          int              `json:"round"`
+	JobID          int64            `json:"job_id,omitempty"`
+	HeldID         string           `json:"held_id,omitempty"`
+	Verdict        string           `json:"verdict,omitempty"`
+	// Approval is set on chain_approval_requested.
+	Approval *chainApprovalPayload `json:"approval,omitempty"`
+}
+
+func newChainPayload(snap *ChainSnapshot, status ChainRunStatus, reason, detail string) chainStopPayload {
+	p := chainStopPayload{
+		RunID:      snap.Run.ID,
+		Title:      snap.Run.Title,
+		Scope:      snap.Run.Scope,
+		Status:     string(status),
+		Outcome:    ChainOutcome(status, reason),
+		StopReason: reason,
+		StopDetail: detail,
+		Seq:        snap.Run.CurrentSeq,
+		Round:      snap.Run.Round,
+	}
+	if snap.Step != nil {
+		p.Step = snap.Step.Step
+		if snap.Step.JobID != nil {
+			p.JobID = *snap.Step.JobID
+		}
+		p.HeldID = snap.Step.HeldID
+	}
+	if snap.Artifact != nil {
+		p.Verdict = snap.Artifact.Verdict
+	}
+	return p
+}
+
+func (p chainStopPayload) json() string {
+	b, _ := json.Marshal(p)
+	return string(b)
+}
+
+func buildChainPayload(snap *ChainSnapshot, status ChainRunStatus, reason, detail string) string {
+	return newChainPayload(snap, status, reason, detail).json()
+}
+
+func insertChainNotificationTx(ctx context.Context, conn *sql.Conn, runID string, revision int, kind, payload, nowStr string) error {
+	_, err := conn.ExecContext(ctx, `
+		INSERT INTO chain_notifications (run_id, revision, kind, payload_json, created_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(run_id, revision, kind) DO NOTHING
+	`, runID, revision, kind, payload, nowStr)
+	return err
 }

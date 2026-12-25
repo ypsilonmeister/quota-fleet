@@ -397,3 +397,12 @@ func querySupersedeInfo(ctx context.Context, db *sql.DB, column string, ids []an
 	}
 	return out, rows.Err()
 }
+
+func init() {
+	registerInspectColumns("supersede_registrations", map[string]string{
+		"never": "seq request_id supersede_key owner own_only job_id held_id superseded_by_seq created_at",
+	})
+	registerInspectColumns("supersede_events", map[string]string{
+		"never": "newer_seq older_seq job_id held_id created_at",
+	})
+}

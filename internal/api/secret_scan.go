@@ -200,10 +200,7 @@ func (s *Server) handleAllowSecret(w http.ResponseWriter, r *http.Request) {
 		scan.reject()
 		return
 	}
-	createdBy := ""
-	if p, ok := authPrincipalFromContext(r.Context()); ok {
-		createdBy = p.name
-	}
+	createdBy := callerName(r.Context())
 	a, err := s.store.AllowSecret(r.Context(), store.SecretAllowance{
 		Fingerprint: req.Fingerprint, Rule: req.Rule, Reason: req.Reason, CreatedBy: createdBy})
 	switch {

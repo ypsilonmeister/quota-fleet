@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
+	"github.com/ypsilonmeister/quota-fleet/internal/chain"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -127,4 +128,39 @@ func (e *effortProber) check(ctx context.Context, host, agent string, probe *ada
 		e.mu.Unlock()
 	}
 	return err
+}
+
+// All jobs share a host. Fixes and reviewers may also resume an inherited session, whose
+// launch template can use a different executable.
+func (s *Server) checkChainEffort(ctx context.Context, def *chain.Definition) (int, error) {
+	type launch struct {
+		agent  string
+		resume bool
+	}
+	checked := make(map[launch]bool)
+	for _, name := range def.JobSteps() {
+		step := def.Step(name)
+		if step.Effort == "" {
+			continue
+		}
+		modes := []launch{{agent: step.Agent}}
+		if name == store.ChainStepFix || name == store.ChainStepDesignFix ||
+			(store.IsReviewerStepName(name) && !step.FreshSession) {
+			modes = append(modes, launch{agent: step.Agent, resume: true})
+		}
+		for _, mode := range modes {
+			if checked[mode] {
+				continue
+			}
+			checked[mode] = true
+			p := store.CreateJobParams{Host: def.Workspace.Host, Agent: step.Agent, Effort: step.Effort}
+			if mode.resume {
+				p.SessionID = "probe"
+			}
+			if status, err := s.checkEffortLaunch(ctx, p); err != nil {
+				return status, fmt.Errorf("steps.%s.effort: %w", name, err)
+			}
+		}
+	}
+	return 0, nil
 }

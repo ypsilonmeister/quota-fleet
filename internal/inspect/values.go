@@ -19,28 +19,53 @@ func words(s ...string) map[string]bool {
 }
 
 // knownCodes are the values of enumerated columns. Anything else is shown as "other".
-var knownCodes = words(
-	"draft queued claimed waiting done failed cancelled held released running completed stopped",
-	"captured missing invalid unavailable pending checking mutation_intent reconciling final",
-	"would_pass would_hold unknown off dry-run enforce cooldown weekly short 5h 1d daily",
-	"ok_to_merge changes_needed approved start resume fresh fallback exited interrupted revoked operator_stopped",
-	"reviewer_fresh_only endpoint_mismatch account_unverifiable account_mismatch resume_rejected",
-	"captured_unpinned inherited explicit recorded applied abstained requeue fail",
-	"agy_json_dir pinned_model state_head github no_change default operator_override fallback_reverify resume_verified",
-	"intent preparing acknowledged held_jobs job gh_pr_ready",
-	"design design_review design_fix implement review fix publish resolve",
-	"store create promote reset rate_limit_requeue workspace_release workspace_released",
-	"design_changes_needed verdict_unavailable step_failed step_cancelled max_rounds_exceeded step_budget_exceeded",
-	"release_failed admission_rejected internal_inconsistency fix_no_change",
-	"claim claim_by_id limit_blocked held_probe off report-only enforce",
-	// convergence_guard (Issue #120).
-	"non_convergence record stop match clear distinct repeated empty_change state_repeat",
-	"publish_grant_unavailable publish_may_run publish_mutation_reached publish_outcome_unknown",
-	"publish_precondition_failed publish_rejected publish_resume_disallowed publish_target_changed",
-	"publish_target_mismatch publish_target_unavailable",
-	"chain_stopped chain_stalled chain_completed chain_publish_cancel_outcome chain_cancelled",
-	"rejected approval_rejected chain_approval_requested",
-)
+// Values defined as constants in store are referenced directly so the two stay in sync.
+var knownCodes = func() map[string]bool {
+	out := words(
+		"checking mutation_intent reconciling",
+		"would_pass would_hold unknown off dry-run enforce cooldown weekly short 5h 1d daily",
+		"resume_rejected fresh fallback",
+		"explicit recorded applied abstained",
+		"agy_json_dir pinned_model default operator_override fallback_reverify resume_verified",
+		"intent preparing acknowledged held_jobs job",
+		"store create promote reset rate_limit_requeue workspace_release workspace_released",
+		"claim claim_by_id limit_blocked held_probe report-only",
+		"record stop",
+		"publish_grant_unavailable publish_may_run publish_mutation_reached publish_outcome_unknown",
+		"publish_precondition_failed publish_rejected publish_resume_disallowed publish_target_changed",
+		"publish_target_mismatch publish_target_unavailable",
+	)
+	for _, st := range store.AllStatuses {
+		out[string(st)] = true
+	}
+	for _, v := range []string{
+		string(store.HeldStatusHeld), string(store.HeldStatusReleased), string(store.HeldStatusCancelled),
+		string(store.ChainRunRunning), string(store.ChainRunCompleted), string(store.ChainRunStopped), string(store.ChainRunCancelled),
+		store.ChainArtifactCaptured, store.ChainArtifactMissing, store.ChainArtifactInvalid, store.ChainArtifactUnavailable,
+		store.ChainApprovalPending, store.ChainApprovalRejected,
+		store.ChainBranchOKToMerge, store.ChainBranchChangesNeeded, store.ChainBranchApproved, store.ChainBranchStart,
+		store.ChainBranchResume, store.ChainBranchApprovalRejected,
+		store.AttemptOutcomeExited, store.AttemptOutcomeInterrupted, store.AttemptOutcomeRevoked, store.AttemptOutcomeOperatorStopped,
+		store.SessionPolicyReviewerFreshOnly, store.SessionPolicyEndpointMismatch, store.SessionPolicyAccountUnverifiable, store.SessionPolicyAccountMismatch,
+		store.SessionSourceCapturedUnpinned, store.SessionSourceInherited,
+		store.OnRateLimitRequeue, store.OnRateLimitFail,
+		store.ChainFixHeadStateHead, store.ChainFixHeadGitHub, store.ChainFixOutcomeNoChange,
+		store.ChainKindPublish,
+		store.ChainStepDesign, store.ChainStepDesignReview, store.ChainStepDesignFix,
+		store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish, store.ChainStepResolve,
+		store.ChainStopDesignChangesNeeded, store.ChainStopVerdictUnavailable, store.ChainStopStepFailed, store.ChainStopStepCancelled,
+		store.ChainStopMaxRoundsExceeded, store.ChainStopStepBudgetExceeded, store.ChainStopReleaseFailed,
+		store.ChainStopAdmissionRejected, store.ChainStopInternalInconsistency, store.ChainStopFixNoChange,
+		store.ChainStopNonConvergence,
+		store.ChainCheckMatch, store.ChainCheckClear,
+		store.ChainTreeFinal, store.ChainTreeDistinct, store.ChainTreeRepeated, store.ChainTreeEmptyChange, store.ChainTreeStateRepeat,
+		store.ChainNotifyStopped, store.ChainNotifyStalled, store.ChainNotifyCompleted,
+		store.ChainNotifyPublishCancelOutcome, store.ChainNotifyCancelled, store.ChainNotifyApprovalRequested,
+	} {
+		out[v] = true
+	}
+	return out
+}()
 
 var codeColumns = words(
 	"status decision verdict mode planned_mode observed_mode outcome phase session_policy capture_method",

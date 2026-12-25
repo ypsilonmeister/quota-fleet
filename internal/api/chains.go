@@ -316,10 +316,7 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	owner := ""
-	if p, ok := authPrincipalFromContext(ctx); ok {
-		owner = p.name
-	}
+	owner := callerName(ctx)
 
 	if def.Priority == store.PriorityUrgent && !s.authorizeUrgent(w, r) {
 		return
@@ -396,25 +393,19 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 	// Issue #34: every step runs in workspace.workdir, so it is checked once here, before
 	// any run, hold or job is created. It comes after the request_id lookup so a resend of
 	// an existing run keeps its 200 / 409 result (docs/22, review r1).
-	if !def.Managed() {
-		if err := store.ValidateWorkdir(store.WorkdirOSForHost(s.cfg, def.Workspace.Host), def.Workspace.Workdir); err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
-			return
-		}
-	}
-
-	if err := def.ValidateAcceptanceCriteria(); err != nil {
-		msg := err.Error()
-		var se *chain.StepCriteriaError
-		if scan.withhold && errors.As(err, &se) {
-			msg = se.RedactedError()
-		}
-		writeError(w, http.StatusBadRequest, msg)
+	hostOS, err := s.validateRegistrationWorkdir(def.Workspace.Host, def.Workspace.Workdir, def.Managed())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: workspace.workdir: %v", chain.ErrInvalidDefinition, err))
 		return
 	}
 
-	if def.ChangeGuard != nil && store.WorkdirOSForHost(s.cfg, def.Workspace.Host) == store.WorkdirOSWindows {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: %s", chain.ErrInvalidDefinition, changeGuardWindowsMessage))
+	if err := def.ValidateAcceptanceCriteria(); err != nil {
+		writeError(w, http.StatusBadRequest, formatCriteriaError(err, scan.withhold))
+		return
+	}
+
+	if err := validateChangeGuardHost(hostOS, def.ChangeGuard != nil); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: %s", chain.ErrInvalidDefinition, err.Error()))
 		return
 	}
 
@@ -448,8 +439,8 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if def.Project != "" && !s.store.ProjectAllowed(def.Project) {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: unknown project %q (declare it in projects)", chain.ErrInvalidDefinition, def.Project))
+	if err := s.validateRegistrationProject(def.Project, true); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: %v", chain.ErrInvalidDefinition, err))
 		return
 	}
 
@@ -781,39 +772,4 @@ func (s *Server) handleCancelChain(w http.ResponseWriter, r *http.Request) {
 		out.Warning = fmt.Sprintf("job #%d is already running and was not stopped; its external side effects may remain. The run will not create further steps.", *res.RunningJobID)
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-// All jobs share a host. Fixes and reviewers may also resume an inherited session, whose
-// launch template can use a different executable.
-func (s *Server) checkChainEffort(ctx context.Context, def *chain.Definition) (int, error) {
-	type launch struct {
-		agent  string
-		resume bool
-	}
-	checked := make(map[launch]bool)
-	for _, name := range def.JobSteps() {
-		step := def.Step(name)
-		if step.Effort == "" {
-			continue
-		}
-		modes := []launch{{agent: step.Agent}}
-		if name == store.ChainStepFix || name == store.ChainStepDesignFix ||
-			(store.IsReviewerStepName(name) && !step.FreshSession) {
-			modes = append(modes, launch{agent: step.Agent, resume: true})
-		}
-		for _, mode := range modes {
-			if checked[mode] {
-				continue
-			}
-			checked[mode] = true
-			p := store.CreateJobParams{Host: def.Workspace.Host, Agent: step.Agent, Effort: step.Effort}
-			if mode.resume {
-				p.SessionID = "probe"
-			}
-			if status, err := s.checkEffortLaunch(ctx, p); err != nil {
-				return status, fmt.Errorf("steps.%s.effort: %w", name, err)
-			}
-		}
-	}
-	return 0, nil
 }

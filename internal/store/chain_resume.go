@@ -701,3 +701,24 @@ func (s *Store) firstReviewedJob(ctx context.Context, runID string) (*Job, error
 	}
 	return queryJobByID(ctx, s.readDB, *prev.JobID)
 }
+
+func init() {
+	registerInspectColumns("chain_resume_provenance", map[string]string{
+		"default": "run_id source_run_id source_stopped_seq source_stopped_step source_stop_reason checkpoint_seq " +
+			"checkpoint_step checkpoint_job_id entry_step entry_reason verified_head_sha verified_repo verified_pr " +
+			"verified_at prior_review_job_id",
+		"notes":  "operator_reason",
+		"parsed": "reused_artifacts_json",
+	})
+	registerInspectColumns("chain_report_digests", map[string]string{
+		"default": "job_id name sha256 size",
+	})
+	registerInspectColumns("chain_runs", map[string]string{
+		"default": "resumed_from_run_id resumed_from_seq",
+		"match":   "workspace_key state_target_key",
+		"never":   "resume_request_hash",
+	})
+	registerInspectColumns("chain_publish_targets", map[string]string{
+		"default": "inherited_from_run_id inherited_from_seq verified_at verified_head_sha",
+	})
+}

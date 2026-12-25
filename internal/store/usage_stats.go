@@ -212,3 +212,11 @@ func (s *Store) ListUsageStats(ctx context.Context) ([]UsageStat, error) {
 	}
 	return out, rows.Err()
 }
+
+func init() {
+	registerInspectColumns("usage_stats", map[string]string{
+		"never": "pool agent model effort step_kind solo_weekly_n solo_weekly_median " +
+			"solo_weekly_max solo_short_n solo_short_median solo_short_max all_weekly_n all_weekly_median all_weekly_max " +
+			"all_short_n all_short_median all_short_max granularity computed_at",
+	})
+}

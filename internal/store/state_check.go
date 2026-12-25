@@ -704,3 +704,26 @@ func (s *Store) ListStateEvidence(ctx context.Context, jobID int64) ([]json.RawM
 	}
 	return out, rows.Err()
 }
+
+func init() {
+	registerInspectColumns("chain_state_heads", map[string]string{
+		"default": "run_id seq job_id source head_sha raw_sha256 recorded_at",
+	})
+	registerInspectColumns("job_state_checks", map[string]string{
+		"default": "job_id",
+		"parsed":  "checks_json",
+		"never":   "registrant",
+	})
+	registerInspectColumns("state_check_runs", map[string]string{
+		"default": "job_id generation attempts next_attempt_at passed",
+		"match":   "claim_token lease_owner",
+		"never":   "prepared_json target_json lease_until",
+	})
+	registerInspectColumns("state_check_evidence", map[string]string{
+		"default": "job_id generation attempt",
+		"parsed":  "evidence_json",
+	})
+	registerInspectColumns("chain_state_targets", map[string]string{
+		"default": "run_id seq job_id pr head_sha raw_sha256",
+	})
+}

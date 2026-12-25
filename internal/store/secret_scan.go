@@ -265,3 +265,15 @@ func chainSecretStop(ctx context.Context, q secretScanReader, run *ChainRun) (*C
 	out.ResumeGuidance += "再開は review からです。Ready 済みの PR は Draft に戻してから再開してください。"
 	return out, nil
 }
+
+func init() {
+	registerInspectColumns("secret_allowances", map[string]string{
+		"never": "fingerprint rule reason created_by created_at revoked_at",
+	})
+	registerInspectColumns("chain_secret_scans", map[string]string{
+		"never": "run_id seq mode result incomplete_json base_sha head_sha blocked_total allowed_total scanned_at",
+	})
+	registerInspectColumns("chain_secret_findings", map[string]string{
+		"never": "run_id seq ordinal rule source name commit_sha line col fingerprint",
+	})
+}
