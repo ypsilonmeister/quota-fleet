@@ -184,17 +184,23 @@ type ChainReportDigest struct {
 
 // CompleteWithEvidence is CompleteWithArtifact plus the report digests of a chain job,
 // written in the completion transaction.
-func (s *Store) CompleteWithEvidence(ctx context.Context, jobID int64, claimToken, resultText string, artifact *ChainArtifact, reports []ChainReportDigest) (*CompleteResult, error) {
-	if artifact == nil && len(reports) == 0 {
+func (s *Store) CompleteWithEvidence(ctx context.Context, jobID int64, claimToken, resultText string, artifact *ChainArtifact, reports []ChainReportDigest, predicted *ChainPredictedPaths) (*CompleteResult, error) {
+	if artifact == nil && len(reports) == 0 && predicted == nil {
 		return s.Complete(ctx, jobID, claimToken, resultText)
 	}
 	return s.complete(ctx, jobID, claimToken, resultText, func(conn *sql.Conn) error {
-		return insertEvidenceTx(ctx, conn, jobID, artifact, reports)
+		return insertEvidenceTx(ctx, conn, jobID, artifact, reports, predicted)
 	})
 }
 
-// insertEvidenceTx writes the report digests and artifact of a completing job.
-func insertEvidenceTx(ctx context.Context, conn *sql.Conn, jobID int64, artifact *ChainArtifact, reports []ChainReportDigest) error {
+// insertEvidenceTx writes the report digests, declared paths and artifact of a completing
+// job.
+func insertEvidenceTx(ctx context.Context, conn *sql.Conn, jobID int64, artifact *ChainArtifact, reports []ChainReportDigest, predicted *ChainPredictedPaths) error {
+	if predicted != nil {
+		if err := capturePredictedPathsTx(ctx, conn, predicted); err != nil {
+			return err
+		}
+	}
 	for _, r := range reports {
 		if _, err := conn.ExecContext(ctx, `INSERT INTO chain_report_digests (job_id, name, sha256, size, fix_outcome) VALUES (?, ?, ?, ?, ?)`,
 			jobID, r.Name, r.SHA256, r.Size, r.FixOutcome); err != nil {
@@ -306,7 +312,7 @@ type CreateResumedChainRunParams struct {
 // request hash and owner returns that run with created=false.
 func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainRunParams) (*ChainRun, bool, error) {
 	reqID := strings.TrimSpace(p.RequestID)
-	if reqID == "" || strings.HasPrefix(reqID, ReservedRequestIDPrefix) {
+	if reqID == "" || strings.HasPrefix(reqID, ReservedRequestIDPrefix) || IsIntegrationRequestID(reqID) {
 		return nil, false, fmt.Errorf("%w: request_id must not be empty or use the %q prefix", ErrInvalidInput, ReservedRequestIDPrefix)
 	}
 	if p.MaxRounds <= 0 || p.MaxSteps <= 0 || p.SourceRunID == "" || p.RunID == "" || strings.TrimSpace(p.Title) == "" {
@@ -462,6 +468,9 @@ func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainR
 			return err
 		}
 		if err := verifyResumedPreconditions(ctx, conn, p); err != nil {
+			return err
+		}
+		if err := registerPredictedPathsTx(ctx, conn, p.RunID, p.PublishRepoID, p.DefinitionJSON, nowStr); err != nil {
 			return err
 		}
 		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, p.InitialRound, nil, nil, ChainBranchResume, p.First, nowStr); err != nil {

@@ -270,7 +270,7 @@ func (s *Store) ReviewOutcomeInputs(ctx context.Context) ([]reviewoutcome.Review
 			COALESCE(NULLIF(p.launched_model, ''), p.model, ''),
 			COALESCE(o.state, 'unobserved'), COALESCE(o.head_sha, ''), o.decided_at,
 			COALESCE(c.change_after, 'unknown'), COALESCE(o.failures, 0)`+reviewArtifactsFrom+`
-		LEFT JOIN chain_steps ps ON ps.run_id = a.run_id AND ps.seq = a.seq - 1 AND ps.step IN ('implement','fix')
+		LEFT JOIN chain_steps ps ON ps.run_id = a.run_id AND ps.seq = a.seq - 1 AND ps.step IN ('implement','fix','resolve')
 		LEFT JOIN jobs p ON p.id = ps.job_id
 		LEFT JOIN pr_outcomes o ON o.repo_id = r.publish_repo_id AND o.pr = a.pr
 		LEFT JOIN review_outcome_changes c ON c.job_id = a.job_id

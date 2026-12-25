@@ -14,6 +14,7 @@ func TestChainDesignMigrationKeepsPendingPublish(t *testing.T) {
 	}{
 		{"pre-design", "'design','design_review','design_fix',"},
 		{"design without revisions", "'design_fix',"},
+		{"pre-resolve", ",'resolve'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testChainDesignMigrationKeepsPendingPublish(t, tc.omittedSteps)
@@ -31,6 +32,9 @@ func testChainDesignMigrationKeepsPendingPublish(t *testing.T, omittedSteps stri
 	}
 	// Build the old step schema with a pending v2 publish referencing a step.
 	legacyDDL := strings.Replace(chainStepsDDL, omittedSteps, "", 1)
+	if legacyDDL == chainStepsDDL {
+		t.Fatalf("%s is not in the DDL", omittedSteps)
+	}
 	_, err = db.Exec("CREATE TABLE jobs(id INTEGER PRIMARY KEY); CREATE TABLE held_jobs(id TEXT PRIMARY KEY);" +
 		strings.Replace(chainSchemaSQL, chainStepsDDL, legacyDDL, 1) + publishSchema + `
 		INSERT INTO chain_runs(id, request_id, owner, title, definition_json, definition_hash, definition_version,
@@ -65,6 +69,10 @@ func testChainDesignMigrationKeepsPendingPublish(t *testing.T, omittedSteps stri
 	defer db.Close()
 	if err := migrateChainDesignSteps(ctx, db); err != nil {
 		t.Fatal(err)
+	}
+	var triggers int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name='trg_chain_approval_step'`).Scan(&triggers); err != nil || triggers != 1 {
+		t.Fatalf("the approval trigger was not restored with the rebuild: %d, %v", triggers, err)
 	}
 	var definition, hash string
 	var seq, budget int

@@ -142,6 +142,11 @@ func decideDone(s store.ChainSnapshot, now time.Time, stallAfter time.Duration, 
 		}
 	}
 	switch st.Step {
+	case store.ChainStepResolve:
+		if s.Target == nil || s.Target.Status != store.ChainArtifactCaptured {
+			return stop("publish_target_unavailable", "the integration run has no inherited publish target")
+		}
+		return advance(store.ChainStepReview, 1, store.ChainBranchDone)
 	case store.ChainStepDesign:
 		return advance(store.ChainStepDesignReview, 0, store.ChainBranchDone)
 	case store.ChainStepDesignFix:

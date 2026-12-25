@@ -18,6 +18,7 @@ import (
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/criteria"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -139,7 +140,7 @@ func NewTypedDecision(opts TypedDecisionOptions) *TypedDecisionEvaluator {
 
 type indexedTyped struct {
 	idx int
-	tc  typedCriterion
+	pl  criteria.ParsedLine
 }
 
 type indexedFreeform struct {
@@ -170,8 +171,8 @@ func (e *TypedDecisionEvaluator) EvaluateWithFileAccess(ctx context.Context, job
 		fa = NewLocalFileAccess(job.Workdir)
 	}
 
-	criteria := ParseCriteria(job.AcceptanceCriteria)
-	if len(criteria) == 0 {
+	parsed := criteria.Parse(job.AcceptanceCriteria)
+	if len(parsed) == 0 {
 		return Result{Passed: true}, nil
 	}
 
@@ -179,20 +180,20 @@ func (e *TypedDecisionEvaluator) EvaluateWithFileAccess(ctx context.Context, job
 		typedItems    []indexedTyped
 		freeformItems []indexedFreeform
 	)
-	for i, line := range criteria {
-		if tc, ok := parseTypedCriterion(line); ok {
-			typedItems = append(typedItems, indexedTyped{idx: i, tc: tc})
+	for i, pl := range parsed {
+		if pl.Criterion.Kind != criteria.KindFreeform {
+			typedItems = append(typedItems, indexedTyped{idx: i, pl: pl})
 		} else {
-			freeformItems = append(freeformItems, indexedFreeform{idx: i, text: line})
+			freeformItems = append(freeformItems, indexedFreeform{idx: i, text: pl.Criterion.Raw})
 		}
 	}
 
-	results := make([]CriterionResult, len(criteria))
+	results := make([]CriterionResult, len(parsed))
 	typedResults := make([]CriterionResult, 0, len(typedItems))
 	allTypedPassed := true
 
 	for _, item := range typedItems {
-		cr, err := evaluateTypedCriterion(ctx, item.tc, fa, e.CommandTimeout)
+		cr, err := evaluateTypedCriterion(ctx, item.pl, fa, e.CommandTimeout)
 		if err != nil {
 			return Result{}, err
 		}

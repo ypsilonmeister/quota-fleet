@@ -673,7 +673,7 @@ func (s *Store) FinishStateAttempt(ctx context.Context, a *StateAttempt, o State
 					art = nil
 				}
 			}
-			return insertEvidenceTx(ctx, conn, a.JobID, art, r.prepared.Reports)
+			return insertEvidenceTx(ctx, conn, a.JobID, art, r.prepared.Reports, nil)
 		}, &done)
 		if err != nil {
 			return err

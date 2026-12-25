@@ -23,6 +23,7 @@ scripts/register_chain_v2.py <issue URL> \
 - `workdir` とブランチは trial ごとに一意にする。通常の登録（`POST /chains`）は同じ workdir を使う run 同士を制限しないので、一意にするのは運用者の仕事になる。`workspace_in_use`（409）が出るのは再開 run が絡むときだけ: 再開 run が running の間にその workspace へ登録するとき、または running の run がある workspace へ resume するとき（docs/22 §15）。
 - 登録前に確認する: `quota-fleet chain list` で同じ Issue・trial の run がないか。ワーカー上で workdir とブランチ（`git branch --list`、リモート）が未使用か。既存があれば trial 番号を上げる。
 - `--state-checks --preconditions` を付けると、implement・review・fix の起動直前に PR と workdir を確認し、失効していれば起動せず停止する（docs/28。serve で `state_checks.preconditions_enabled` が必要）。
+- 触るファイルが分かる場合は `--predicted-paths FILE`（JSON の文字列配列）で申告する。登録後に `quota-fleet chain overlaps` で他の run との重なりを確認する（警告だけ、docs/30）。
 - 接続先とトークンは `QUOTA_FLEET_API_URL`（または `--url`）と `QUOTA_FLEET_TOKEN`。
 
 ## 3. 工程ごとの担当の決め方
@@ -79,6 +80,7 @@ run は登録時の定義で動き、fix / review は Issue コメントの追�
 - PR 本文は「概要／変更内容／検証（実測した head）／未達・要判断／経緯」の節で書き、最後の行は `<!-- qf-pr-body-head: pending -->` にする。review が `ok_to_merge` のときに本文を最終化し、値を `reviewed_commit` にする。コーディネーターが手で直す場合も同じ形式にする（docs/22 §14）。
 - publish が `pr_body_stale` で止まったら、Draft のまま review から resume する。Ready になっていれば `gh pr ready --undo` で Draft に戻してから resume する（docs/22 §13）。
 - publish（`gh_pr_ready`、docs/22 §13）は、確定済み PR に一致する `ok_to_merge` のときだけ Ready 化する。マージは人間が行う。
+- 統合キューを有効にしたリポジトリでは、Ready の PR を 1 件ずつ main と照合し、衝突していれば Draft に戻して解消と再レビューの run を作る。状態は `quota-fleet integration list`、`parked` の対処は docs/30 §2.5。
 
 注記: 標準テンプレートの review 指示は、報告を `.qf-chain/<run>/<round>-review.md` に書くところまでで、PR コメントの投稿は含まない。PR コメントを必須にしたいときは、Issue の受け入れ条件に書く（review は Issue を基準にレビューする）か、運用で補う。
 

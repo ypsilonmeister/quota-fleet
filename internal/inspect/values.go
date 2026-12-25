@@ -28,7 +28,7 @@ var knownCodes = words(
 	"captured_unpinned inherited explicit recorded applied abstained requeue fail",
 	"agy_json_dir pinned_model state_head github no_change default operator_override fallback_reverify resume_verified",
 	"intent preparing acknowledged held_jobs job gh_pr_ready",
-	"design design_review design_fix implement review fix publish",
+	"design design_review design_fix implement review fix publish resolve",
 	"store create promote reset rate_limit_requeue workspace_release workspace_released",
 	"design_changes_needed verdict_unavailable step_failed step_cancelled max_rounds_exceeded step_budget_exceeded",
 	"release_failed admission_rejected internal_inconsistency fix_no_change",

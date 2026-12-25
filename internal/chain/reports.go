@@ -10,6 +10,9 @@ import (
 // MaxReportBytes bounds a report file that is digested at completion and reused by a resume.
 const MaxReportBytes = 1 << 20
 
+// ResolveReportName is the report a resolve step writes (docs/30).
+const ResolveReportName = "resolve.md"
+
 // ReportPath is the workdir-relative path of a run's report file.
 func ReportPath(runID, name string) string { return ".qf-chain/" + runID + "/" + name }
 
@@ -19,6 +22,9 @@ func ReportNames(step string, round int) []string {
 	names := []string{"design.md", "design-review.md"}
 	if step == store.ChainStepReview {
 		names = append(names, strconv.Itoa(round)+"-review.md")
+	}
+	if step == store.ChainStepResolve {
+		names = append(names, ResolveReportName)
 	}
 	if step == store.ChainStepFix {
 		names = append(names, FixReportName(round))

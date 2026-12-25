@@ -24,7 +24,7 @@ var ErrChainManaged = errors.New("chain-managed job; register a new chain run")
 const chainStepsDDL = `CREATE TABLE IF NOT EXISTS chain_steps (
     run_id TEXT NOT NULL REFERENCES chain_runs(id),
     seq INTEGER NOT NULL,
-    step TEXT NOT NULL CHECK(step IN ('design','design_review','design_fix','implement','review','fix','publish')),
+    step TEXT NOT NULL CHECK(step IN ('design','design_review','design_fix','implement','review','fix','publish','resolve')),
     round INTEGER NOT NULL,
     request_id TEXT NOT NULL UNIQUE,
     job_id INTEGER NULL REFERENCES jobs(id),
@@ -145,6 +145,9 @@ func ensureChainColumns(ctx context.Context, db *sql.DB) error {
 	if err := migrateChainConvergence(ctx, db); err != nil {
 		return err
 	}
+	if err := migrateIntegration(ctx, db); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_jobs_chain_run ON jobs(chain_run_id, chain_seq)`); err != nil {
 		return err
 	}
@@ -182,7 +185,8 @@ const chainRunColumns = `
 	id, request_id, owner, title, scope, definition_json, definition_hash, definition_version,
 	status, current_seq, revision, round, max_rounds, max_steps, stop_reason, stop_detail,
 	next_check_at, check_failures, created_at, updated_at, publish_repo_id,
-	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key, selection_json, worktree_allocation_id
+	resumed_from_run_id, resumed_from_seq, resume_request_hash, workspace_key, state_target_key, selection_json, worktree_allocation_id,
+	integration_entry_id
 `
 
 const chainStepColumns = `
@@ -201,7 +205,7 @@ func scanChainRun(s rowScanner) (*ChainRun, error) {
 	if err := s.Scan(&r.ID, &r.RequestID, &r.Owner, &r.Title, &r.Scope, &r.DefinitionJSON, &r.DefinitionHash,
 		&r.DefinitionVersion, &status, &r.CurrentSeq, &r.Revision, &r.Round, &r.MaxRounds, &r.MaxSteps,
 		&r.StopReason, &r.StopDetail, &nextCheck, &r.CheckFailures, &createdAt, &updatedAt, &r.PublishRepoID,
-		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey, &r.StateTargetKey, &r.SelectionJSON, &r.WorktreeAllocationID); err != nil {
+		&r.ResumedFromRunID, &r.ResumedFromSeq, &r.ResumeRequestHash, &r.WorkspaceKey, &r.StateTargetKey, &r.SelectionJSON, &r.WorktreeAllocationID, &r.IntegrationEntryID); err != nil {
 		return nil, err
 	}
 	r.Status = ChainRunStatus(status)
@@ -853,13 +857,16 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 		if !errors.Is(err, ErrNotFound) {
 			return err
 		}
+		if IsIntegrationRequestID(reqID) {
+			return fmt.Errorf("%w: request_id must not use the reserved %q prefix", ErrInvalidInput, IntegrationRequestIDPrefix)
+		}
 		// The other half of CreateResumedChainRun's workspace check: a resumed run verified
 		// its checkout, so nothing else may start in it while it runs (docs/22 §15).
 		if p.WorkspaceKey != "" {
 			var active string
-			err := conn.QueryRowContext(ctx, `SELECT id FROM chain_runs WHERE workspace_key = ? AND status = 'running' AND resumed_from_run_id != '' LIMIT 1`, p.WorkspaceKey).Scan(&active)
+			err := conn.QueryRowContext(ctx, `SELECT id FROM chain_runs WHERE workspace_key = ? AND status = 'running' AND (resumed_from_run_id != '' OR integration_entry_id != 0) LIMIT 1`, p.WorkspaceKey).Scan(&active)
 			if err == nil {
-				return fmt.Errorf("%w: workspace_in_use: resumed chain run %s is running in this workspace", ErrConflict, active)
+				return fmt.Errorf("%w: workspace_in_use: resumed or integration chain run %s is running in this workspace", ErrConflict, active)
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				return err
@@ -914,6 +921,9 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 			}
 		}
 		if _, _, err := s.insertChainStepTx(ctx, conn, changes, run, 1, p.FirstStep, 0, nil, nil, ChainBranchStart, first, nowStr); err != nil {
+			return err
+		}
+		if err := registerPredictedPathsTx(ctx, conn, runID, p.PublishRepoID, p.DefinitionJSON, nowStr); err != nil {
 			return err
 		}
 		if err := s.fault(ChainFaultCreateAfterStep); err != nil {
@@ -1500,7 +1510,7 @@ func (s *Store) CancelOrphanChainHolds(ctx context.Context) ([]string, error) {
 // CompleteWithArtifact is Complete plus the review verdict captured by Shepherd, written in
 // the same transaction (docs/22 §7.1 step 4). artifact may be nil (non-review jobs).
 func (s *Store) CompleteWithArtifact(ctx context.Context, jobID int64, claimToken, resultText string, artifact *ChainArtifact) (*CompleteResult, error) {
-	return s.CompleteWithEvidence(ctx, jobID, claimToken, resultText, artifact, nil)
+	return s.CompleteWithEvidence(ctx, jobID, claimToken, resultText, artifact, nil, nil)
 }
 
 func insertChainArtifactTx(ctx context.Context, conn *sql.Conn, jobID int64, artifact *ChainArtifact) error {

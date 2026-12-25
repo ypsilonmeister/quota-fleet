@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
+	"github.com/ypsilonmeister/quota-fleet/internal/criteria"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -95,19 +96,7 @@ type Result struct {
 // ParseCriteria splits a job's AcceptanceCriteria string (one criterion per line)
 // into trimmed non-empty criteria strings.
 func ParseCriteria(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	var out []string
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		out = append(out, trimmed)
-	}
-	return out
+	return criteria.Split(raw)
 }
 
 // FormatText renders the evaluation outcome as a human-readable multi-line report

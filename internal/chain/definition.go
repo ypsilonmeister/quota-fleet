@@ -21,6 +21,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/ypsilonmeister/quota-fleet/internal/changeguard"
+	"github.com/ypsilonmeister/quota-fleet/internal/criteria"
+	"github.com/ypsilonmeister/quota-fleet/internal/integration"
 	"github.com/ypsilonmeister/quota-fleet/internal/jsonsafe"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
@@ -43,6 +45,44 @@ const (
 
 // ErrInvalidDefinition marks a definition the server rejects with 400.
 var ErrInvalidDefinition = errors.New("invalid chain definition")
+
+// StepCriteriaError reports a malformed acceptance_criteria line in a named step template.
+type StepCriteriaError struct {
+	Step string
+	Err  *criteria.SyntaxError
+}
+
+func (e *StepCriteriaError) Error() string {
+	return fmt.Sprintf("%v: steps.%s.%s", ErrInvalidDefinition, e.Step, e.Err.Error())
+}
+
+// RedactedError formats the error without quoting the offending acceptance_criteria line.
+func (e *StepCriteriaError) RedactedError() string {
+	return fmt.Sprintf("%v: steps.%s.%s", ErrInvalidDefinition, e.Step, e.Err.RedactedError())
+}
+
+func (e *StepCriteriaError) Unwrap() []error {
+	return []error{ErrInvalidDefinition, e.Err}
+}
+
+// ValidateAcceptanceCriteria validates every job step template's raw acceptance_criteria
+// using the shared criteria grammar. Placeholders must already have been checked by Expand.
+func (d *Definition) ValidateAcceptanceCriteria() error {
+	for _, name := range d.JobSteps() {
+		t := d.Step(name)
+		if t == nil {
+			continue
+		}
+		if err := criteria.Validate(t.AcceptanceCriteria); err != nil {
+			var se *criteria.SyntaxError
+			if errors.As(err, &se) {
+				return &StepCriteriaError{Step: name, Err: se}
+			}
+			return fmt.Errorf("%w: steps.%s.%v", ErrInvalidDefinition, name, err)
+		}
+	}
+	return nil
+}
 
 // StepTemplate is what a user may write for one step. Everything else (request_id,
 // parent_id, draft, host/workdir, chain columns) is decided by the server; unknown keys
@@ -82,12 +122,14 @@ type Steps struct {
 	Design       *StepTemplate `json:"design,omitempty"`
 	DesignReview *StepTemplate `json:"design_review,omitempty"`
 	DesignFix    *StepTemplate `json:"design_fix,omitempty"`
-	Implement    *StepTemplate `json:"implement"`
+	Implement    *StepTemplate `json:"implement,omitempty"`
 	Review       *StepTemplate `json:"review"`
 	Fix          *StepTemplate `json:"fix"`
 	Publish      *StepTemplate `json:"publish"`
 	// Approval steps (docs/29); omitted they leave the canonical form unchanged.
-	DesignApproval  *StepTemplate `json:"design_approval,omitempty"`
+	DesignApproval *StepTemplate `json:"design_approval,omitempty"`
+	// Resolve is written only by serve for an integration run (docs/30).
+	Resolve         *StepTemplate `json:"resolve,omitempty"`
 	PublishApproval *StepTemplate `json:"publish_approval,omitempty"`
 }
 
@@ -134,6 +176,9 @@ type Definition struct {
 	StateTarget *StateTarget `json:"state_target,omitempty"`
 	// ChangeGuard bounds every job step (docs/28-change-guard.md).
 	ChangeGuard *changeguard.Guard `json:"change_guard,omitempty"`
+	// PredictedPaths (v2) are the files the run is expected to touch; overlaps with other
+	// runs are only reported (docs/30).
+	PredictedPaths []string `json:"predicted_paths,omitempty"`
 	// Project and Priority apply to every job step (docs/29): Project attributes their
 	// consumption and counts against the project limits. Omitted, or priority "normal",
 	// they leave the canonical form unchanged.
@@ -152,6 +197,8 @@ func (d *Definition) Step(name string) *StepTemplate {
 		return d.Steps.DesignFix
 	case store.ChainStepImplement:
 		return d.Steps.Implement
+	case store.ChainStepResolve:
+		return d.Steps.Resolve
 	case store.ChainStepReview:
 		return d.Steps.Review
 	case store.ChainStepFix:
@@ -187,12 +234,29 @@ func ParseDefinition(raw []byte, maxRoundsCap int, allowV2State ...bool) (*Defin
 		Converge json.RawMessage            `json:"convergence_guard"`
 		Steps    map[string]json.RawMessage `json:"steps"`
 		Guard    json.RawMessage            `json:"change_guard"`
+		Paths    json.RawMessage            `json:"predicted_paths"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, ErrInvalidDefinition
 	}
 	if len(wire.Version) != 0 && d.Version != 1 && d.Version != 2 {
 		return nil, fmt.Errorf("%w: unsupported definition_version", ErrInvalidDefinition)
+	}
+	// Only serve composes a definition that starts at resolve.
+	resolveStep := d.Steps.Resolve != nil || strings.EqualFold(strings.TrimSpace(d.Start), store.ChainStepResolve)
+	for name := range wire.Steps {
+		resolveStep = resolveStep || strings.EqualFold(name, store.ChainStepResolve)
+	}
+	if resolveStep {
+		return nil, fmt.Errorf("%w: start: resolve and steps.resolve are not allowed", ErrInvalidDefinition)
+	}
+	if len(wire.Paths) != 0 {
+		if d.Version != 2 {
+			return nil, fmt.Errorf("%w: predicted_paths requires v2", ErrInvalidDefinition)
+		}
+		if err := integration.ValidatePaths(d.PredictedPaths); err != nil {
+			return nil, fmt.Errorf("%w: predicted_paths: %v", ErrInvalidDefinition, err)
+		}
 	}
 	stateful, preconditioned := len(wire.Target) != 0, false
 	for name, step := range wire.Steps {
@@ -340,6 +404,9 @@ func validateConvergenceGuard(d *Definition, raw, guard []byte) error {
 // JobSteps lists the job templates required by the selected start and version.
 func (d *Definition) JobSteps() []string {
 	names := []string{store.ChainStepImplement, store.ChainStepReview, store.ChainStepFix}
+	if d.Start == store.ChainStepResolve {
+		names[0] = store.ChainStepResolve
+	}
 	if d.Start == store.ChainStepDesign {
 		names = append(names, store.ChainStepDesign, store.ChainStepDesignReview)
 		if d.Steps.DesignFix != nil {
@@ -352,7 +419,8 @@ func (d *Definition) JobSteps() []string {
 	return names
 }
 
-func (d *Definition) normalize(maxRoundsCap int) error {
+// internal allows the start point only serve may use.
+func (d *Definition) normalize(maxRoundsCap int, internal ...bool) error {
 	if maxRoundsCap <= 0 {
 		maxRoundsCap = DefaultMaxRoundsCap
 	}
@@ -375,7 +443,12 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	if d.Start == "" {
 		d.Start = StartImplement
 	}
+	resolving := d.Start == store.ChainStepResolve && len(internal) > 0 && internal[0] && d.Version == 2
 	switch d.Start {
+	case store.ChainStepResolve:
+		if !resolving {
+			return fmt.Errorf("%w: start: resolve is not allowed", ErrInvalidDefinition)
+		}
 	case StartImplement:
 		if d.Steps.Design != nil || d.Steps.DesignReview != nil || d.Steps.DesignFix != nil {
 			return fmt.Errorf("%w: design steps require start: design", ErrInvalidDefinition)
@@ -474,7 +547,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 		for _, field := range []struct{ name, text string }{
 			{"title", t.Title}, {"instructions", t.Instructions}, {"acceptance_criteria", t.AcceptanceCriteria},
 		} {
-			vars := placeholderVars(name, d.Version, d.StateTarget != nil, d.ConvergenceGuard != nil, d.Managed())
+			vars := placeholderVars(name, d.Version, d.StateTarget != nil || resolving, d.ConvergenceGuard != nil, d.Managed())
 			// A comment in a title or in line-based acceptance criteria could add to them.
 			if field.name != "instructions" {
 				delete(vars, "approval.comment")
@@ -495,7 +568,7 @@ func (d *Definition) normalize(maxRoundsCap int) error {
 	}
 	if d.Version == 2 {
 		for _, v := range []string{"publish_target.path", "publish_target.nonce"} {
-			if !mentions(d.Steps.Implement.Instructions, v) {
+			if !resolving && !mentions(d.Steps.Implement.Instructions, v) {
 				return fmt.Errorf("%w: implement instructions require {{%s}}", ErrInvalidDefinition, v)
 			}
 		}
@@ -606,6 +679,10 @@ func placeholderVars(step string, version int, stateTarget, guard, managed bool)
 		case store.ChainStepReview, store.ChainStepFix, store.ChainStepPublish:
 			out["state_target.pr"] = "x"
 		}
+	}
+	if step == store.ChainStepResolve {
+		out["run.id"], out["step.seq"], out["publish.repo"], out["publish.pr"] = "x", "x", "x", "x"
+		return out
 	}
 	if version == 2 {
 		out["step.seq"] = "x"
@@ -760,6 +837,9 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 			vars["approval.comment"] = in.ApprovalComment
 		}
 		switch in.Step {
+		case store.ChainStepResolve:
+			vars["publish.repo"] = d.PublishRepo
+			vars["publish.pr"] = strconv.Itoa(in.PublishPR)
 		case store.ChainStepImplement:
 			vars["publish_target.path"] = PublishTargetPath(in.Run.ID, in.Seq)
 			vars["publish_target.nonce"] = in.VerdictNonce
@@ -779,7 +859,7 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 			}
 			fallthrough
 		case store.ChainStepFix:
-			if in.Step == store.ChainStepFix && d.StateTarget != nil {
+			if in.Step == store.ChainStepFix && (d.StateTarget != nil || d.Start == store.ChainStepResolve) {
 				vars["publish_target.path"] = PublishTargetPath(in.Run.ID, in.Seq)
 				vars["publish_target.nonce"] = in.VerdictNonce
 			}
@@ -851,6 +931,15 @@ func BuildStepParams(d *Definition, in StepInput) (store.CreateJobParams, error)
 		preconditions = preconditions.Resolve(values)
 		if preconditions.HasRefs() {
 			return store.CreateJobParams{}, fmt.Errorf("%w: steps.%s", ErrPreconditionReference, in.Step)
+		}
+	}
+	if in.Step == store.ChainStepResolve {
+		// Only the listed variables, the same as at composition.
+		allowed := placeholderVars(in.Step, 2, false, false, d.Managed())
+		for name := range vars {
+			if _, ok := allowed[name]; !ok {
+				delete(vars, name)
+			}
 		}
 	}
 	title, err := Expand(t.Title, vars)

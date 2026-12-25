@@ -209,7 +209,7 @@ func PlanResumeCheckpoint(src *store.ChainResumeSource, def *Definition, req Res
 			case a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchChangesNeeded:
 				entry = store.ChainStepDesignFix
 			}
-		case store.ChainStepImplement, store.ChainStepFix:
+		case store.ChainStepImplement, store.ChainStepFix, store.ChainStepResolve:
 			entry = store.ChainStepReview
 		case store.ChainStepReview:
 			if a != nil && a.Status == store.ChainArtifactCaptured && a.EffectiveVerdict() == store.ChainBranchChangesNeeded {
@@ -394,7 +394,7 @@ func (p *ResumePlan) verifyCheckpoint(entry string) error {
 		}
 	case store.ChainStepReview:
 		firstReview := cp.Step == store.ChainStepReview && p.StopStep.Step == store.ChainStepPublish
-		if cp.Step != store.ChainStepImplement && cp.Step != store.ChainStepFix && !firstReview {
+		if cp.Step != store.ChainStepImplement && cp.Step != store.ChainStepFix && cp.Step != store.ChainStepResolve && !firstReview {
 			return bad("expected implement or fix")
 		}
 		return target()
@@ -457,6 +457,9 @@ func (p *ResumePlan) derive(entry string) error {
 		p.InitialRound = 1
 		p.MaxSteps = 2 * m
 		p.Artifacts = []ResumeArtifact{{Name: "design.md"}, {Name: "design-review.md"}}
+		if cp.Step == store.ChainStepResolve {
+			p.Artifacts = append(p.Artifacts, ResumeArtifact{Name: ResolveReportName})
+		}
 		if cp.Step == store.ChainStepReview { // moved back from fix
 			p.ReviewOf = p.parentJob(cp)
 		} else {

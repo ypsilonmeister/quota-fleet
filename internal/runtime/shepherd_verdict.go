@@ -10,6 +10,7 @@ import (
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/chain"
+	"github.com/ypsilonmeister/quota-fleet/internal/integration"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -177,6 +178,57 @@ func (s *Shepherd) captureReports(ctx context.Context, job *store.Job) ([]store.
 			digest.FindingTable = chain.ParseFindingTable(rd.Data)
 		}
 		out = append(out, digest)
+	}
+	return out, nil
+}
+
+// unavailablePredicted is the declaration of a design step whose file could not be read,
+// or nil for other jobs.
+func (s *Shepherd) unavailablePredicted(ctx context.Context, job *store.Job) *store.ChainPredictedPaths {
+	if job.ChainRunID == "" {
+		return nil
+	}
+	step, err := s.store.GetChainStep(ctx, job.ChainRunID, job.ChainSeq)
+	if err != nil || (step.Step != store.ChainStepDesign && step.Step != store.ChainStepDesignFix) {
+		return nil
+	}
+	return &store.ChainPredictedPaths{RunID: job.ChainRunID, Seq: job.ChainSeq, Source: integration.SourceDesign,
+		Status: store.ChainArtifactUnavailable, Reason: "predicted-paths.json could not be read"}
+}
+
+// capturePredicted reads the declaration of a completing design or design_fix job
+// (docs/30). A missing or bad file never fails the step; a non-nil error is transient.
+func (s *Shepherd) capturePredicted(ctx context.Context, job *store.Job) (*store.ChainPredictedPaths, error) {
+	out := s.unavailablePredicted(ctx, job)
+	if out == nil {
+		return nil, nil
+	}
+	provider, ok := s.adapter.(adapter.FileAccessProvider)
+	if !ok {
+		return out, nil
+	}
+	fa, err := provider.FileAccessFor(job)
+	if err != nil {
+		return nil, fmt.Errorf("resolve host file access: %w", err)
+	}
+	nf, ok := fa.(adapter.NoFollowReader)
+	if !ok {
+		return out, nil
+	}
+	path := chain.PredictedPath(job.ChainRunID)
+	rd, err := nf.ReadFileNoFollow(ctx, path, chain.MaxPredictedBytes)
+	switch {
+	case errors.Is(err, adapter.ErrNotRelative) || errors.Is(err, adapter.ErrDeniedPath):
+		out.Status, out.Reason = store.ChainArtifactInvalid, err.Error()
+	case err != nil:
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	case !rd.Exists:
+		out.Status, out.Reason = store.ChainArtifactMissing, path+" does not exist"
+	case rd.Changed || rd.Symlink || !rd.IsRegular || rd.TooLarge:
+		out.Status, out.Reason = store.ChainArtifactInvalid, path+" is a link, not a regular file, changed while read or too large"
+	default:
+		parsed := chain.ParsePredictedPaths(rd.Data, job.ChainRunID, job.ChainSeq)
+		return &parsed, nil
 	}
 	return out, nil
 }
