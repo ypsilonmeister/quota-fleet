@@ -179,6 +179,9 @@ func (g *GateChecker) CheckOnce(ctx context.Context) error {
 			return err
 		}
 		defer g.NotifyLauncher()
+	} else if n, err := g.store.CountRateLimitRequeued(ctx); err == nil && n > 0 {
+		// Design §5.3: wake Launcher even when cooldown.enabled is false under enforce.
+		defer g.NotifyLauncher()
 	}
 
 	// Under enforced priority the whole queue is read first and released in priority
@@ -534,6 +537,15 @@ func (g *GateChecker) tryReleaseHeld(
 			Evaluation:   eval,
 			Reason:       fmt.Sprintf("held job %s was cancelled because its chain run is no longer running (%s)", held.ID, out.Held.CancelReason),
 		}, fmt.Errorf("%w: held job %s belongs to a chain run that is no longer running", store.ErrConflict, held.ID)
+	}
+	if out.CancelledForRough {
+		return &ReleaseResult{
+			Held:         out.Held,
+			Released:     false,
+			SelectedPool: eval.SelectedPool,
+			Evaluation:   eval,
+			Reason:       fmt.Sprintf("held job %s was cancelled because its rough task is no longer active (%s)", held.ID, out.Held.CancelReason),
+		}, fmt.Errorf("%w: held job %s belongs to a rough task that is no longer active", store.ErrConflict, held.ID)
 	}
 	if out.PermanentErr != nil {
 		g.logger.Printf("WARNING: gate release failed permanently for held %s (selected_pool=%s): %v", held.ID, eval.SelectedPool, out.PermanentErr)

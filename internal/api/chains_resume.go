@@ -104,8 +104,8 @@ func (s *Server) handleResumeChain(w http.ResponseWriter, r *http.Request) {
 	req.OnStaleCheckpoint = strings.TrimSpace(req.OnStaleCheckpoint)
 	req.Reason = strings.TrimSpace(req.Reason)
 	switch {
-	case req.RequestID == "" || strings.HasPrefix(req.RequestID, store.ReservedRequestIDPrefix) || store.IsIntegrationRequestID(req.RequestID) || len(req.RequestID) > maxResumeRequestIDLen:
-		writeResumeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("request_id is required, at most %d bytes and must not start with %q or %q", maxResumeRequestIDLen, store.ReservedRequestIDPrefix, store.IntegrationRequestIDPrefix), nil)
+	case req.RequestID == "" || strings.HasPrefix(req.RequestID, store.ReservedRequestIDPrefix) || store.IsIntegrationRequestID(req.RequestID) || store.IsRoughRequestID(req.RequestID) || len(req.RequestID) > maxResumeRequestIDLen:
+		writeResumeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("request_id is required, at most %d bytes and must not start with %q, %q, or %q", maxResumeRequestIDLen, store.ReservedRequestIDPrefix, store.IntegrationRequestIDPrefix, store.RoughRequestIDPrefix), nil)
 		return
 	case len(req.Reason) > maxResumeReasonLen:
 		writeResumeError(w, http.StatusBadRequest, "invalid_request", "reason is too long", nil)

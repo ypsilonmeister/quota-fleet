@@ -368,6 +368,10 @@ func (s *Server) handleCreateChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: request_id must not start with %q", chain.ErrInvalidDefinition, store.IntegrationRequestIDPrefix))
 		return
 	}
+	if store.IsRoughRequestID(def.RequestID) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: request_id must not start with %q", chain.ErrInvalidDefinition, store.RoughRequestIDPrefix))
+		return
+	}
 
 	apply := def.Version == 2 && s.modelSelection().Apply()
 	if !apply {

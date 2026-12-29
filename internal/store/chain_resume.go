@@ -312,7 +312,7 @@ type CreateResumedChainRunParams struct {
 // request hash and owner returns that run with created=false.
 func (s *Store) CreateResumedChainRun(ctx context.Context, p CreateResumedChainRunParams) (*ChainRun, bool, error) {
 	reqID := strings.TrimSpace(p.RequestID)
-	if reqID == "" || strings.HasPrefix(reqID, ReservedRequestIDPrefix) || IsIntegrationRequestID(reqID) {
+	if reqID == "" || strings.HasPrefix(reqID, ReservedRequestIDPrefix) || IsIntegrationRequestID(reqID) || IsRoughRequestID(reqID) {
 		return nil, false, fmt.Errorf("%w: request_id must not be empty or use the %q prefix", ErrInvalidInput, ReservedRequestIDPrefix)
 	}
 	if p.MaxRounds <= 0 || p.MaxSteps <= 0 || p.SourceRunID == "" || p.RunID == "" || strings.TrimSpace(p.Title) == "" {

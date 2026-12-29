@@ -46,6 +46,9 @@ type MockBehavior struct {
 	Fenced bool
 	// LaunchMeta entries are added to the LaunchInfo.Meta returned by Launch.
 	LaunchMeta map[string]string
+	// RoughBaseline / RoughPostRun optionally override mock rough capture results.
+	RoughBaseline *RoughBaseline
+	RoughPostRun  *RoughPostRunResult
 }
 
 // MockOptions configures a new MockAdapter.
@@ -453,4 +456,44 @@ func (m *MockAdapter) RecordedPIDs() []AttemptProcess {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]AttemptProcess(nil), m.recordedPIDs...)
+}
+
+// CaptureRoughBaseline implements RoughCaptureProvider for MockAdapter.
+func (m *MockAdapter) CaptureRoughBaseline(ctx context.Context, job *store.Job, _ int) (RoughBaseline, error) {
+	if err := ctx.Err(); err != nil {
+		return RoughBaseline{}, err
+	}
+	if job == nil {
+		return RoughBaseline{}, ErrNilJob
+	}
+	m.mu.Lock()
+	beh := m.behaviorLocked(job.ID)
+	m.mu.Unlock()
+	if beh.RoughBaseline != nil {
+		return *beh.RoughBaseline, nil
+	}
+	return RoughBaseline{}, nil
+}
+
+// CaptureRoughPostRun implements RoughCaptureProvider for MockAdapter.
+func (m *MockAdapter) CaptureRoughPostRun(ctx context.Context, job *store.Job, _ RoughPostRunOptions) (RoughPostRunResult, error) {
+	if err := ctx.Err(); err != nil {
+		return RoughPostRunResult{}, err
+	}
+	if job == nil {
+		return RoughPostRunResult{}, ErrNilJob
+	}
+	m.mu.Lock()
+	beh := m.behaviorLocked(job.ID)
+	m.mu.Unlock()
+	if beh.RoughPostRun != nil {
+		return *beh.RoughPostRun, nil
+	}
+	var out string
+	if beh.Evidence != nil {
+		out = beh.Evidence.FinalReport
+	} else {
+		out = fmt.Sprintf("mock run completed for job #%d", job.ID)
+	}
+	return RoughPostRunResult{OutputRaw: []byte(out)}, nil
 }

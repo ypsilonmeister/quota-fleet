@@ -215,6 +215,7 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		ChainSweepInterval:  cfg.EffectiveChainSweepInterval(),
 		ChainStallAfter:     cfg.Chains.EffectiveStallAfter(),
 		ChainApprovalPush:   approvalPush,
+		RoughSweepInterval:  cfg.EffectiveRoughSweepInterval(),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "init runtime failed: %v\n", err)
@@ -293,6 +294,8 @@ func runServeContext(ctx context.Context, args []string, stdout, stderr io.Write
 		PublishGrants: publishGrants,
 		WorkdirAccess: workdirAccess,
 		JobLogReader:  jobLogReader,
+		RoughResults:  rt.RoughResults,
+		RoughWake:     rt.RoughDriver.Wake,
 
 		ExplainAutoRelease: rt.GateChecker.ExplainAutoRelease,
 	})

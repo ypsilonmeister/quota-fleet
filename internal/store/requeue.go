@@ -12,8 +12,9 @@ import (
 
 // RequeueDecision says whether a rate-limited claimed job goes back to queued (Issue #56).
 type RequeueDecision struct {
-	Requeue    bool
-	MaxRetries int
+	Requeue          bool
+	MaxRetries       int
+	UnlimitedRetries bool
 	// Why explains a "no" for logs (empty when Requeue is true).
 	Why string
 }
@@ -21,6 +22,10 @@ type RequeueDecision struct {
 // requeueDecision applies the requeue policy to job on its cooldown pool. chainStep is the
 // chain_steps.step of the job ("" outside a chain run).
 func (s *Store) requeueDecision(job *Job, pool, chainStep string) RequeueDecision {
+	if job.RoughTaskID != "" {
+		// Spec #4 (Issue #240): rough tasks never fail on quota exhaustion and have no retry cap.
+		return RequeueDecision{Requeue: true, UnlimitedRetries: true}
+	}
 	if s.config == nil {
 		return RequeueDecision{Why: "no config"}
 	}
@@ -123,7 +128,42 @@ func (s *Store) RequeueOnRateLimitWithRetryAfter(ctx context.Context, jobID int6
 			return nil
 		}
 
-		if job.RateLimitRetries >= dec.MaxRetries {
+		if job.RoughTaskID != "" {
+			rt, rerr := queryRoughTaskByID(ctx, conn, job.RoughTaskID)
+			stopReason := ""
+			if errors.Is(rerr, ErrNotFound) {
+				stopReason = "rough task deleted"
+			} else if rerr != nil {
+				return rerr
+			} else if rt.Status == RoughTaskPaused || rt.Status == RoughTaskStopped {
+				stopReason = "rough task " + string(rt.Status)
+			}
+			if stopReason != "" {
+				c, started, err := s.recordCooldown(ctx, conn, job, pattern, now, retryAfterAt)
+				if err != nil {
+					return err
+				}
+				resCancel, err := s.cancelClaimedTx(ctx, conn, changes, jobID, claimToken, stopReason)
+				if err != nil {
+					return err
+				}
+				_, _ = conn.ExecContext(ctx, `
+					UPDATE rough_task_runs SET status = 'cancelled', last_error = ?, retry_after = NULL, wait_reason = '', completed_at = ?, updated_at = ?
+					WHERE job_id = ? AND status IN ('queued', 'quota_waiting', 'running')
+				`, stopReason, nowStr, nowStr, jobID)
+				_, _ = conn.ExecContext(ctx, `
+					UPDATE rough_task_items SET status = 'pending', updated_at = ?
+					WHERE status = 'running' AND id IN (SELECT item_id FROM rough_task_runs WHERE job_id = ?)
+				`, nowStr, jobID)
+				out = &FailResult{Job: resCancel.Job}
+				if started {
+					out.Cooldown = c
+				}
+				return nil
+			}
+		}
+
+		if !dec.UnlimitedRetries && job.RateLimitRetries >= dec.MaxRetries {
 			exhausted := fmt.Sprintf("rate limit retries exhausted (%d/%d): %s", job.RateLimitRetries, dec.MaxRetries, reason)
 			out, err = s.failClaimedTx(ctx, conn, changes, jobID, claimToken, exhausted, resultText, pattern, now, retryAfterAt)
 			return err
@@ -134,11 +174,35 @@ func (s *Store) RequeueOnRateLimitWithRetryAfter(ctx context.Context, jobID int6
 			return err
 		}
 		retry := job.RateLimitRetries + 1
-		lastError := fmt.Sprintf("rate limited; requeued (retry %d/%d): %s", retry, dec.MaxRetries, reason)
+		var lastError string
+		if dec.UnlimitedRetries {
+			lastError = fmt.Sprintf("rate limited; requeued (retry %d, unlimited): %s", retry, reason)
+		} else {
+			lastError = fmt.Sprintf("rate limited; requeued (retry %d/%d): %s", retry, dec.MaxRetries, reason)
+		}
 		var retryAfter any
 		if c != nil {
 			lastError += " [" + c.Reason() + "]"
 			retryAfter = formatTime(c.ActiveUntil)
+		} else if dec.UnlimitedRetries {
+			// Safe, overflow-free exponential fallback backoff when pool cooldowns are disabled
+			// or pool is unconfigured (design-review.md Finding #4): 5m * 2^min(retries, 4) capped at 60m.
+			exp := job.RateLimitRetries
+			if exp < 0 {
+				exp = 0
+			}
+			if exp > 4 {
+				exp = 4
+			}
+			backoff := 5 * time.Minute * time.Duration(1<<exp)
+			if backoff > 60*time.Minute {
+				backoff = 60 * time.Minute
+			}
+			until := now.Add(backoff)
+			if retryAfterAt != nil && retryAfterAt.After(until) {
+				until = retryAfterAt.UTC()
+			}
+			retryAfter = formatTime(until)
 		} else if retryAfterAt != nil && retryAfterAt.After(now) {
 			retryAfter = formatTime(retryAfterAt.UTC())
 		}
@@ -173,6 +237,37 @@ func (s *Store) RequeueOnRateLimitWithRetryAfter(ctx context.Context, jobID int6
 		}
 		if err := s.insertOutboxTx(ctx, conn, jobID, "rate_limit_requeue", "queued", nowStr); err != nil {
 			return err
+		}
+		if job.RoughTaskID != "" {
+			// Sync rough_tasks and rough_task_runs to quota_waiting atomically, with session_epoch fencing.
+			if _, err := conn.ExecContext(ctx, `
+				UPDATE rough_task_runs
+				SET status = 'quota_waiting',
+					rate_limit_retries = ?,
+					retry_after = ?,
+					wait_reason = ?,
+					session_id = CASE WHEN ? <> '' AND session_epoch = (SELECT session_epoch FROM rough_tasks WHERE id = rough_task_runs.rough_task_id) THEN ? ELSE session_id END,
+					updated_at = ?
+				WHERE job_id = ? AND status IN ('queued', 'quota_waiting', 'running')
+			`, retry, retryAfter, lastError, job.SessionID, job.SessionID, nowStr, jobID); err != nil {
+				return err
+			}
+			if job.SessionID != "" {
+				if _, err := conn.ExecContext(ctx, `
+					UPDATE rough_tasks
+					SET session_id = ?, session_source = ?, session_endpoint = ?, session_account = ?, updated_at = ?
+					WHERE id = ? AND session_epoch = (SELECT session_epoch FROM rough_task_runs WHERE job_id = ? LIMIT 1)
+				`, job.SessionID, job.SessionSource, job.SessionEndpoint, job.SessionAccount, nowStr, job.RoughTaskID, jobID); err != nil {
+					return err
+				}
+			}
+			if _, err := conn.ExecContext(ctx, `
+				UPDATE rough_tasks
+				SET status = 'quota_waiting', updated_at = ?
+				WHERE id = ? AND status = 'running'
+			`, nowStr, job.RoughTaskID); err != nil {
+				return err
+			}
 		}
 		j, err := queryJobByID(ctx, conn, jobID)
 		if err != nil {
@@ -322,6 +417,10 @@ func (s *Store) requeueVerdicts(ctx context.Context, jobID int64) (map[int64]Req
 	for _, j := range jobs {
 		pool := s.cooldownPool(j.Pool, j.Agent, j.Model)
 		failover := s.requeueFailover(pool)
+		if j.RoughTaskID != "" {
+			// Spec #6: rough tasks fix their provider/pool after start; never fail over.
+			failover = false
+		}
 		v := (*fnp)(ctx, j, pool, failover)
 		if v.SelectedPool == pool {
 			v.SelectedPool = ""

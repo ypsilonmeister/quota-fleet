@@ -38,7 +38,10 @@ func (s *Store) workspaceKey(job *Job) workspaceKey {
 	}
 
 	var branch string
-	if job.WorktreeAllocationID != "" {
+	if job.RoughTaskID != "" {
+		// Serialize every job belonging to the same rough task, even for non-git workdirs.
+		branch = RoughRequestIDPrefix + job.RoughTaskID
+	} else if job.WorktreeAllocationID != "" {
 		// Every job of one managed worktree is serialised, however it named it.
 		branch = job.AllocationBranch
 	} else if job.WorktreeSpec != nil {
@@ -90,7 +93,7 @@ func (s *Store) HeldWorkspaceConflict(ctx context.Context, held *HeldJob) (*Work
 		return nil, nil
 	}
 	payload := held.Payload
-	job := &Job{Host: payload.Host, Workdir: payload.Workdir, WorktreeSpec: payload.WorktreeSpec, TargetRef: payload.TargetRef}
+	job := &Job{Host: payload.Host, Workdir: payload.Workdir, WorktreeSpec: payload.WorktreeSpec, TargetRef: payload.TargetRef, RoughTaskID: held.RoughTaskID}
 	return findWorkspaceConflict(ctx, s.readDB, 0, s.workspaceKey(job))
 }
 

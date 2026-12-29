@@ -573,9 +573,20 @@ func BuildPromptText(job *store.Job) string {
 		body += "\n"
 	}
 	if job.RateLimitRetries > 0 {
-		body = rateLimitRetryNote(job.RateLimitRetries) + body
+		if job.RoughTaskID != "" {
+			body = roughRateLimitRetryNote(job.RateLimitRetries) + body
+		} else {
+			body = rateLimitRetryNote(job.RateLimitRetries) + body
+		}
 	}
 	return body
+}
+
+// roughRateLimitRetryNote is prepended on automatic rate-limit resumes for rough task jobs
+// without assuming a git repository or summary.md (Issue #240).
+func roughRateLimitRetryNote(retry int) string {
+	return fmt.Sprintf("[quota-fleet] This is automatic resume %d after a provider usage/rate limit on the same session. "+
+		"Check the current working directory state, preserve valid partial work, and continue completing the task.\n\n", retry)
 }
 
 // rateLimitRetryNote is prepended to the prompt of a run that follows a rate-limit requeue

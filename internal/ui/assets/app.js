@@ -1073,11 +1073,52 @@
     };
   }
 
+  // ==================== Pure Rough Task Helpers ====================
+  function roughStatusLabelKey(status) {
+    switch (status) {
+      case "idle": return "rough.statusIdle";
+      case "running": return "rough.statusRunning";
+      case "quota_waiting": return "rough.statusQuotaWaiting";
+      case "paused": return "rough.statusPaused";
+      case "stopped": return "rough.statusStopped";
+      default: return "";
+    }
+  }
+
+  function roughItemStatusLabelKey(status) {
+    switch (status) {
+      case "pending": return "rough.itemPending";
+      case "running": return "rough.itemRunning";
+      case "done": return "rough.itemDone";
+      case "failed": return "rough.itemFailed";
+      case "cancelled": return "rough.itemCancelled";
+      default: return "";
+    }
+  }
+
+  function classifyRoughDiffLine(line) {
+    const s = String(line || "");
+    if (s.startsWith("@@")) return "hunk";
+    if (s.startsWith("+++") || s.startsWith("---") || s.startsWith("diff --git ") || s.startsWith("index ")) return "meta";
+    if (s.startsWith("+")) return "add";
+    if (s.startsWith("-")) return "del";
+    return "ctx";
+  }
+
+  function roughRunFileURL(taskID, seq, filePath, raw) {
+    const base = "/rough-tasks/" + encodeURIComponent(String(taskID || "")) + "/runs/" + encodeURIComponent(String(seq || "")) + "/files?path=" + encodeURIComponent(String(filePath || ""));
+    return raw ? base + "&raw=1" : base;
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       jobStatusLabel, describeCriteria, describeResult, describeFailure,
       createJobLogController,
       stripLogANSI,
+      roughStatusLabelKey: roughStatusLabelKey,
+      roughItemStatusLabelKey: roughItemStatusLabelKey,
+      classifyRoughDiffLine: classifyRoughDiffLine,
+      roughRunFileURL: roughRunFileURL,
       detectPreferredDirection: detectPreferredDirection,
       resolveDirection: resolveDirection,
       buildJobForest: buildJobForest,
@@ -1541,6 +1582,13 @@ function formatTime(iso) {
     if (p === "/ui/jobs/new") {
       return { name: "new-job" };
     }
+    if (p === "/ui/rough-tasks") {
+      return { name: "rough-tasks", search: urlObj.searchParams };
+    }
+    const roughMatch = p.match(/^\/ui\/rough-tasks\/([^/]+)$/);
+    if (roughMatch) {
+      return { name: "rough-task-detail", id: decodeURIComponent(roughMatch[1]) };
+    }
     const jobMatch = p.match(/^\/ui\/jobs\/([^/]+)$/);
     if (jobMatch) {
       return { name: "job-detail", id: decodeURIComponent(jobMatch[1]) };
@@ -1577,7 +1625,9 @@ function formatTime(iso) {
     const links = document.querySelectorAll(".nav-link[data-route]");
     for (const link of links) {
       const target = link.getAttribute("data-route");
-      const active = target === routeName || (routeName === "job-detail" && target === "jobs");
+      const active = target === routeName ||
+        (routeName === "job-detail" && target === "jobs") ||
+        (routeName === "rough-task-detail" && target === "rough-tasks");
       link.classList.toggle("active", active);
     }
   }
@@ -1625,6 +1675,12 @@ function formatTime(iso) {
           break;
         case "new-job":
           await renderNewJobForm();
+          break;
+        case "rough-tasks":
+          await renderRoughTasksList();
+          break;
+        case "rough-task-detail":
+          await renderRoughTaskDetail(route.id);
           break;
         case "chain-detail":
           await renderChainDetail(route.id);
@@ -5136,6 +5192,713 @@ function formatTime(iso) {
     void refreshHeaderMeta();
     void renderCurrentRoute();
   });
+
+  // ==================== Rough Tasks Views (Issue #240) ====================
+  function roughStatusBadge(status) {
+    const key = roughStatusLabelKey(status);
+    return el("span", {
+      className: "badge badge-" + String(status || "idle").replace(/[^a-zA-Z0-9_-]/g, ""),
+      text: key ? L(key) : String(status || "-")
+    });
+  }
+
+  function roughItemStatusBadge(status) {
+    const key = roughItemStatusLabelKey(status);
+    return el("span", {
+      className: "badge badge-" + String(status || "pending").replace(/[^a-zA-Z0-9_-]/g, ""),
+      text: key ? L(key) : String(status || "-")
+    });
+  }
+
+  async function renderRoughTasksList() {
+    setLoading(L("rough.title"));
+    if (!state.meta) {
+      await refreshHeaderMeta();
+    }
+    const res = await apiFetch("/rough-tasks?limit=100");
+    if (!res.ok) {
+      dom.app.replaceChildren(
+        el("div", { className: "page-header" }, [el("h1", { text: L("rough.title") })]),
+        el("div", { className: "alert alert-error", text: errorMessageFromResp(res, "rough.fetchFailed") })
+      );
+      return;
+    }
+    const tasks = (res.data && Array.isArray(res.data.tasks)) ? res.data.tasks : [];
+
+    const header = el("div", { className: "page-header" }, [
+      el("h1", { id: "rough-list-heading", text: L("rough.title") })
+    ]);
+
+    // Table card
+    let listNode;
+    if (tasks.length === 0) {
+      listNode = el("div", { className: "card empty-state", text: L("rough.empty") });
+    } else {
+      const tbody = el("tbody", {}, tasks.map(function (task) {
+        const modelText = task.model || task.agent
+          ? [task.agent, task.model, task.effort].filter(Boolean).join(" / ")
+          : L("rough.autoAtStart");
+        const progressText = String(task.done_items || 0) + " / " + String(task.total_items || 0);
+        const statusCell = el("td", {}, [roughStatusBadge(task.status)]);
+        if (task.status === "quota_waiting" && task.latest_run && task.latest_run.retry_after) {
+          statusCell.appendChild(el("div", {
+            className: "small muted",
+            text: formatTime(task.latest_run.retry_after)
+          }));
+        }
+        return el("tr", {}, [
+          el("td", {}, [navLink("/ui/rough-tasks/" + encodeURIComponent(task.id), task.title, "link")]),
+          statusCell,
+          el("td", { className: "mono small", text: task.host + ":" + task.workdir }),
+          el("td", { className: "mono small", text: modelText }),
+          el("td", { className: "mono small", text: progressText }),
+          el("td", { className: "small muted", text: formatTime(task.updated_at) })
+        ]);
+      }));
+      listNode = el("div", { className: "card" }, [
+        el("div", {
+          tabindex: "0",
+          role: "region",
+          "aria-labelledby": "rough-list-heading",
+          className: "table-wrap rough-table-wrap"
+        }, [
+          el("table", {}, [
+            el("thead", {}, [
+              el("tr", {}, [
+                el("th", { text: L("rough.colTitle") }),
+                el("th", { text: L("rough.colStatus") }),
+                el("th", { text: L("rough.colTarget") }),
+                el("th", { text: L("rough.colModel") }),
+                el("th", { text: L("rough.colProgress") }),
+                el("th", { text: L("rough.colUpdated") })
+              ])
+            ]),
+            tbody
+          ])
+        ])
+      ]);
+    }
+
+    // Create form card
+    const hosts = (state.meta && Array.isArray(state.meta.hosts)) ? state.meta.hosts : [];
+    const agents = (state.meta && Array.isArray(state.meta.agents)) ? state.meta.agents : [];
+    const titleInput = el("input", { type: "text", required: true });
+    let hostInput;
+    if (hosts.length > 0) {
+      hostInput = el("select", { required: true }, hosts.map(function (h) {
+        return el("option", { value: h, text: h });
+      }));
+    } else {
+      hostInput = el("input", { type: "text", required: true });
+    }
+    const workdirInput = el("input", { type: "text", required: true });
+    const agentSelect = el("select", {}, [
+      el("option", { value: "", text: L("rough.autoRecommended") })
+    ].concat(agents.map(function (a) {
+      return el("option", { value: a, text: a });
+    })));
+    const modelInput = el("input", { type: "text" });
+    const effortInput = el("input", { type: "text" });
+    const itemsTextarea = el("textarea", { rows: "4" });
+    const formErr = el("div", { className: "alert alert-error", hidden: true });
+
+    async function submitCreate(autoStart) {
+      formErr.hidden = true;
+      const rawLines = String(itemsTextarea.value || "").split("\n")
+        .map(function (s) { return s.trim(); })
+        .filter(Boolean);
+      const payload = {
+        title: String(titleInput.value || "").trim(),
+        host: String(hostInput.value || "").trim(),
+        workdir: String(workdirInput.value || "").trim(),
+        agent: String(agentSelect.value || "").trim(),
+        model: String(modelInput.value || "").trim(),
+        effort: String(effortInput.value || "").trim(),
+        items: rawLines.map(function (line) { return { title: line }; }),
+        auto_start: Boolean(autoStart)
+      };
+      const createRes = await apiFetch("/rough-tasks", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      if (!createRes.ok) {
+        i18n.setText(formErr, errorMessageFromResp(createRes, "rough.createFailed"));
+        formErr.hidden = false;
+        return;
+      }
+      showBanner("success", L("rough.created"));
+      const createdTask = createRes.data && createRes.data.task;
+      if (createdTask && createdTask.id) {
+        navigate("/ui/rough-tasks/" + encodeURIComponent(createdTask.id));
+      } else {
+        await renderRoughTasksList();
+      }
+    }
+
+    const createForm = el("form", {
+      className: "form-stack",
+      onSubmit: function (ev) {
+        ev.preventDefault();
+        void submitCreate(false);
+      }
+    }, [
+      el("label", { className: "field" }, [
+        el("span", { className: "field-label", text: L("rough.fieldTitle") }),
+        titleInput
+      ]),
+      el("div", { className: "rough-grid" }, [
+        el("label", { className: "field" }, [
+          el("span", { className: "field-label", text: L("rough.fieldHost") }),
+          hostInput
+        ]),
+        el("label", { className: "field" }, [
+          el("span", { className: "field-label", text: L("rough.fieldWorkdir") }),
+          workdirInput
+        ])
+      ]),
+      el("div", { className: "rough-grid" }, [
+        el("label", { className: "field" }, [
+          el("span", { className: "field-label", text: L("rough.fieldAgent") }),
+          agentSelect
+        ]),
+        el("label", { className: "field" }, [
+          el("span", { className: "field-label", text: L("rough.fieldModel") }),
+          modelInput
+        ]),
+        el("label", { className: "field" }, [
+          el("span", { className: "field-label", text: L("rough.fieldEffort") }),
+          effortInput
+        ])
+      ]),
+      el("label", { className: "field" }, [
+        el("span", { className: "field-label", text: L("rough.fieldItems") }),
+        itemsTextarea,
+        el("span", { className: "small muted", text: L("rough.fieldItemsHint") })
+      ]),
+      formErr,
+      el("div", { className: "btn-row" }, [
+        el("button", { type: "submit", className: "btn btn-primary", text: L("rough.createSubmit") }),
+        el("button", {
+          type: "button",
+          className: "btn",
+          text: L("rough.createAndStart"),
+          onClick: function () { void submitCreate(true); }
+        })
+      ])
+    ]);
+
+    const createCard = el("div", { className: "card" }, [
+      el("h2", { className: "section-title", text: L("rough.createHeading") }),
+      createForm
+    ]);
+
+    dom.app.replaceChildren(header, listNode, createCard);
+  }
+
+  async function renderRoughTaskDetail(taskID) {
+    setLoading(L("rough.title"));
+    if (!state.meta) {
+      await refreshHeaderMeta();
+    }
+    const res = await apiFetch("/rough-tasks/" + encodeURIComponent(taskID));
+    if (!res.ok || !res.data || !res.data.task) {
+      dom.app.replaceChildren(
+        el("div", { className: "page-header" }, [
+          navLink("/ui/rough-tasks", L("rough.backToList"), "btn btn-sm btn-ghost")
+        ]),
+        el("div", { className: "alert alert-error", text: errorMessageFromResp(res, "rough.fetchFailed") })
+      );
+      return;
+    }
+    const task = res.data.task;
+    const items = Array.isArray(res.data.items) ? res.data.items : [];
+    const runs = Array.isArray(res.data.runs) ? res.data.runs : [];
+    const isActive = task.status === "running" || task.status === "quota_waiting";
+
+    async function doAction(path, method, bodyObj, successKey) {
+      const opts = { method: method };
+      if (bodyObj !== undefined) {
+        opts.body = JSON.stringify(bodyObj);
+      }
+      const r = await apiFetch(path, opts);
+      if (!r.ok) {
+        showBanner("error", errorMessageFromResp(r, "rough.actionFailed"));
+        return false;
+      }
+      if (successKey) {
+        showBanner("success", L(successKey));
+      }
+      await renderRoughTaskDetail(taskID);
+      return true;
+    }
+
+    // Header + Control Bar
+    const header = el("div", { className: "page-header" }, [
+      el("div", {}, [
+        navLink("/ui/rough-tasks", L("rough.backToList"), "btn btn-sm btn-ghost"),
+        el("h1", { text: task.title })
+      ]),
+      el("div", { className: "btn-row" }, [
+        roughStatusBadge(task.status),
+        el("button", {
+          type: "button",
+          className: "btn btn-sm btn-primary",
+          text: L("rough.start"),
+          onClick: function () { void doAction("/rough-tasks/" + encodeURIComponent(taskID) + "/start", "POST"); }
+        }),
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: L("rough.pause"),
+          onClick: function () { void doAction("/rough-tasks/" + encodeURIComponent(taskID) + "/pause", "POST", { cancel_running: false }); }
+        }),
+        el("button", {
+          type: "button",
+          className: "btn btn-sm btn-ghost",
+          text: L("rough.pauseCancel"),
+          onClick: function () { void doAction("/rough-tasks/" + encodeURIComponent(taskID) + "/pause", "POST", { cancel_running: true }); }
+        }),
+        el("button", {
+          type: "button",
+          className: "btn btn-sm btn-danger",
+          text: L("rough.delete"),
+          onClick: async function () {
+            if (!window.confirm(t("rough.deleteConfirm"))) return;
+            const r = await apiFetch("/rough-tasks/" + encodeURIComponent(taskID) + "?force=true", { method: "DELETE" });
+            if (!r.ok) {
+              showBanner("error", errorMessageFromResp(r, "rough.actionFailed"));
+              return;
+            }
+            navigate("/ui/rough-tasks");
+          }
+        })
+      ])
+    ]);
+
+    const blocks = [header];
+
+    // Quota waiting banner
+    if (task.status === "quota_waiting") {
+      const latest = task.latest_run || (runs.length > 0 ? runs[0] : null);
+      blocks.push(el("div", {
+        className: "alert alert-warn",
+        text: L("rough.quotaWaitingBanner", {
+          pool: task.pool || "-",
+          retries: latest ? String(latest.rate_limit_retries || 0) : "0",
+          retryAfter: latest && latest.retry_after ? formatTime(latest.retry_after) : "-"
+        })
+      }));
+    }
+    if (task.last_error) {
+      blocks.push(el("div", { className: "alert alert-error", text: task.last_error }));
+    }
+
+    // Session & Settings card
+    const summaryRows = [
+      el("div", {}, [el("span", { className: "small muted", text: L("rough.workdir") }), el("div", { className: "mono", text: task.host + ":" + task.workdir })]),
+      el("div", {}, [el("span", { className: "small muted", text: L("rough.provider") }), el("div", { className: "mono", text: task.agent ? (task.agent + (task.model ? " / " + task.model : "")) : L("rough.autoAtStart") })]),
+      el("div", {}, [el("span", { className: "small muted", text: L("rough.pool") }), el("div", { className: "mono", text: task.pool || "-" })]),
+      el("div", {}, [el("span", { className: "small muted", text: L("rough.session") }), el("div", { className: "mono small", text: task.session_id || L("rough.sessionNone") })])
+    ];
+
+    const sameModelInput = el("input", { type: "text", value: task.model || "", disabled: isActive });
+    const sameEffortInput = el("input", { type: "text", value: task.effort || "", disabled: isActive });
+    const settingsForm = el("form", {
+      className: "form-stack",
+      onSubmit: function (ev) {
+        ev.preventDefault();
+        void doAction("/rough-tasks/" + encodeURIComponent(taskID) + "/settings", "PATCH", {
+          model: String(sameModelInput.value || "").trim(),
+          effort: String(sameEffortInput.value || "").trim()
+        }, "rough.settingsSaved");
+      }
+    }, [
+      el("h2", { className: "section-title", text: L("rough.settingsHeading") }),
+      el("div", { className: "rough-grid" }, [
+        el("label", { className: "field" }, [
+          el("span", { className: "field-label", text: L("rough.fieldModel") }),
+          sameModelInput
+        ]),
+        el("label", { className: "field" }, [
+          el("span", { className: "field-label", text: L("rough.fieldEffort") }),
+          sameEffortInput
+        ])
+      ]),
+      el("div", { className: "btn-row" }, [
+        el("button", { type: "submit", className: "btn btn-sm", disabled: isActive, text: L("rough.saveSettings") })
+      ])
+    ]);
+
+    const agents = (state.meta && Array.isArray(state.meta.agents)) ? state.meta.agents : [];
+    const switchAgentInput = agents.length > 0
+      ? el("select", { disabled: isActive }, [el("option", { value: "", text: L("rough.autoRecommended") })].concat(agents.map(function (a) {
+        return el("option", { value: a, text: a, selected: a === task.agent });
+      })))
+      : el("input", { type: "text", value: task.agent || "", disabled: isActive });
+    const switchModelInput = el("input", { type: "text", value: "", disabled: isActive });
+    const handoffInput = el("textarea", { rows: "3", placeholder: L("rough.handoffPlaceholder"), disabled: isActive });
+    const switchDetails = el("details", { className: "rough-details" }, [
+      el("summary", { text: L("rough.switchProviderSummary") }),
+      el("form", {
+        className: "form-stack",
+        onSubmit: function (ev) {
+          ev.preventDefault();
+          void doAction("/rough-tasks/" + encodeURIComponent(taskID) + "/settings", "PATCH", {
+            agent: String(switchAgentInput.value || "").trim(),
+            model: String(switchModelInput.value || "").trim(),
+            new_session: true,
+            handoff_note: String(handoffInput.value || "").trim()
+          }, "rough.settingsSaved");
+        }
+      }, [
+        el("div", { className: "rough-grid" }, [
+          el("label", { className: "field" }, [
+            el("span", { className: "field-label", text: L("rough.fieldAgent") }),
+            switchAgentInput
+          ]),
+          el("label", { className: "field" }, [
+            el("span", { className: "field-label", text: L("rough.fieldModel") }),
+            switchModelInput
+          ])
+        ]),
+        el("label", { className: "field" }, [
+          el("span", { className: "field-label", text: L("rough.handoffNote") }),
+          handoffInput
+        ]),
+        el("div", { className: "btn-row" }, [
+          el("button", { type: "submit", className: "btn btn-sm btn-primary", disabled: isActive, text: L("rough.switchProviderSubmit") })
+        ])
+      ])
+    ]);
+
+    blocks.push(el("div", { className: "card" }, [
+      el("div", { className: "rough-grid" }, summaryRows),
+      settingsForm,
+      switchDetails
+    ]));
+
+    // Manual Prompt Input card (Spec #5)
+    const promptTextarea = el("textarea", { rows: "3", required: true, placeholder: L("rough.promptPlaceholder") });
+    const resumeTodosCheck = el("input", { type: "checkbox" });
+    const promptForm = el("form", {
+      className: "form-stack",
+      onSubmit: function (ev) {
+        ev.preventDefault();
+        const body = { prompt: String(promptTextarea.value || "").trim() };
+        if (resumeTodosCheck.checked) {
+          body.resume_todos = true;
+        }
+        void doAction("/rough-tasks/" + encodeURIComponent(taskID) + "/prompt", "POST", body, "rough.promptSent");
+      }
+    }, [
+      el("h2", { className: "section-title", text: L("rough.promptHeading") }),
+      promptTextarea,
+      el("label", { className: "checkbox-label" }, [
+        resumeTodosCheck,
+        el("span", { text: L("rough.promptResumeTodos") })
+      ]),
+      el("div", { className: "btn-row" }, [
+        el("button", {
+          type: "submit",
+          className: "btn btn-primary",
+          text: isActive ? L("rough.promptInterruptActive") : L("rough.promptResumeIdle")
+        })
+      ])
+    ]);
+    blocks.push(el("div", { className: "card" }, [promptForm]));
+
+    // Todo List card (AC 1 & AC 2)
+    const pendingTodos = items.filter(function (it) { return it.kind === "todo" && it.status === "pending"; });
+    async function movePendingTodo(itemID, delta) {
+      const idx = pendingTodos.findIndex(function (it) { return it.id === itemID; });
+      const nextIdx = idx + delta;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= pendingTodos.length) return;
+      const ids = pendingTodos.map(function (it) { return it.id; });
+      const tmp = ids[idx];
+      ids[idx] = ids[nextIdx];
+      ids[nextIdx] = tmp;
+      await doAction("/rough-tasks/" + encodeURIComponent(taskID) + "/items/reorder", "POST", { item_ids: ids });
+    }
+
+    const todoRows = items.length === 0
+      ? [el("div", { className: "empty-state", text: L("rough.todoEmpty") })]
+      : items.map(function (it) {
+        const pendingIdx = pendingTodos.findIndex(function (p) { return p.id === it.id; });
+        const actions = [];
+        if (pendingIdx >= 0) {
+          actions.push(el("button", {
+            type: "button",
+            className: "btn btn-sm btn-ghost",
+            disabled: pendingIdx === 0,
+            text: L("rough.moveUp"),
+            onClick: function () { void movePendingTodo(it.id, -1); }
+          }));
+          actions.push(el("button", {
+            type: "button",
+            className: "btn btn-sm btn-ghost",
+            disabled: pendingIdx === pendingTodos.length - 1,
+            text: L("rough.moveDown"),
+            onClick: function () { void movePendingTodo(it.id, 1); }
+          }));
+        }
+        if (it.status !== "running") {
+          actions.push(el("button", {
+            type: "button",
+            className: "btn btn-sm btn-ghost",
+            text: L("rough.deleteItem"),
+            onClick: function () { void doAction("/rough-tasks/" + encodeURIComponent(taskID) + "/items/" + encodeURIComponent(it.id), "DELETE"); }
+          }));
+        }
+        const metaLine = el("div", { className: "btn-row" }, [
+          el("span", { className: "badge", text: it.kind === "prompt" ? L("rough.kindPrompt") : L("rough.kindTodo") }),
+          roughItemStatusBadge(it.status),
+          el("strong", { text: it.title })
+        ]);
+        const mainChildren = [metaLine];
+        if (it.body) {
+          mainChildren.push(el("div", { className: "small muted", text: it.body }));
+        }
+        if (it.completion_note) {
+          mainChildren.push(el("div", { className: "small", text: it.completion_note }));
+        }
+        return el("div", { className: "rough-todo-row" }, [
+          el("div", { className: "rough-todo-main" }, mainChildren),
+          el("div", { className: "rough-todo-actions" }, actions)
+        ]);
+      });
+
+    const addItemTitle = el("input", { type: "text", required: true });
+    const addItemBody = el("input", { type: "text" });
+    const addItemForm = el("form", {
+      className: "form-stack",
+      onSubmit: function (ev) {
+        ev.preventDefault();
+        void doAction("/rough-tasks/" + encodeURIComponent(taskID) + "/items", "POST", {
+          title: String(addItemTitle.value || "").trim(),
+          body: String(addItemBody.value || "").trim()
+        });
+      }
+    }, [
+      el("div", { className: "rough-grid" }, [
+        el("label", { className: "field" }, [
+          el("span", { className: "field-label", text: L("rough.addItemTitle") }),
+          addItemTitle
+        ]),
+        el("label", { className: "field" }, [
+          el("span", { className: "field-label", text: L("rough.addItemBody") }),
+          addItemBody
+        ])
+      ]),
+      el("div", { className: "btn-row" }, [
+        el("button", { type: "submit", className: "btn btn-sm btn-primary", text: L("rough.addItemSubmit") })
+      ])
+    ]);
+
+    blocks.push(el("div", { className: "card" }, [
+      el("h2", { className: "section-title", text: L("rough.todoHeading") }),
+      addItemForm,
+      el("div", { className: "rough-todo-list" }, todoRows)
+    ]));
+
+    // Run History & Result Viewer card (AC 6)
+    const runDetailContainer = el("div", {});
+    const runButtons = [];
+
+    async function loadRunDetail(seq) {
+      for (const b of runButtons) {
+        b.classList.toggle("active", b.dataset.seq === String(seq));
+      }
+      runDetailContainer.replaceChildren(el("div", { className: "empty-state", text: L("common.loading") }));
+      const runRes = await apiFetch("/rough-tasks/" + encodeURIComponent(taskID) + "/runs/" + encodeURIComponent(String(seq)));
+      if (!runRes.ok || !runRes.data) {
+        runDetailContainer.replaceChildren(el("div", { className: "alert alert-error", text: errorMessageFromResp(runRes, "rough.fetchFailed") }));
+        return;
+      }
+      const run = runRes.data.run;
+      const output = runRes.data.output || {};
+      const changes = runRes.data.changes || {};
+
+      // Accessible tabs (Output / Changes) with hidden="until-found" and beforematch sync
+      const tabOutID = "rough-tab-out-" + String(seq);
+      const tabChgID = "rough-tab-chg-" + String(seq);
+      const tabOut = el("button", {
+        type: "button",
+        role: "tab",
+        id: tabOutID,
+        className: "rough-tab",
+        "aria-selected": "true",
+        focusgroupstart: "",
+        text: L("rough.tabOutput")
+      });
+      const tabChg = el("button", {
+        type: "button",
+        role: "tab",
+        id: tabChgID,
+        className: "rough-tab",
+        "aria-selected": "false",
+        text: L("rough.tabChanges")
+      });
+      const tabs = [tabOut, tabChg];
+
+      const outInnerChildren = [];
+      if (run && run.status === "running" && run.job_id) {
+        outInnerChildren.push(navLink("/ui/jobs/" + encodeURIComponent(String(run.job_id)), L("rough.liveLogLink"), "btn btn-sm btn-ghost"));
+      }
+      if (output.truncated) {
+        outInnerChildren.push(el("div", { className: "alert alert-warn", text: L("rough.outputTruncated") }));
+      }
+      if (output.available && output.text) {
+        outInnerChildren.push(el("pre", { className: "log-viewer", text: output.text }));
+      } else {
+        outInnerChildren.push(el("div", { className: "empty-state", text: L("rough.outputEmpty") }));
+      }
+      const panelOut = el("div", {
+        role: "tabpanel",
+        "aria-labelledby": tabOutID,
+        tabindex: "0"
+      }, [el("div", { className: "rough-tabpanel-inner" }, outInnerChildren)]);
+
+      const chgInnerChildren = [];
+      const files = Array.isArray(changes.files) ? changes.files : [];
+      if (changes.is_git) {
+        const commits = Array.isArray(changes.commits) ? changes.commits : [];
+        if (commits.length > 0) {
+          chgInnerChildren.push(el("h3", { className: "small muted", text: L("rough.commitsHeading") }));
+          chgInnerChildren.push(el("ul", { className: "mono small" }, commits.map(function (c) {
+            return el("li", { text: String(c.sha || "").slice(0, 10) + " " + String(c.subject || "") });
+          })));
+        }
+        if (changes.stat) {
+          chgInnerChildren.push(el("h3", { className: "small muted", text: L("rough.diffStatHeading") }));
+          chgInnerChildren.push(el("pre", { className: "mono small", text: changes.stat }));
+        }
+        if (changes.diff_truncated) {
+          chgInnerChildren.push(el("div", { className: "alert alert-warn", text: L("rough.diffTruncated") }));
+        }
+        if (changes.diff) {
+          const diffLines = String(changes.diff).split("\n").map(function (line) {
+            return el("div", { className: "rough-diff-line rough-diff-" + classifyRoughDiffLine(line), text: line });
+          });
+          chgInnerChildren.push(el("div", { className: "rough-diff" }, diffLines));
+        } else if (files.length === 0) {
+          chgInnerChildren.push(el("div", { className: "empty-state", text: L("rough.diffEmpty") }));
+        }
+      } else {
+        chgInnerChildren.push(el("h3", { className: "small muted", text: L("rough.filesHeading") }));
+        if (files.length === 0) {
+          chgInnerChildren.push(el("div", { className: "empty-state", text: L("rough.filesEmpty") }));
+        } else {
+          const fileViewer = el("div", {}, [el("div", { className: "empty-state", text: L("rough.selectFileHint") })]);
+          async function showNonGitFile(f) {
+            fileViewer.replaceChildren(el("div", { className: "empty-state", text: L("common.loading") }));
+            const fr = await apiFetch(roughRunFileURL(taskID, seq, f.path, false));
+            if (!fr.ok || !fr.data) {
+              fileViewer.replaceChildren(el("div", { className: "alert alert-error", text: errorMessageFromResp(fr, "rough.fetchFailed") }));
+              return;
+            }
+            const fd = fr.data;
+            const viewerKids = [el("div", { className: "mono small", text: fd.path })];
+            if (!fd.content_stored) {
+              viewerKids.push(el("div", { className: "empty-state", text: L("rough.fileContentUnavailable") }));
+            } else if (fd.is_binary) {
+              viewerKids.push(el("div", { className: "alert alert-warn", text: L("rough.binaryFileNotice", { bytes: String(fd.size_bytes || 0) }) }));
+              viewerKids.push(el("a", {
+                href: roughRunFileURL(taskID, seq, fd.path, true),
+                className: "btn btn-sm",
+                text: L("rough.downloadRaw")
+              }));
+            } else {
+              if (fd.truncated) {
+                viewerKids.push(el("div", { className: "alert alert-warn", text: L("rough.fileTruncated") }));
+              }
+              viewerKids.push(el("pre", { className: "log-viewer", text: fd.content || "" }));
+            }
+            fileViewer.replaceChildren.apply(fileViewer, viewerKids);
+          }
+          const fileList = el("div", { className: "rough-file-list" }, files.map(function (f) {
+            return el("button", {
+              type: "button",
+              className: "btn btn-sm btn-ghost rough-run-btn mono",
+              text: "[" + f.change_type + "] " + f.path + " (" + String(f.size_bytes || 0) + " B)",
+              onClick: function () { void showNonGitFile(f); }
+            });
+          }));
+          chgInnerChildren.push(el("div", { className: "rough-file-split" }, [fileList, fileViewer]));
+        }
+      }
+      const panelChg = el("div", {
+        role: "tabpanel",
+        "aria-labelledby": tabChgID
+      }, [el("div", { className: "rough-tabpanel-inner" }, chgInnerChildren)]);
+      panelChg.hidden = "until-found";
+
+      const panels = [panelOut, panelChg];
+      function selectTab(idx) {
+        tabs.forEach(function (btn, i) {
+          const on = i === idx;
+          btn.setAttribute("aria-selected", on ? "true" : "false");
+          btn.toggleAttribute("focusgroupstart", on);
+          if (on) {
+            panels[i].hidden = false;
+            panels[i].setAttribute("tabindex", "0");
+          } else {
+            panels[i].hidden = "until-found";
+            panels[i].removeAttribute("tabindex");
+          }
+        });
+      }
+      tabs.forEach(function (btn, i) {
+        btn.addEventListener("click", function () { selectTab(i); });
+        btn.addEventListener("keydown", function (ev) {
+          if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+            ev.preventDefault();
+            const next = ev.key === "ArrowRight" ? (i + 1) % tabs.length : (i - 1 + tabs.length) % tabs.length;
+            selectTab(next);
+            tabs[next].focus();
+          }
+        });
+        panels[i].addEventListener("beforematch", function () { selectTab(i); });
+      });
+
+      const tablist = el("div", {
+        role: "tablist",
+        focusgroup: "tablist nomemory",
+        "aria-label": L("rough.tabListLabel"),
+        className: "rough-tablist"
+      }, tabs);
+      runDetailContainer.replaceChildren(tablist, panelOut, panelChg);
+    }
+
+    let runsBody;
+    if (runs.length === 0) {
+      runsBody = el("div", { className: "empty-state", text: L("rough.runsEmpty") });
+    } else {
+      for (const r of runs) {
+        const btn = el("button", {
+          type: "button",
+          className: "btn btn-sm btn-ghost rough-run-btn",
+          dataset: { seq: String(r.seq) },
+          text: L("rough.runLabel", { seq: String(r.seq), status: String(r.status || ""), files: String(r.changed_file_count || 0) }),
+          onClick: function () { void loadRunDetail(r.seq); }
+        });
+        runButtons.push(btn);
+      }
+      runsBody = el("div", { className: "rough-run-layout" }, [
+        el("div", { className: "rough-run-list" }, runButtons),
+        runDetailContainer
+      ]);
+    }
+
+    blocks.push(el("div", { className: "card" }, [
+      el("h2", { className: "section-title", text: L("rough.runsHeading") }),
+      runsBody
+    ]));
+
+    dom.app.replaceChildren.apply(dom.app, blocks);
+    if (runs.length > 0) {
+      await loadRunDetail(runs[0].seq);
+    }
+  }
 
   dom.btnToken.addEventListener("click", function () {
     showAuthGate("");
