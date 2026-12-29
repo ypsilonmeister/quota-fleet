@@ -617,3 +617,116 @@ func TestEngineBaselineConfigInheritedProjectAndAlteredCooldown(t *testing.T) {
 		t.Fatalf("expected cooldown_retry_after_unknown estimation flag on job:52, got %+v", rep.Diffs[1])
 	}
 }
+
+func TestEngineInitialActiveJobsTwoPassMaxClaimedAndProbeSlot(t *testing.T) {
+	from := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	to := from.Add(20 * time.Minute)
+	wReset := from.Add(72 * time.Hour)
+	sReset := from.Add(4 * time.Hour)
+
+	snap := makeV1Snap(from, map[string]quota.PoolSnapshot{
+		"codex":  {Status: "ok", WeeklyRemainingPercent: 80, WeeklyResetAt: &wReset, ShortRemainingPercent: intPtr(80), ShortResetAt: &sReset, MeasuredAt: from},
+		"claude": {Status: "ok", WeeklyRemainingPercent: 80, WeeklyResetAt: &wReset, ShortRemainingPercent: intPtr(80), ShortResetAt: &sReset, MeasuredAt: from},
+	})
+
+	// 1. Older queued job A followed by newer claimed job B under limits.max_claimed = 1.
+	// B completes at from+5m, so a new in-window registration C at from+1m must wait until
+	// A (which was queued before C) finishes, rather than A and B running concurrently.
+	claimedAt := from.Add(-2 * time.Minute)
+	bEnd := from.Add(5 * time.Minute)
+	aExec := 3 * time.Minute
+	aClaim := bEnd
+	aDone := aClaim.Add(aExec)
+
+	cfg := baseTestConfig()
+	cfg.Limits.MaxClaimed = 1
+
+	dsMax := &store.SimDataset{
+		WindowFrom: from,
+		WindowTo:   to,
+		Snapshots: []store.UsageSnapshotRow{
+			{ID: 1, FirstSeenAt: from, LastSeenAt: to.Add(-time.Minute), PollSeconds: 60, Format: quota.FormatV1, Status: store.UsageHistoryOK, SnapshotJSON: mustEncodeSnap(t, snap)},
+		},
+		InitialActiveJobs: []store.SimJobRecord{
+			// Sorted oldest-first: A (queued at t=from, claimed later at bEnd) before B (claimed before from).
+			{ID: 1, Status: store.StatusDone, Agent: "claude", Model: "claude-sonnet-5-5", Pool: "claude", Attempts: 1, CreatedAt: from.Add(-4 * time.Minute), ClaimedAt: &aClaim, CompletedAt: &aDone},
+			{ID: 2, Status: store.StatusDone, Agent: "claude", Model: "claude-sonnet-5-5", Pool: "claude", Attempts: 1, CreatedAt: from.Add(-3 * time.Minute), ClaimedAt: &claimedAt, CompletedAt: &bEnd},
+		},
+		Registrations: []store.SimRegistration{
+			{
+				RegistrationID:   "job:3",
+				SourceKind:       "job",
+				JobID:            3,
+				RegisteredAt:     from.Add(1 * time.Minute),
+				AdmissionRequest: &store.AdmissionRequest{Agent: "claude", Model: "claude-sonnet-5-5", Pool: "claude"},
+			},
+		},
+	}
+
+	repMax, err := Run(dsMax, Options{
+		From:            from,
+		To:              to,
+		BaseConfig:      cfg,
+		CandidateConfig: cfg,
+		BaselineMode:    BaselineConfig,
+		IncludeDetails:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// If A had been wrongly claimed at t=from (violating max_claimed=1), A would finish at from+3m
+	// and C would start at from+5m (queue_wait=240s). With two-pass seeding, B runs [from, from+5m),
+	// A runs [from+5m, from+8m), and C starts at from+8m (queue_wait=420s)!
+	if repMax.Diffs[0].Candidate.TotalWaitSeconds == nil || *repMax.Diffs[0].Candidate.TotalWaitSeconds != 420 {
+		t.Fatalf("expected job:3 to wait 420s (until B at +5m then A +3m), got %+v", repMax.Diffs[0].Candidate)
+	}
+
+	// 2. Already-claimed probe job in InitialActiveJobs under an expired uncleared cooldown at t=from
+	// must reserve probeJobKey so an in-window registration on the same pool cannot start a second probe.
+	cfgProbe := baseTestConfig()
+	cfgProbe.Limits.MaxClaimed = 3
+	probeEnd := from.Add(4 * time.Minute)
+	dsProbe := &store.SimDataset{
+		WindowFrom: from,
+		WindowTo:   to,
+		Snapshots: []store.UsageSnapshotRow{
+			{ID: 1, FirstSeenAt: from, LastSeenAt: to.Add(-time.Minute), PollSeconds: 60, Format: quota.FormatV1, Status: store.UsageHistoryOK, SnapshotJSON: mustEncodeSnap(t, snap)},
+		},
+		InitialCooldowns: map[string]quota.CooldownState{
+			"codex": {
+				Pool:            "codex",
+				TriggeredAt:     from.Add(-10 * time.Minute),
+				ActiveUntil:     from.Add(-1 * time.Minute), // expired, uncleared!
+				ConsecutiveHits: 1,
+			},
+		},
+		InitialActiveJobs: []store.SimJobRecord{
+			{ID: 10, Status: store.StatusDone, Agent: "codex", Model: "gpt-6.2-sol", Pool: "codex", Attempts: 1, CreatedAt: from.Add(-3 * time.Minute), ClaimedAt: &claimedAt, CompletedAt: &probeEnd},
+		},
+		Registrations: []store.SimRegistration{
+			{
+				RegistrationID:   "job:11",
+				SourceKind:       "job",
+				JobID:            11,
+				RegisteredAt:     from.Add(1 * time.Minute),
+				AdmissionRequest: &store.AdmissionRequest{Agent: "codex", Model: "gpt-6.2-sol", Pool: "codex"},
+			},
+		},
+	}
+
+	repProbe, err := Run(dsProbe, Options{
+		From:            from,
+		To:              to,
+		BaseConfig:      cfgProbe,
+		CandidateConfig: cfgProbe,
+		BaselineMode:    BaselineConfig,
+		IncludeDetails:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Job:11 registers at +1m, must wait for initial probe job:10 to complete at +4m -> queue_wait = 180s.
+	if repProbe.Diffs[0].Candidate.TotalWaitSeconds == nil || *repProbe.Diffs[0].Candidate.TotalWaitSeconds != 180 {
+		t.Fatalf("expected job:11 to wait 180s for in-flight initial probe, got %+v", repProbe.Diffs[0].Candidate)
+	}
+}

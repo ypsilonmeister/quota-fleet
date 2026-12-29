@@ -66,9 +66,9 @@ func Run(ds *store.SimDataset, opts Options) (*Report, error) {
 		FormatMode:       formatMode,
 	}, refCand)
 
+	refBase := buildReferenceTables(ds.HistoricalDoneJobs, resolveBasePool)
 	var baseRun *simRunResult
 	if baseMode == BaselineConfig {
-		refBase := buildReferenceTables(ds.HistoricalDoneJobs, resolveBasePool)
 		baseRun = runSimulation(ds, tl, runConfig{
 			BaseCfg:     opts.BaseConfig,
 			Cfg:         opts.BaseConfig,
@@ -76,7 +76,7 @@ func Run(ds *store.SimDataset, opts Options) (*Report, error) {
 			FormatMode:  formatMode,
 		}, refBase)
 	} else {
-		baseRun = buildRecordedBaseline(ds, resolveBasePool, refCand)
+		baseRun = buildRecordedBaseline(ds, resolveBasePool, refBase)
 	}
 
 	// Build aligned list of replayed registration pairs.

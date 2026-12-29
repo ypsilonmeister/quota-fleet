@@ -1118,13 +1118,11 @@ func (q *simReadTx) loadHistoricalAndClassifyUsage(ds *SimDataset, to time.Time,
 
 	// Collect all unique job records needing requeue & #108 overlap classification:
 	// in-window registration jobs + historical done jobs.
-	allPtrs := make([]*SimJobRecord, 0, len(ds.Registrations)+len(ds.HistoricalDoneJobs))
 	byID := make(map[int64][]*SimJobRecord)
 	registerPtr := func(j *SimJobRecord) {
 		if j == nil || j.ID <= 0 {
 			return
 		}
-		allPtrs = append(allPtrs, j)
 		byID[j.ID] = append(byID[j.ID], j)
 	}
 	for i := range ds.Registrations {

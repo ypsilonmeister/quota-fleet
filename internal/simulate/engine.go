@@ -582,92 +582,109 @@ func runSimulation(ds *store.SimDataset, tl *SnapshotTimeline, rc runConfig, ref
 		claimQueue = remaining
 	}
 
-	// Helper: enqueue a newly created or released job into waitingParent or claimQueue.
-	enqueueJob := func(job *simActiveJob, t time.Time) {
+	// Helper: stage a newly created or released job into waitingParent or claimQueue without dispatching.
+	stageJob := func(job *simActiveJob, t time.Time) {
 		if job.pool != "" {
 			simActiveLoad[job.pool]++
 		}
 		if job.parentID != nil && *job.parentID > 0 && !completedJobIDs[*job.parentID] {
 			// Check if parent exists in our known active/in-window set; if parent is already
-			// terminal failed/cancelled or unknown pre-window done, don't hang forever.
-			if rj, ok := ds.ReferencedJobs[*job.parentID]; ok && (rj.Status == store.StatusDone || rj.Status == store.StatusFailed || rj.Status == store.StatusCancelled) && (rj.CompletedAt == nil || rj.CompletedAt.Before(t)) {
+			// terminal at t or unknown pre-window done, don't hang forever.
+			if rj, ok := ds.ReferencedJobs[*job.parentID]; ok && ((rj.Status == store.StatusDone && (rj.CompletedAt == nil || rj.CompletedAt.Before(t))) ||
+				((rj.Status == store.StatusFailed || rj.Status == store.StatusCancelled) && rj.UpdatedAt.Before(t))) {
 				claimQueue = append(claimQueue, job)
 			} else {
 				waitingParent = append(waitingParent, job)
-				return
 			}
 		} else {
 			claimQueue = append(claimQueue, job)
 		}
+	}
+
+	// Helper: enqueue a newly created or released job and dispatch eligible claims.
+	enqueueJob := func(job *simActiveJob, t time.Time) {
+		stageJob(job, t)
 		dispatchClaimQueue(t)
 	}
 
-	// Seed InitialActiveJobs at t = from (design.md §4.2.2 & design-review.md finding 3).
+	// Seed InitialActiveJobs at t = from in two passes (design.md §4.2.2):
+	// Pass 1: already-claimed jobs (occupy max_claimed, active_load, and any post-expiry probe slot).
 	for i := range ds.InitialActiveJobs {
 		j := &ds.InitialActiveJobs[i]
+		if j.ClaimedAt == nil || !j.ClaimedAt.Before(from) {
+			continue
+		}
 		pool := resolvePool(j.Pool, j.Agent, j.Model)
-		if j.ClaimedAt != nil && j.ClaimedAt.Before(from) {
-			// Already claimed at t = from: occupies max_claimed + active_load.
-			claimedCount++
-			if pool != "" {
-				simActiveLoad[pool]++
-			}
-			var endAt time.Time
-			switch j.Status {
-			case store.StatusDone:
-				if j.CompletedAt != nil && !j.CompletedAt.IsZero() {
-					endAt = j.CompletedAt.UTC()
-				} else if j.UsageEnd != nil && !j.UsageEnd.MeasuredAt.IsZero() {
-					endAt = j.UsageEnd.MeasuredAt.UTC()
-				} else {
-					endAt = j.UpdatedAt.UTC()
-				}
-			case store.StatusFailed, store.StatusCancelled:
+		claimedCount++
+		if pool != "" {
+			simActiveLoad[pool]++
+		}
+		var endAt time.Time
+		switch j.Status {
+		case store.StatusDone:
+			if j.CompletedAt != nil && !j.CompletedAt.IsZero() {
+				endAt = j.CompletedAt.UTC()
+			} else if j.UsageEnd != nil && !j.UsageEnd.MeasuredAt.IsZero() {
+				endAt = j.UsageEnd.MeasuredAt.UTC()
+			} else {
 				endAt = j.UpdatedAt.UTC()
 			}
-			aj := &simActiveJob{
-				key:       "init:" + int64Str(j.ID),
-				regIdx:    -1,
-				jobID:     j.ID,
-				pool:      pool,
-				agent:     j.Agent,
-				model:     j.Model,
-				effort:    j.Effort,
-				priority:  j.Priority,
-				createdAt: j.CreatedAt,
-				readyAt:   from,
-				parentID:  j.ParentID,
-				recJob:    j,
+		case store.StatusFailed, store.StatusCancelled:
+			endAt = j.UpdatedAt.UTC()
+		}
+		aj := &simActiveJob{
+			key:       "init:" + int64Str(j.ID),
+			regIdx:    -1,
+			jobID:     j.ID,
+			pool:      pool,
+			agent:     j.Agent,
+			model:     j.Model,
+			effort:    j.Effort,
+			priority:  j.Priority,
+			createdAt: j.CreatedAt,
+			readyAt:   from,
+			parentID:  j.ParentID,
+			recJob:    j,
+		}
+		if entry, ok := cooldowns[pool]; ok && !entry.state.Active(from) && entry.state.ConsecutiveHits > 0 && entry.probeJobKey == "" {
+			entry.probeJobKey = aj.key
+			aj.probePool = pool
+		}
+		if !endAt.IsZero() && endAt.Before(to) {
+			if endAt.Before(from) {
+				endAt = from
 			}
-			if !endAt.IsZero() && endAt.Before(to) {
-				if endAt.Before(from) {
-					endAt = from
-				}
-				pushEvent(simEvent{At: endAt, Kind: evJobComplete, ActiveJob: aj})
-			}
-		} else {
-			// Waiting or queued at t = from: occupies active_load only, enters claim queue at from.
-			dur, src, est := resolveDuration(j.Agent, j.Model, pool, j.Effort, j)
-			aj := &simActiveJob{
-				key:        "initq:" + int64Str(j.ID),
-				regIdx:     -1,
-				jobID:      j.ID,
-				pool:       pool,
-				agent:      j.Agent,
-				model:      j.Model,
-				effort:     j.Effort,
-				priority:   j.Priority,
-				createdAt:  j.CreatedAt,
-				readyAt:    from,
-				parentID:   j.ParentID,
-				execDur:    dur,
-				execSource: src,
-				execEst:    est,
-				recJob:     j,
-			}
-			enqueueJob(aj, from)
+			pushEvent(simEvent{At: endAt, Kind: evJobComplete, ActiveJob: aj})
 		}
 	}
+	// Pass 2: waiting/queued jobs at t = from (occupy active_load only, then dispatch once).
+	for i := range ds.InitialActiveJobs {
+		j := &ds.InitialActiveJobs[i]
+		if j.ClaimedAt != nil && j.ClaimedAt.Before(from) {
+			continue
+		}
+		pool := resolvePool(j.Pool, j.Agent, j.Model)
+		dur, src, est := resolveDuration(j.Agent, j.Model, pool, j.Effort, j)
+		aj := &simActiveJob{
+			key:        "initq:" + int64Str(j.ID),
+			regIdx:     -1,
+			jobID:      j.ID,
+			pool:       pool,
+			agent:      j.Agent,
+			model:      j.Model,
+			effort:     j.Effort,
+			priority:   j.Priority,
+			createdAt:  j.CreatedAt,
+			readyAt:    from,
+			parentID:   j.ParentID,
+			execDur:    dur,
+			execSource: src,
+			execEst:    est,
+			recJob:     j,
+		}
+		stageJob(aj, from)
+	}
+	dispatchClaimQueue(from)
 
 	// Seed InitialHeldBacklog at t = from.
 	for i := range ds.InitialHeldBacklog {
@@ -988,10 +1005,11 @@ func runSimulation(ds *store.SimDataset, tl *SnapshotTimeline, rc runConfig, ref
 				}
 
 				selectedPool := eval.SelectedPool
+				shadowPool := ""
 				if paceActive && !eval.Bypassed && snap != nil && lk.SnapErr == nil {
 					ranking := quota.RankHealthy(eval.Pools, opts, rc.Cfg.Quota.Pace, paceLoad)
 					if ranking.Index >= 0 {
-						shadowPool := eval.Pools[ranking.Index].Pool
+						shadowPool = eval.Pools[ranking.Index].Pool
 						if rc.PaceApply {
 							selectedPool = shadowPool
 						}
@@ -1005,8 +1023,8 @@ func runSimulation(ds *store.SimDataset, tl *SnapshotTimeline, rc runConfig, ref
 				}
 
 				// Release h at t!
-				if paceLoad != nil {
-					paceLoad[selectedPool]++
+				if paceLoad != nil && shadowPool != "" {
+					paceLoad[shadowPool]++
 				}
 				if lk.CarriedForward {
 					res.CarriedForwardDecisions++
