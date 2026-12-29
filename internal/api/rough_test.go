@@ -157,13 +157,23 @@ func TestRoughTasksAPI_FullLifecycleAndResultViewing(t *testing.T) {
 	}
 	rec = doJSONReq(t, srv, http.MethodPatch, "/rough-tasks/"+taskID+"/settings", "", map[string]any{
 		"agent":        "codex",
-		"model":        "gpt-6.2-sol",
-		"effort":       "medium",
 		"new_session":  true,
 		"handoff_note": "Continue mesh optimization",
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("cross-provider settings status = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("cross-provider settings without model status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var switchResp struct{ Task store.RoughTask `json:"task"` }
+	_ = json.Unmarshal(rec.Body.Bytes(), &switchResp)
+	if switchResp.Task.Agent != "codex" || switchResp.Task.Model != "" || switchResp.Task.Pool != "codex" {
+		t.Fatalf("expected cleared model and resolved codex pool, got %+v", switchResp.Task)
+	}
+	rec = doJSONReq(t, srv, http.MethodPatch, "/rough-tasks/"+taskID+"/settings", "", map[string]any{
+		"model":  "gpt-6.2-sol",
+		"effort": "medium",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("follow-up model/effort settings status = %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// Start wakes RoughDriver; settings rejected with 409 while running.

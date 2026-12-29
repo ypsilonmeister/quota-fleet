@@ -215,14 +215,18 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 				`, cancelReason, nowStr, nowStr, held.ID); err != nil {
 					return err
 				}
-				_, _ = conn.ExecContext(ctx, `
+				if _, err := conn.ExecContext(ctx, `
 					UPDATE rough_task_runs SET status = 'cancelled', last_error = ?, completed_at = ?, updated_at = ?
 					WHERE held_id = ? AND status IN ('queued', 'quota_waiting')
-				`, cancelReason, nowStr, nowStr, held.ID)
-				_, _ = conn.ExecContext(ctx, `
+				`, cancelReason, nowStr, nowStr, held.ID); err != nil {
+					return err
+				}
+				if _, err := conn.ExecContext(ctx, `
 					UPDATE rough_task_items SET status = 'pending', updated_at = ?
 					WHERE status = 'running' AND id IN (SELECT item_id FROM rough_task_runs WHERE held_id = ?)
-				`, nowStr, held.ID)
+				`, nowStr, held.ID); err != nil {
+					return err
+				}
 				out.CancelledForRough = true
 				out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
 				return err

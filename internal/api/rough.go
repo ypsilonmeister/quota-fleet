@@ -383,13 +383,18 @@ func (s *Server) handleUpdateRoughTaskSettings(w http.ResponseWriter, r *http.Re
 	if req.Agent != nil {
 		targetAgent = strings.TrimSpace(*req.Agent)
 	}
+	switchingProvider := req.NewSession && req.Agent != nil && !strings.EqualFold(targetAgent, task.Agent)
 	targetModel := task.Model
 	if req.Model != nil {
 		targetModel = strings.TrimSpace(*req.Model)
+	} else if switchingProvider {
+		targetModel = ""
 	}
 	targetPool := task.Pool
 	if req.Pool != nil {
 		targetPool = strings.TrimSpace(*req.Pool)
+	} else if switchingProvider {
+		targetPool = ""
 	}
 	targetEffort := task.Effort
 	if req.Effort != nil {

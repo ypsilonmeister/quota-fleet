@@ -281,7 +281,7 @@ func (a *SSHAdapter) gitHeadSHA(ctx context.Context, host config.HostConfig, wd 
 func (a *SSHAdapter) gitWriteTempTree(ctx context.Context, host config.HostConfig, wd string) (string, error) {
 	cmd := fmt.Sprintf(
 		`tmp=$(mktemp) && trap 'rm -f "$tmp"' EXIT && export GIT_INDEX_FILE="$tmp" && `+
-			`cd %s && (git rev-parse --verify HEAD >/dev/null 2>&1 && git read-tree HEAD || true) && `+
+			`cd %s && if git rev-parse --verify HEAD >/dev/null 2>&1; then git read-tree HEAD; else git read-tree --empty; fi && `+
 			`git add -A -- . ':!.fleet' ':!.qf-chain' && git write-tree`,
 		shellPath(wd),
 	)
@@ -647,7 +647,7 @@ func hashLocalNoFollow(fullPath string, maxSize int64) (string, error) {
 }
 
 const remoteManifestPython = `
-import hashlib, json, os, sys
+import hashlib, json, os, stat, sys
 root = sys.argv[1]
 max_files = int(sys.argv[2])
 max_hash = int(sys.argv[3])
@@ -664,7 +664,7 @@ for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             st = os.lstat(full)
         except OSError:
             continue
-        if not os.path.isfile(full) or os.path.islink(full):
+        if not stat.S_ISREG(st.st_mode):
             continue
         rel = fn if not rel_dir else rel_dir.replace('\\', '/') + '/' + fn
         if len(entries) >= max_files:
@@ -793,7 +793,11 @@ except OSError:
 if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
     print('SKIP')
     sys.exit(0)
-fd = os.open(name, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+try:
+    fd = os.open(name, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+except OSError:
+    print('SKIP')
+    sys.exit(0)
 try:
     fst = os.fstat(fd)
     if fst.st_dev != st.st_dev or fst.st_ino != st.st_ino:

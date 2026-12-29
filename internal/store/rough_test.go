@@ -278,4 +278,59 @@ func TestRoughTaskHeldReleaseAndSessionEpochFencing(t *testing.T) {
 	}
 }
 
+func TestNextRetryAfterIgnoresExpired(t *testing.T) {
+	ctx := context.Background()
+	st := openRoughTestStore(t, nil)
+
+	jobPast, _, err := st.CreateJob(ctx, CreateJobParams{RequestID: "req-past", Title: "Past"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobFuture, _, err := st.CreateJob(ctx, CreateJobParams{RequestID: "req-future", Title: "Future"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	past := now.Add(-5 * time.Minute)
+	future := now.Add(5 * time.Minute)
+	if _, err := st.writeDB.ExecContext(ctx, `UPDATE jobs SET retry_after = ? WHERE id = ?`, formatTime(past), jobPast.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.writeDB.ExecContext(ctx, `UPDATE jobs SET retry_after = ? WHERE id = ?`, formatTime(future), jobFuture.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// NextRetryAfter(ctx, now) must ignore expired timestamps (<= now) and return only future,
+	// preventing a 0ms busy-loop in Launcher.Run.
+	got, err := st.NextRetryAfter(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Equal(future) {
+		t.Fatalf("NextRetryAfter(now) = %v, want %v", got, future)
+	}
+
+	// At startup (Unix(0,0)), the expired timestamp is returned once.
+	gotStartup, err := st.NextRetryAfter(ctx, time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotStartup.Equal(past) {
+		t.Fatalf("NextRetryAfter(0) = %v, want %v", gotStartup, past)
+	}
+
+	// With only expired retry_after rows, NextRetryAfter(now) returns zero (no timer).
+	if _, err := st.writeDB.ExecContext(ctx, `UPDATE jobs SET retry_after = NULL WHERE id = ?`, jobFuture.ID); err != nil {
+		t.Fatal(err)
+	}
+	gotNone, err := st.NextRetryAfter(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotNone.IsZero() {
+		t.Fatalf("NextRetryAfter(now) with only expired = %v, want zero", gotNone)
+	}
+}
+
 func intPtr(v int) *int { return &v }

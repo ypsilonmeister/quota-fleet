@@ -147,14 +147,18 @@ func (s *Store) RequeueOnRateLimitWithRetryAfter(ctx context.Context, jobID int6
 				if err != nil {
 					return err
 				}
-				_, _ = conn.ExecContext(ctx, `
+				if _, err := conn.ExecContext(ctx, `
 					UPDATE rough_task_runs SET status = 'cancelled', last_error = ?, retry_after = NULL, wait_reason = '', completed_at = ?, updated_at = ?
 					WHERE job_id = ? AND status IN ('queued', 'quota_waiting', 'running')
-				`, stopReason, nowStr, nowStr, jobID)
-				_, _ = conn.ExecContext(ctx, `
+				`, stopReason, nowStr, nowStr, jobID); err != nil {
+					return err
+				}
+				if _, err := conn.ExecContext(ctx, `
 					UPDATE rough_task_items SET status = 'pending', updated_at = ?
 					WHERE status = 'running' AND id IN (SELECT item_id FROM rough_task_runs WHERE job_id = ?)
-				`, nowStr, jobID)
+				`, nowStr, jobID); err != nil {
+					return err
+				}
 				out = &FailResult{Job: resCancel.Job}
 				if started {
 					out.Cooldown = c

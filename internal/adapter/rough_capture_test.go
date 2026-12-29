@@ -276,3 +276,61 @@ func TestExtractRoughAgentOutput_TruncatedClaudeTailDiscardsPartialLeadingLine(t
 		t.Fatalf("extractRoughAgentOutput = %q, want %q", out, "Clean final answer")
 	}
 }
+
+func TestRoughCaptureGitWorkdir_UnbornRepo(t *testing.T) {
+	ctx := context.Background()
+	wd := t.TempDir()
+	runGit(t, wd, "init")
+
+	cfg := &config.Config{
+		Hosts: map[string]config.HostConfig{
+			"local": {Transport: "local", OS: "linux"},
+		},
+	}
+	ad := NewSSHAdapter(cfg, SSHAdapterOptions{Transport: NewLocalTransport(LocalTransportOptions{})})
+	job := &store.Job{
+		ID:          303,
+		Agent:       "codex",
+		Host:        "local",
+		Workdir:     wd,
+		RoughTaskID: "rough-unborn",
+		RoughRunSeq: 1,
+	}
+
+	base, err := ad.CaptureRoughBaseline(ctx, job, 1000)
+	if err != nil {
+		t.Fatalf("CaptureRoughBaseline: %v", err)
+	}
+	if !base.IsGit || base.GitPreTree == "" || base.DiffMode != "tree_diff" || base.CaptureError != "" {
+		t.Fatalf("unexpected unborn baseline: %+v", base)
+	}
+
+	runDir := filepath.Join(wd, ".fleet", "runs", "303")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "agent.log"), []byte("Created hello.txt\n[QF_ITEM_STATUS: done]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wd, "hello.txt"), []byte("hello unborn\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	post, err := ad.CaptureRoughPostRun(ctx, job, RoughPostRunOptions{
+		IsGit:       base.IsGit,
+		GitBaseHead: base.GitBaseHead,
+		GitPreTree:  base.GitPreTree,
+	})
+	if err != nil {
+		t.Fatalf("CaptureRoughPostRun: %v", err)
+	}
+	if post.DiffMode != "tree_diff" || post.CaptureError != "" {
+		t.Fatalf("unexpected post capture mode/err: %+v", post)
+	}
+	if !strings.Contains(string(post.DiffRaw), "+hello unborn") {
+		t.Fatalf("expected diff for hello.txt, got:\n%s", string(post.DiffRaw))
+	}
+	if len(post.Files) != 1 || post.Files[0].Path != "hello.txt" || post.Files[0].ChangeType != "added" {
+		t.Fatalf("unexpected changed files: %+v", post.Files)
+	}
+}

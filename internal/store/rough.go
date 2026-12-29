@@ -1643,14 +1643,18 @@ func (s *Store) CancelOrphanRoughHolds(ctx context.Context) (int, error) {
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
 				cancelled++
-				_, _ = conn.ExecContext(ctx, `
+				if _, err := conn.ExecContext(ctx, `
 					UPDATE rough_task_runs SET status = 'cancelled', last_error = ?, completed_at = ?, updated_at = ?
 					WHERE held_id = ? AND status IN ('queued', 'quota_waiting')
-				`, reason, nowStr, nowStr, o.heldID)
-				_, _ = conn.ExecContext(ctx, `
+				`, reason, nowStr, nowStr, o.heldID); err != nil {
+					return err
+				}
+				if _, err := conn.ExecContext(ctx, `
 					UPDATE rough_task_items SET status = 'pending', updated_at = ?
 					WHERE status = 'running' AND id IN (SELECT item_id FROM rough_task_runs WHERE held_id = ?)
-				`, nowStr, o.heldID)
+				`, nowStr, o.heldID); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -1658,9 +1662,8 @@ func (s *Store) CancelOrphanRoughHolds(ctx context.Context) (int, error) {
 	return cancelled, err
 }
 
-// NextRetryAfter returns the earliest retry_after timestamp among queued jobs that is
-// at or after `after` (or any non-null retry_after when after is Unix(0,0)).
-// Used by Launcher's timer-driven wakeup when gate_mode is off/dry-run.
+// NextRetryAfter returns the earliest retry_after timestamp among queued jobs strictly
+// greater than `after`. Used by Launcher's timer-driven wakeup when gate_mode is off/dry-run.
 func (s *Store) NextRetryAfter(ctx context.Context, after time.Time) (time.Time, error) {
 	rows, err := s.readDB.QueryContext(ctx, `SELECT retry_after FROM jobs WHERE status = 'queued' AND retry_after IS NOT NULL`)
 	if err != nil {
@@ -1677,9 +1680,8 @@ func (s *Store) NextRetryAfter(ctx context.Context, after time.Time) (time.Time,
 		if err != nil {
 			continue
 		}
-		if !after.IsZero() && t.Before(after) {
-			// Already due: wake immediately.
-			return after, nil
+		if !t.After(after) {
+			continue
 		}
 		if earliest.IsZero() || t.Before(earliest) {
 			earliest = t
