@@ -578,6 +578,9 @@ type ReleaseHeldOutcome struct {
 	// CancelledForChain is true when the hold was cancelled because its run is no longer
 	// running.
 	CancelledForChain bool
+	// CancelledForRough is true when the hold was cancelled because its rough task is
+	// paused, stopped, or deleted.
+	CancelledForRough bool
 	// SupersededReason is set when the hold was cancelled instead, because a newer
 	// registration has its supersede_key (docs/20).
 	SupersededReason string

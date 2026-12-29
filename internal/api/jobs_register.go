@@ -41,6 +41,10 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: request_id prefix %q is reserved for chain runs (docs/22)", store.ErrInvalidInput, store.ReservedRequestIDPrefix))
 		return
 	}
+	if store.IsRoughRequestID(req.RequestID) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%v: request_id prefix %q is reserved for rough tasks", store.ErrInvalidInput, store.RoughRequestIDPrefix))
+		return
+	}
 
 	createdBy := callerName(r.Context())
 	admReq := admission.Request{

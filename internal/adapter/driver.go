@@ -785,6 +785,9 @@ func (d AgentDriver) launchPinsModel(job *store.Job, windows bool) bool {
 		return false
 	}
 	if resume {
+		if job.ResumeWithModel {
+			return true
+		}
 		return job.SessionSource == store.SessionSourceCaptured || job.SessionSource == store.SessionSourceInherited
 	}
 	tokens := strings.Fields(tmpl)
@@ -821,8 +824,12 @@ func managedResume(job *store.Job) bool {
 
 // resumeNeedsModel reports whether a resume has to pass the model again. `codex exec resume`
 // without --model runs the turn on the CLI's configured default instead of the session's model
-// (verified with codex 0.175.0; claude keeps the session's model).
+// (verified with codex 0.175.0; claude keeps the session's model). Rough task jobs opt in
+// via job.ResumeWithModel so same-provider model switches pass --model on resume.
 func (d AgentDriver) resumeNeedsModel(job *store.Job) bool {
+	if job != nil && job.ResumeWithModel && strings.TrimSpace(job.Model) != "" {
+		return true
+	}
 	return d.Name == "codex" && managedResume(job)
 }
 
@@ -927,7 +934,7 @@ func (d AgentDriver) BuildLaunchCommand(job *store.Job, workdir, promptFile, log
 	}
 
 	model := strings.TrimSpace(job.Model)
-	if isResume && model != "" && managedResume(job) {
+	if isResume && model != "" && (managedResume(job) || job.ResumeWithModel) {
 		tokens = d.withoutModelOptions(tokens, false)
 	}
 	if isResume && !d.resumeNeedsModel(job) {
@@ -1378,6 +1385,11 @@ func isSubpath(target, root string) bool {
 }
 
 // isPathDenied reports whether target equals or lies inside any configured deny path.
+// IsPathDenied reports whether target matches or lies under any entry of denyPaths.
+func IsPathDenied(target string, denyPaths []string) bool {
+	return isPathDenied(target, denyPaths)
+}
+
 func isPathDenied(target string, denyPaths []string) bool {
 	return config.PathDenied(target, denyPaths)
 }

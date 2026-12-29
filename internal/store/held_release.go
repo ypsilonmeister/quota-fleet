@@ -68,6 +68,32 @@ func (s *Store) CancelHeldJob(ctx context.Context, heldID, reason string) (*Held
 				}
 			}
 		}
+		if h.RoughTaskID != "" {
+			detail := fmt.Sprintf("held %s cancelled via gate API", h.ID)
+			if reason != "" {
+				detail += ": " + reason
+			}
+			if _, err := conn.ExecContext(ctx, `
+				UPDATE rough_task_runs
+				SET status = 'cancelled', last_error = ?, retry_after = NULL, wait_reason = '', completed_at = ?, updated_at = ?
+				WHERE held_id = ? AND status IN ('queued', 'quota_waiting')
+			`, detail, nowStr, nowStr, h.ID); err != nil {
+				return err
+			}
+			if _, err := conn.ExecContext(ctx, `
+				UPDATE rough_task_items SET status = 'pending', updated_at = ?
+				WHERE status = 'running' AND id IN (SELECT item_id FROM rough_task_runs WHERE held_id = ?)
+			`, nowStr, h.ID); err != nil {
+				return err
+			}
+			if _, err := conn.ExecContext(ctx, `
+				UPDATE rough_tasks
+				SET status = 'paused', last_error = ?, revision = revision + 1, updated_at = ?
+				WHERE id = ? AND status IN ('running', 'quota_waiting')
+			`, detail, nowStr, h.RoughTaskID); err != nil {
+				return err
+			}
+		}
 		out = h
 		return nil
 	})
@@ -172,6 +198,41 @@ func (s *Store) ReleaseHeld(ctx context.Context, p ReleaseHeldParams) (*ReleaseH
 			}
 		}
 
+		if held.RoughTaskID != "" {
+			rt, rerr := queryRoughTaskByID(ctx, conn, held.RoughTaskID)
+			cancelReason := ""
+			if errors.Is(rerr, ErrNotFound) {
+				cancelReason = "rough task deleted"
+			} else if rerr != nil {
+				return rerr
+			} else if rt.Status == RoughTaskPaused || rt.Status == RoughTaskStopped || rt.Status == RoughTaskIdle {
+				cancelReason = "rough task " + string(rt.Status)
+			}
+			if cancelReason != "" {
+				if _, err := conn.ExecContext(ctx, `
+					UPDATE held_jobs SET status = 'cancelled', cancel_reason = ?, cancelled_at = ?, updated_at = ?
+					WHERE id = ? AND status = 'held'
+				`, cancelReason, nowStr, nowStr, held.ID); err != nil {
+					return err
+				}
+				if _, err := conn.ExecContext(ctx, `
+					UPDATE rough_task_runs SET status = 'cancelled', last_error = ?, completed_at = ?, updated_at = ?
+					WHERE held_id = ? AND status IN ('queued', 'quota_waiting')
+				`, cancelReason, nowStr, nowStr, held.ID); err != nil {
+					return err
+				}
+				if _, err := conn.ExecContext(ctx, `
+					UPDATE rough_task_items SET status = 'pending', updated_at = ?
+					WHERE status = 'running' AND id IN (SELECT item_id FROM rough_task_runs WHERE held_id = ?)
+				`, nowStr, held.ID); err != nil {
+					return err
+				}
+				out.CancelledForRough = true
+				out.Held, err = queryHeldJobByID(ctx, conn, held.ID)
+				return err
+			}
+		}
+
 		return s.releaseHeldTx(ctx, conn, changes, held, snap, p, out, nowStr, false)
 	})
 	if err != nil {
@@ -225,7 +286,7 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 			err = validationErr
 			break
 		}
-		job, err = s.insertJobTx(ctx, conn, changes, params, altJSON, wtJSON, effort, held.ChainRunID, held.ChainSeq)
+		job, err = s.insertJobWithOwnerTx(ctx, conn, changes, params, altJSON, wtJSON, effort, held.ChainRunID, held.ChainSeq, held.RoughTaskID, held.RoughRunSeq)
 		createdJob = err == nil
 	}
 	if err != nil {
@@ -272,6 +333,22 @@ func (s *Store) releaseHeldTx(ctx context.Context, conn *sql.Conn, changes *[]st
 			return err
 		}
 		if err := bumpRunningChainRevision(ctx, conn, snap, nowStr); err != nil {
+			return err
+		}
+	}
+	if held.RoughTaskID != "" {
+		if _, err := conn.ExecContext(ctx, `
+			UPDATE rough_task_runs
+			SET job_id = ?, status = 'queued', wait_reason = '', updated_at = ?
+			WHERE rough_task_id = ? AND seq = ? AND held_id = ?
+		`, job.ID, nowStr, held.RoughTaskID, held.RoughRunSeq, held.ID); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `
+			UPDATE rough_tasks
+			SET status = 'running', revision = revision + 1, updated_at = ?
+			WHERE id = ? AND status = 'quota_waiting'
+		`, nowStr, held.RoughTaskID); err != nil {
 			return err
 		}
 	}

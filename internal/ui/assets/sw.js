@@ -28,8 +28,8 @@ const SHELL_ASSETS = [
 
 // isShellPage mirrors the page routes of the UI handler (embed.go).
 function isShellPage(pathname) {
-  return ["/ui/", "/ui/jobs", "/ui/gate/held", "/ui/gate/decisions", "/ui/deliveries", "/ui/agents", "/ui/usage", "/ui/approvals", "/ui/review-outcomes"]
-    .includes(pathname) || /^\/ui\/(jobs|chains)\/[^/]+$/.test(pathname);
+  return ["/ui/", "/ui/jobs", "/ui/rough-tasks", "/ui/gate/held", "/ui/gate/decisions", "/ui/deliveries", "/ui/agents", "/ui/usage", "/ui/approvals", "/ui/review-outcomes"]
+    .includes(pathname) || /^\/ui\/(jobs|chains|rough-tasks)\/[^/]+$/.test(pathname);
 }
 
 // shellCacheKey is the allowlist: it returns the cache entry that can stand in for the

@@ -14,6 +14,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/evaluator"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
+	"github.com/ypsilonmeister/quota-fleet/internal/rough"
 	"github.com/ypsilonmeister/quota-fleet/internal/secretscan"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 	"github.com/ypsilonmeister/quota-fleet/internal/usagestats"
@@ -62,6 +63,10 @@ type Options struct {
 	ChainStallAfter    time.Duration
 	// ChainApprovalPush is told about a new chain approval request (web push).
 	ChainApprovalPush func(title, gate string)
+	// RoughSweepInterval configures the RoughDriver sweep period (default shepherd_interval).
+	RoughSweepInterval time.Duration
+	// RoughResults optionally overrides the ResultsStore for rough task per-run outputs.
+	RoughResults *rough.ResultsStore
 }
 
 // Runtime bundles and coordinates the lifecycle of all resident components.
@@ -74,6 +79,8 @@ type Runtime struct {
 	AgentChecker *AgentVersionChecker
 	ModelProber  *AgentModelProber
 	ChainDriver  *ChainDriver
+	RoughDriver  *RoughDriver
+	RoughResults *rough.ResultsStore
 	// ReviewOutcomes is nil unless chains.outcomes is enabled.
 	ReviewOutcomes *ReviewOutcomeChecker
 	// Integration is nil unless chains.integration lists a repository (docs/30).
@@ -161,6 +168,11 @@ func New(opts Options) (*Runtime, error) {
 	}
 
 	notifyCh := make(chan struct{}, 1)
+	roughWakeCh := make(chan struct{}, 1)
+	roughResults := opts.RoughResults
+	if roughResults == nil && opts.StateDir != "" {
+		roughResults = rough.NewResultsStore(config.EffectiveRoughResultsDir(opts.StateDir))
+	}
 	var hostFAProvider adapter.HostFileAccessProvider
 	if p, ok := opts.Adapter.(adapter.HostFileAccessProvider); ok {
 		hostFAProvider = p
@@ -177,21 +189,24 @@ func New(opts Options) (*Runtime, error) {
 		Logger:         logger,
 	})
 	launcher := NewLauncher(LauncherOptions{
-		Config:     opts.Config,
-		Store:      opts.Store,
-		Adapter:    opts.Adapter,
-		HostAccess: hostFAProvider,
-		UsageMu:    usageMu,
-		NotifyCh:   notifyCh,
-		MaxClaimed: maxClaimed,
-		Now:        opts.Now,
-		Logger:     logger,
+		Config:       opts.Config,
+		Store:        opts.Store,
+		Adapter:      opts.Adapter,
+		HostAccess:   hostFAProvider,
+		RoughResults: roughResults,
+		UsageMu:      usageMu,
+		NotifyCh:     notifyCh,
+		MaxClaimed:   maxClaimed,
+		Now:          opts.Now,
+		Logger:       logger,
 	})
 	shepherd := NewShepherd(ShepherdOptions{
 		Config:         opts.Config,
 		Store:          opts.Store,
 		Adapter:        opts.Adapter,
 		HostAccess:     hostFAProvider,
+		RoughResults:   roughResults,
+		RoughNotify:    roughWakeCh,
 		UsageMu:        usageMu,
 		Evaluator:      eval,
 		Notifier:       notifier,
@@ -324,6 +339,23 @@ func New(opts Options) (*Runtime, error) {
 		artifactJanitor = NewArtifactJanitor(opts.Store, tp.Transport(), opts.Config, opts.StateDir, opts.Now, logger)
 	}
 
+	roughInterval := opts.RoughSweepInterval
+	if roughInterval <= 0 {
+		roughInterval = shepherdInterval
+	}
+	roughDriver := NewRoughDriver(RoughDriverOptions{
+		Config:         opts.Config,
+		Store:          opts.Store,
+		Admission:      adm,
+		Results:        roughResults,
+		LauncherNotify: notifyCh,
+		WakeCh:         roughWakeCh,
+		Interval:       roughInterval,
+		Now:            opts.Now,
+		Logger:         logger,
+		SnapshotLoader: opts.SnapshotLoader,
+	})
+
 	return &Runtime{
 		recorder:     recorder,
 		Integration:  integrationQueue,
@@ -338,6 +370,8 @@ func New(opts Options) (*Runtime, error) {
 		AgentChecker: agentChecker,
 		ModelProber:  modelProber,
 		ChainDriver:  chainDriver,
+		RoughDriver:  roughDriver,
+		RoughResults: roughResults,
 		usageStats:   newUsageStatsLoop(opts, logger),
 		notifyCh:     notifyCh,
 		logger:       logger,
@@ -379,6 +413,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 			name string
 			fn   func(context.Context) error
 		}{"chain-driver", r.ChainDriver.Run})
+	}
+	if r.RoughDriver != nil {
+		components = append(components, struct {
+			name string
+			fn   func(context.Context) error
+		}{"rough-driver", r.RoughDriver.Run})
 	}
 	if r.Integration != nil {
 		components = append(components, struct {

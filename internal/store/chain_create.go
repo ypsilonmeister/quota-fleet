@@ -180,6 +180,9 @@ func (s *Store) CreateChainRun(ctx context.Context, p CreateChainRunParams) (*Ch
 		if IsIntegrationRequestID(reqID) {
 			return fmt.Errorf("%w: request_id must not use the reserved %q prefix", ErrInvalidInput, IntegrationRequestIDPrefix)
 		}
+		if IsRoughRequestID(reqID) {
+			return fmt.Errorf("%w: request_id must not use the reserved %q prefix", ErrInvalidInput, RoughRequestIDPrefix)
+		}
 		// The other half of CreateResumedChainRun's workspace check: a resumed run verified
 		// its checkout, so nothing else may start in it while it runs (docs/22 §15).
 		if p.WorkspaceKey != "" {

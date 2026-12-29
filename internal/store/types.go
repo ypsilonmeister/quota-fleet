@@ -140,6 +140,15 @@ type Job struct {
 	ChainRunID string
 	ChainSeq   int
 
+	// RoughTaskID / RoughRunSeq identify the rough task turn this job belongs to (Issue #240).
+	// Empty / 0 for jobs outside a rough task.
+	RoughTaskID string
+	RoughRunSeq int
+
+	// ResumeWithModel is set at launch time (never stored) for rough task jobs so
+	// same-provider model switches pass --model on resume without affecting chains.
+	ResumeWithModel bool `json:"-"`
+
 	// FreshOnly is set at launch time (never stored) for jobs that must not resume a
 	// session, such as chain reviewers (Issue #177). The launch templates then ignore SessionID.
 	FreshOnly bool
@@ -501,6 +510,9 @@ type HeldJob struct {
 	// ChainRunID / ChainSeq identify the chain run step this hold belongs to (docs/22).
 	ChainRunID string
 	ChainSeq   int
+	// RoughTaskID / RoughRunSeq identify the rough task turn this hold belongs to (Issue #240).
+	RoughTaskID string
+	RoughRunSeq int
 }
 
 // HoldJobParams holds input fields for HoldJob.
@@ -511,4 +523,6 @@ type HoldJobParams struct {
 	Payload         CreateJobParams
 	Reason          string
 	SnapshotSummary string
+	RoughTaskID     string
+	RoughRunSeq     int
 }

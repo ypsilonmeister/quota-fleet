@@ -17,7 +17,7 @@ const (
 		id, request_id, status, pool, alt_pools, payload_json, reason, snapshot_summary,
 		released_job_id, released_pool, released_at, cancelled_at,
 		last_error, error_count, created_at, updated_at, cancel_reason,
-		chain_run_id, chain_seq, version,
+		chain_run_id, chain_seq, rough_task_id, rough_run_seq, version,
 		(
 			SELECT jobs.status FROM jobs
 			WHERE jobs.id = CASE WHEN json_valid(held_jobs.payload_json)
@@ -43,6 +43,9 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 	}
 	if IsReservedRequestID(reqID) {
 		return nil, false, fmt.Errorf("%w: request_id prefix %q is reserved for chain runs", ErrInvalidInput, ReservedRequestIDPrefix)
+	}
+	if IsRoughRequestID(reqID) {
+		return nil, false, fmt.Errorf("%w: request_id prefix %q is reserved for rough tasks", ErrInvalidInput, RoughRequestIDPrefix)
 	}
 	if strings.TrimSpace(p.Payload.Title) == "" {
 		return nil, false, fmt.Errorf("%w: title must not be empty", ErrInvalidInput)
@@ -175,6 +178,10 @@ func (s *Store) HoldJob(ctx context.Context, p HoldJobParams) (*HeldJob, bool, e
 
 // insertHeldTx inserts one held_jobs row inside an open write transaction and returns its ID.
 func insertHeldTx(ctx context.Context, conn *sql.Conn, reqID string, p HoldJobParams, altPoolsJSON, payloadJSON, chainRunID string, chainSeq int) (string, error) {
+	return insertHeldWithOwnerTx(ctx, conn, reqID, p, altPoolsJSON, payloadJSON, chainRunID, chainSeq, p.RoughTaskID, p.RoughRunSeq)
+}
+
+func insertHeldWithOwnerTx(ctx context.Context, conn *sql.Conn, reqID string, p HoldJobParams, altPoolsJSON, payloadJSON, chainRunID string, chainSeq int, roughTaskID string, roughRunSeq int) (string, error) {
 	suffix, err := randomHex(8)
 	if err != nil {
 		return "", fmt.Errorf("generate held_id: %w", err)
@@ -186,22 +193,27 @@ func insertHeldTx(ctx context.Context, conn *sql.Conn, reqID string, p HoldJobPa
 		chainRunArg = chainRunID
 		chainSeqArg = chainSeq
 	}
+	var roughTaskArg, roughRunSeqArg any
+	if roughTaskID != "" {
+		roughTaskArg = roughTaskID
+		roughRunSeqArg = roughRunSeq
+	}
 	_, err = conn.ExecContext(ctx, `
 		INSERT INTO held_jobs (
 			id, request_id, status, pool, alt_pools, payload_json, reason, snapshot_summary,
 			released_job_id, released_pool, released_at, cancelled_at,
 			last_error, error_count, created_at, updated_at,
-			cancel_reason, chain_run_id, chain_seq
+			cancel_reason, chain_run_id, chain_seq, rough_task_id, rough_run_seq
 		) VALUES (
 			?, ?, 'held', ?, ?, ?, ?, ?,
 			NULL, '', NULL, NULL,
 			'', 0, ?, ?,
-			'', ?, ?
+			'', ?, ?, ?, ?
 		)
 	`,
 		heldID, reqID, strings.TrimSpace(p.Pool), altPoolsJSON, payloadJSON,
 		strings.TrimSpace(p.Reason), strings.TrimSpace(p.SnapshotSummary),
-		nowStr, nowStr, chainRunArg, chainSeqArg,
+		nowStr, nowStr, chainRunArg, chainSeqArg, roughTaskArg, roughRunSeqArg,
 	)
 	if err != nil {
 		return "", err
@@ -466,19 +478,23 @@ func scanHeldJob(s rowScanner) (*HeldJob, error) {
 		updatedAt     string
 		chainRunID    sql.NullString
 		chainSeq      sql.NullInt64
+		roughTaskID   sql.NullString
+		roughRunSeq   sql.NullInt64
 		parentStatus  sql.NullString
 	)
 	err := s.Scan(
 		&h.ID, &h.RequestID, &statusStr, &h.Pool, &altPoolsStr, &payloadStr, &h.Reason, &h.SnapshotSummary,
 		&releasedJobID, &h.ReleasedPool, &releasedAt, &cancelledAt,
 		&h.LastError, &h.ErrorCount, &createdAt, &updatedAt, &h.CancelReason,
-		&chainRunID, &chainSeq, &h.Version, &parentStatus,
+		&chainRunID, &chainSeq, &roughTaskID, &roughRunSeq, &h.Version, &parentStatus,
 	)
 	if err != nil {
 		return nil, err
 	}
 	h.ChainRunID = chainRunID.String
 	h.ChainSeq = int(chainSeq.Int64)
+	h.RoughTaskID = roughTaskID.String
+	h.RoughRunSeq = int(roughRunSeq.Int64)
 	h.Status = HeldStatus(statusStr)
 	h.ParentStatus = Status(parentStatus.String)
 	altPools, err := decodeAltPools(altPoolsStr)

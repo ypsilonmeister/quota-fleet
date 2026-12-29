@@ -224,6 +224,11 @@ func Open(ctx context.Context, dbPath string, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("migrate push_subscriptions.token_id: %w", err)
 	}
 
+	if err := ensureRoughSchema(ctx, writeDB); err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("migrate rough tasks: %w", err)
+	}
+
 	var readDB *sql.DB
 	shared := isMem
 	if isMem {
@@ -401,6 +406,9 @@ func (s *Store) CreateJob(ctx context.Context, p CreateJobParams) (*Job, bool, e
 	if IsReservedRequestID(p.RequestID) {
 		return nil, false, fmt.Errorf("%w: request_id prefix %q is reserved for chain runs", ErrInvalidInput, ReservedRequestIDPrefix)
 	}
+	if IsRoughRequestID(p.RequestID) {
+		return nil, false, fmt.Errorf("%w: request_id prefix %q is reserved for rough tasks", ErrInvalidInput, RoughRequestIDPrefix)
+	}
 	if strings.TrimSpace(p.Title) == "" {
 		return nil, false, fmt.Errorf("%w: title must not be empty", ErrInvalidInput)
 	}
@@ -509,6 +517,20 @@ func (s *Store) insertJobTx(
 	chainRunID string,
 	chainSeq int,
 ) (*Job, error) {
+	return s.insertJobWithOwnerTx(ctx, conn, changes, p, altPoolsJSON, worktreeSpecJSON, effort, chainRunID, chainSeq, "", 0)
+}
+
+func (s *Store) insertJobWithOwnerTx(
+	ctx context.Context,
+	conn *sql.Conn,
+	changes *[]statusChange,
+	p CreateJobParams,
+	altPoolsJSON, worktreeSpecJSON, effort string,
+	chainRunID string,
+	chainSeq int,
+	roughTaskID string,
+	roughRunSeq int,
+) (*Job, error) {
 	var status Status
 	if p.ParentID == nil {
 		if p.Draft {
@@ -548,6 +570,11 @@ func (s *Store) insertJobTx(
 		chainRunArg = chainRunID
 		chainSeqArg = chainSeq
 	}
+	var roughTaskArg, roughRunSeqArg any
+	if roughTaskID != "" {
+		roughTaskArg = roughTaskID
+		roughRunSeqArg = roughRunSeq
+	}
 
 	admissionRequest, err := encodeAdmissionRequest(p.AdmissionRequest)
 	if err != nil {
@@ -565,7 +592,8 @@ func (s *Store) insertJobTx(
 			claimed_by, claimed_at, attempts, result_text, last_error, delivered_at,
 			created_at, updated_at, model, pool, alt_pools, session_id, created_by,
 			selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
-			effort, chain_run_id, chain_seq, on_rate_limit, session_source, session_endpoint, session_account, session_fallback, worktree_allocation_id,
+			effort, chain_run_id, chain_seq, rough_task_id, rough_run_seq,
+			on_rate_limit, session_source, session_endpoint, session_account, session_fallback, worktree_allocation_id,
 			project, priority,
 			admission_request
 		) VALUES (
@@ -574,15 +602,18 @@ func (s *Store) insertJobTx(
 			'', NULL, 0, '', '', NULL,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-			?, ?
+			?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?,
+			?, ?,
+			?
 		)
 	`,
 		p.RequestID, p.Title, string(status), p.Agent, p.Host, p.Workdir, worktreeSpecJSON, p.TargetRef,
 		p.Instructions, p.AcceptanceCriteria, parentArg,
 		nowStr, nowStr, p.Model, p.Pool, altPoolsJSON, p.SessionID, strings.TrimSpace(p.CreatedBy),
 		p.SelectedAgent, p.SelectedModel, p.SelectedPool, p.SelectionReason, p.SelectionMode,
-		effort, chainRunArg, chainSeqArg, p.OnRateLimit, p.SessionSource, p.SessionEndpoint, p.SessionAccount, p.SessionFallback, allocID,
+		effort, chainRunArg, chainSeqArg, roughTaskArg, roughRunSeqArg,
+		p.OnRateLimit, p.SessionSource, p.SessionEndpoint, p.SessionAccount, p.SessionFallback, allocID,
 		strings.TrimSpace(p.Project), storedPriority(p.Priority), admissionRequest,
 	)
 	if err != nil {
@@ -1868,7 +1899,7 @@ const jobColumns = `
 	claimed_by, claimed_at, completed_at, attempts, result_text, last_error, delivered_at,
 	created_at, updated_at, model, launched_model, pool, alt_pools, session_id, session_source, session_endpoint, session_account, session_fallback, created_by,
 	selected_agent, selected_model, selected_pool, selection_reason, selection_mode,
-	effort, chain_run_id, chain_seq,
+	effort, chain_run_id, chain_seq, rough_task_id, rough_run_seq,
 	rate_limit_retries, retry_after, on_rate_limit,
 	usage_start, usage_end, admission_request,
 	project, priority,
@@ -1913,6 +1944,8 @@ func scanJob(s rowScanner) (*Job, error) {
 		altPoolsStr     string
 		chainRunID      sql.NullString
 		chainSeq        sql.NullInt64
+		roughTaskID     sql.NullString
+		roughRunSeq     sql.NullInt64
 		retryAfter      sql.NullString
 		usageStartStr   string
 		usageEndStr     string
@@ -1925,7 +1958,7 @@ func scanJob(s rowScanner) (*Job, error) {
 		&j.ClaimedBy, &claimedAt, &completedAt, &j.Attempts, &j.ResultText, &j.LastError, &deliveredAt,
 		&createdAt, &updatedAt, &j.Model, &j.LaunchedModel, &j.Pool, &altPoolsStr, &j.SessionID, &j.SessionSource, &j.SessionEndpoint, &j.SessionAccount, &j.SessionFallback, &j.CreatedBy,
 		&j.SelectedAgent, &j.SelectedModel, &j.SelectedPool, &j.SelectionReason, &j.SelectionMode,
-		&j.Effort, &chainRunID, &chainSeq,
+		&j.Effort, &chainRunID, &chainSeq, &roughTaskID, &roughRunSeq,
 		&j.RateLimitRetries, &retryAfter, &j.OnRateLimit,
 		&usageStartStr, &usageEndStr, &admissionStr,
 		&j.Project, &j.Priority,
@@ -1942,6 +1975,8 @@ func scanJob(s rowScanner) (*Job, error) {
 	}
 	j.ChainRunID = chainRunID.String
 	j.ChainSeq = int(chainSeq.Int64)
+	j.RoughTaskID = roughTaskID.String
+	j.RoughRunSeq = int(roughRunSeq.Int64)
 	if parentID.Valid {
 		v := parentID.Int64
 		j.ParentID = &v

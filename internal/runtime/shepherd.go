@@ -13,6 +13,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/evaluator"
+	"github.com/ypsilonmeister/quota-fleet/internal/rough"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -24,6 +25,8 @@ type ShepherdOptions struct {
 	Store          *store.Store
 	Adapter        adapter.Adapter
 	HostAccess     adapter.HostFileAccessProvider
+	RoughResults   *rough.ResultsStore
+	RoughNotify    chan<- struct{}
 	UsageMu        *sync.Mutex
 	Evaluator      evaluator.Evaluator
 	Notifier       Notifier
@@ -52,6 +55,8 @@ type Shepherd struct {
 	store          *store.Store
 	adapter        adapter.Adapter
 	hostAccess     adapter.HostFileAccessProvider
+	roughResults   *rough.ResultsStore
+	roughNotify    chan<- struct{}
 	usageMu        *sync.Mutex
 	usageTimeout   time.Duration
 	evaluator      evaluator.Evaluator
@@ -101,6 +106,8 @@ func NewShepherd(opts ShepherdOptions) *Shepherd {
 		store:             opts.Store,
 		adapter:           opts.Adapter,
 		hostAccess:        opts.HostAccess,
+		roughResults:      opts.RoughResults,
+		roughNotify:       opts.RoughNotify,
 		usageMu:           opts.UsageMu,
 		usageTimeout:      DefaultUsagePluginTimeout,
 		evaluator:         opts.Evaluator,
@@ -307,7 +314,16 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 		s.clearGuardFailure(job.ID)
 		reason, resultText := formatNonZeroExitFailure(state.ExitCode, ev.FinalReport)
 		resultText = appendRecoveryNote(resultText, source)
-		res, err := s.failExited(ctx, job, state, ev, false, reason, resultText)
+		// Design-review Finding #3: classify rate limit BEFORE post-run capture so rate-limit
+		// requeues skip capture (preserving pre-run baseline) while terminal failures capture
+		// partial output/diff before FailWithCooldown.
+		match := s.detectJobRateLimit(job, state, ev, false, reason)
+		if match.Pattern == "" && job.RoughTaskID != "" {
+			if !s.captureRoughPostRunWithRetry(ctx, job, source) {
+				return nil
+			}
+		}
+		res, err := s.failExitedWithMatch(ctx, job, match, reason, resultText)
 		if err != nil {
 			if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrTokenMismatch) {
 				// Lost ownership; stop before delivery per docs/02-job-model.md.
@@ -424,6 +440,11 @@ func (s *Shepherd) finishExitedJobFrom(ctx context.Context, job *store.Job, stat
 					s.startStateAttempt(ctx, job, source)
 					return nil
 				}
+				if job.RoughTaskID != "" {
+					if !s.captureRoughPostRunWithRetry(ctx, job, source) {
+						return nil
+					}
+				}
 				res, err := s.store.CompleteGuarded(ctx, job.ID, job.ClaimedBy, resultText, artifact, reports, predicted, guardResult)
 				if err != nil {
 					if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrTokenMismatch) {
@@ -462,6 +483,9 @@ func (s *Shepherd) deliverTerminal(ctx context.Context, terminalJob *store.Job, 
 	s.clearGuardFailureIfTerminal(terminalJob)
 	// Free slot became available; wake Launcher for any already-queued jobs.
 	s.notifyLauncher()
+	if terminalJob != nil && terminalJob.RoughTaskID != "" {
+		s.notifyRough()
+	}
 
 	// Deliver terminal job and mark delivered_at (Reconciler recovers if this fails).
 	if err := deliverAndMark(ctx, s.store, s.notifier, terminalJob); err != nil && ctx.Err() == nil {
@@ -476,7 +500,46 @@ func (s *Shepherd) requeued(source string, job *store.Job) *store.Job {
 	s.logger.Printf("%s requeued job #%d after rate limit (rate_limit_retries=%d, retry_after=%v, attempts=%d)",
 		source, job.ID, job.RateLimitRetries, job.RetryAfter, job.Attempts)
 	s.notifyLauncher()
+	if job != nil && job.RoughTaskID != "" {
+		s.notifyRough()
+	}
 	return job
+}
+
+func (s *Shepherd) notifyRough() {
+	if s.roughNotify == nil {
+		return
+	}
+	select {
+	case s.roughNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Shepherd) captureRoughPostRunWithRetry(ctx context.Context, job *store.Job, source string) bool {
+	err := captureRoughPostRun(ctx, s.config, s.store, s.adapter, s.roughResults, job, s.logger)
+	if err == nil {
+		s.clearCaptureFailure(job.ID)
+		return true
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	count := s.recordCaptureFailure(job.ID, job.ClaimedBy)
+	s.logger.Printf("%s rough capture error for job #%d (%d/%d): %v", source, job.ID, count, s.maxEvalRetries, err)
+	if count < s.maxEvalRetries {
+		return false
+	}
+	// Exhausted capture retries: record capture_error on the run and settle the job.
+	if run, rerr := s.store.GetRoughTaskRun(ctx, job.RoughTaskID, job.RoughRunSeq); rerr == nil {
+		_ = s.store.RecordRoughRunCapture(ctx, store.RecordRoughRunCaptureParams{
+			RunID:        run.ID,
+			IsGit:        run.IsGit,
+			CaptureError: fmt.Sprintf("capture failed after %d attempts: %v", count, err),
+		})
+	}
+	s.clearCaptureFailure(job.ID)
+	return true
 }
 
 func (s *Shepherd) evaluateJob(ctx context.Context, job *store.Job, ev adapter.Evidence) (evaluator.Result, error) {

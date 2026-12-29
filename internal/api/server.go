@@ -23,6 +23,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/jsonsafe"
 	"github.com/ypsilonmeister/quota-fleet/internal/push"
 	"github.com/ypsilonmeister/quota-fleet/internal/quota"
+	"github.com/ypsilonmeister/quota-fleet/internal/rough"
 	"github.com/ypsilonmeister/quota-fleet/internal/secretscan"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 	"github.com/ypsilonmeister/quota-fleet/internal/ui"
@@ -129,6 +130,10 @@ type Options struct {
 	JobLogReadTimeout time.Duration
 	// SecretScanner scans registrations (docs/28). Nil builds one from Config.
 	SecretScanner *secretscan.Scanner
+	// RoughResults serves captured per-run outputs, diffs, and non-git changed files (Issue #240).
+	RoughResults *rough.ResultsStore
+	// RoughWake wakes RoughDriver after API mutations (Start, Prompt, Pause).
+	RoughWake func()
 }
 
 // ChainOptions configures the chain run endpoints and their GET /status section.
@@ -222,6 +227,8 @@ type Server struct {
 	workdirAccess    adapter.WorkdirFileAccessProvider
 	jobLogs          jobLogReads
 	secrets          secretScanner
+	roughResults     *rough.ResultsStore
+	roughWake        func()
 
 	reviewOutcomesEnabled bool
 
@@ -341,6 +348,8 @@ func NewServer(st *store.Store, opts Options) *Server {
 
 		explainAutoRelease: opts.ExplainAutoRelease,
 		secrets:            secretScanner{scanner: opts.SecretScanner},
+		roughResults:       opts.RoughResults,
+		roughWake:          opts.RoughWake,
 	}
 	s.adm = admission.New(admission.Options{
 		CheckModelLaunch: func(job *store.Job) error { return adapter.CheckModelLaunch(opts.Config, job) },
@@ -432,6 +441,22 @@ func NewServer(st *store.Store, opts Options) *Server {
 	mux.HandleFunc("POST /secret-allowances", s.requireScope(config.ScopeOperate, s.handleAllowSecret))
 	mux.HandleFunc("GET /secret-allowances", s.requireScope(config.ScopeOperate, s.handleListSecretAllowances))
 	mux.HandleFunc("DELETE /secret-allowances/{fingerprint}", s.requireScope(config.ScopeOperate, s.handleRevokeSecretAllowance))
+	mux.HandleFunc("POST /rough-tasks", s.requireScope(config.ScopeRegister, s.handleCreateRoughTask))
+	mux.HandleFunc("GET /rough-tasks", s.requireScope(config.ScopeRead, s.handleListRoughTasks))
+	mux.HandleFunc("GET /rough-tasks/{id}", s.requireScope(config.ScopeRead, s.handleGetRoughTask))
+	mux.HandleFunc("DELETE /rough-tasks/{id}", s.requireScope(config.ScopeOperate, s.handleDeleteRoughTask))
+	mux.HandleFunc("POST /rough-tasks/{id}/start", s.requireScope(config.ScopeOperate, s.handleStartRoughTask))
+	mux.HandleFunc("POST /rough-tasks/{id}/pause", s.requireScope(config.ScopeOperate, s.handlePauseRoughTask))
+	mux.HandleFunc("POST /rough-tasks/{id}/prompt", s.requireScope(config.ScopeOperate, s.handlePromptRoughTask))
+	mux.HandleFunc("PATCH /rough-tasks/{id}/settings", s.requireScope(config.ScopeOperate, s.handleUpdateRoughTaskSettings))
+	mux.HandleFunc("POST /rough-tasks/{id}/items", s.requireScope(config.ScopeOperate, s.handleAddRoughTaskItem))
+	mux.HandleFunc("PATCH /rough-tasks/{id}/items/{item_id}", s.requireScope(config.ScopeOperate, s.handleUpdateRoughTaskItem))
+	mux.HandleFunc("DELETE /rough-tasks/{id}/items/{item_id}", s.requireScope(config.ScopeOperate, s.handleDeleteRoughTaskItem))
+	mux.HandleFunc("POST /rough-tasks/{id}/items/reorder", s.requireScope(config.ScopeOperate, s.handleReorderRoughTaskItems))
+	mux.HandleFunc("GET /rough-tasks/{id}/runs", s.requireScope(config.ScopeRead, s.handleListRoughTaskRuns))
+	mux.HandleFunc("GET /rough-tasks/{id}/runs/{seq}", s.requireScope(config.ScopeRead, s.handleGetRoughTaskRun))
+	mux.HandleFunc("GET /rough-tasks/{id}/runs/{seq}/files", s.requireScope(config.ScopeRead, s.handleGetRoughTaskRunFile))
+	mux.HandleFunc("GET /rough-tasks/{id}/runs/{seq}/files/{path...}", s.requireScope(config.ScopeRead, s.handleGetRoughTaskRunFile))
 	apiHandler := s.authMiddleware(mux)
 	uiHandler := ui.NewHandler()
 

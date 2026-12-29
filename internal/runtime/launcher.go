@@ -11,21 +11,23 @@ import (
 
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
+	"github.com/ypsilonmeister/quota-fleet/internal/rough"
 	"github.com/ypsilonmeister/quota-fleet/internal/statecheck"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
 // LauncherOptions configures a Launcher.
 type LauncherOptions struct {
-	Config     *config.Config
-	Store      *store.Store
-	Adapter    adapter.Adapter
-	HostAccess adapter.HostFileAccessProvider
-	UsageMu    *sync.Mutex
-	NotifyCh   <-chan struct{}
-	MaxClaimed int
-	Now        func() time.Time
-	Logger     *log.Logger
+	Config       *config.Config
+	Store        *store.Store
+	Adapter      adapter.Adapter
+	HostAccess   adapter.HostFileAccessProvider
+	RoughResults *rough.ResultsStore
+	UsageMu      *sync.Mutex
+	NotifyCh     <-chan struct{}
+	MaxClaimed   int
+	Now          func() time.Time
+	Logger       *log.Logger
 }
 
 // Launcher waits for wakeup notifications, claims the oldest queued jobs up to MaxClaimed,
@@ -36,6 +38,7 @@ type Launcher struct {
 	store        *store.Store
 	adapter      adapter.Adapter
 	hostAccess   adapter.HostFileAccessProvider
+	roughResults *rough.ResultsStore
 	usageMu      *sync.Mutex
 	usageTimeout time.Duration
 	notifyCh     <-chan struct{}
@@ -65,6 +68,7 @@ func NewLauncher(opts LauncherOptions) *Launcher {
 		store:        opts.Store,
 		adapter:      opts.Adapter,
 		hostAccess:   opts.HostAccess,
+		roughResults: opts.RoughResults,
 		usageMu:      opts.UsageMu,
 		usageTimeout: DefaultUsagePluginTimeout,
 		notifyCh:     opts.NotifyCh,
@@ -93,6 +97,13 @@ func (l *Launcher) Run(ctx context.Context) error {
 				l.logger.Printf("launcher read next precondition attempt: %v", err)
 			}
 			return
+		}
+		if retryNext, rerr := l.store.NextRetryAfter(ctx, after); rerr != nil {
+			if ctx.Err() == nil {
+				l.logger.Printf("launcher read next retry_after: %v", rerr)
+			}
+		} else if !retryNext.IsZero() && (next.IsZero() || retryNext.Before(next)) {
+			next = retryNext
 		}
 		if !next.IsZero() {
 			timer = time.NewTimer(max(next.Sub(l.now()), 0))
@@ -173,12 +184,19 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 				l.logger.Printf("launcher job #%d: reviewer step starts a fresh session, ignoring stored session", job.ID)
 			}
 		}
+		if job.RoughTaskID != "" {
+			// Spec #7 (Issue #240): rough tasks pass --model on resume for same-provider model switches.
+			job.ResumeWithModel = true
+		}
 		if err := l.adapter.PrepareWorkdir(ctx, job); err != nil {
 			if ctx.Err() != nil {
 				return launched
 			}
 			l.preparationFailed(ctx, job, err)
 			continue
+		}
+		if job.RoughTaskID != "" {
+			captureRoughBaseline(ctx, l.config, l.store, l.adapter, l.roughResults, job, l.logger)
 		}
 		// docs/28-change-guard.md: the base is fixed before any agent can run.
 		if err := l.ensureChangeBase(ctx, job); err != nil {
@@ -303,6 +321,12 @@ func (l *Launcher) DrainOnce(ctx context.Context) int {
 			}
 			if err := l.store.AcknowledgeLaunch(ctx, job); err != nil && ctx.Err() == nil {
 				l.logger.Printf("launcher record pid for job #%d: %v", job.ID, err)
+			}
+		}
+
+		if job.RoughTaskID != "" {
+			if err := l.store.MarkRoughRunStarted(ctx, job.RoughTaskID, job.RoughRunSeq, job.SessionID); err != nil && ctx.Err() == nil {
+				l.logger.Printf("launcher mark rough run started for job #%d: %v", job.ID, err)
 			}
 		}
 
