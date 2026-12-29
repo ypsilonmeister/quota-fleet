@@ -126,7 +126,7 @@ cases with several simultaneously healthy pools accumulate
 Using a different model family for review is recommended but deliberately not
 enforced ([#166](https://github.com/ypsilonmeister/quota-fleet/issues/166);
 the enforcement proposal, [#61](https://github.com/ypsilonmeister/quota-fleet/issues/61),
-is still open).
+was closed as superseded by that decision).
 
 <details>
 <summary>Full status</summary>
