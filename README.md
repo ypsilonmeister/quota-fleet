@@ -608,11 +608,17 @@ one target, and `--bundle` writes it to a local directory or archive. Nothing is
 uploaded. Masking of secrets is not complete: read every file before sharing a bundle.
 See [docs/28-inspect-bundle.md](docs/28-inspect-bundle.md).
 
-## Replay input history
+## Policy replay simulator (`quota-fleet simulate`)
 
 `serve` records usage snapshot and cooldown changes, plus each job's request as it was before
-the Selector and the Gate, so that policies can later be replayed (`simulate` is not
-implemented yet). The history is **on by default** and kept for 90 days; turn it off with
+the Selector and the Gate. Replay any recorded window read-only under alternative Gate,
+Selector, alt-pool, threshold, or pace policies (`--pace-mode apply` for #57 evaluation):
+
+```bash
+quota-fleet simulate --last 7d --selector-mode apply --pace-mode apply --config fleet.yaml
+```
+
+The input history is **on by default** and kept for 90 days; turn it off with
 `quota.history.enabled: false`. See [docs/29-simulate.md](docs/29-simulate.md).
 
 ## SQLite backup and recovery
@@ -797,7 +803,7 @@ the missing control plane around them.
 - `docs/27-plan-dry-run.md` — read-only fleet snapshot (`plan --dry-run`)
 - `docs/28-launch-preconditions.md` — checks just before a job starts (`preconditions`)
 - `docs/28-inspect-bundle.md` — `quota-fleet inspect` post-run inspection bundle
-- `docs/29-simulate.md` — replay input history (`quota.history`) for the planned `quota-fleet simulate`
+- `docs/29-simulate.md` — read-only policy replay simulator (`quota-fleet simulate`) and input history (`quota.history`)
 - `docs/28-change-guard.md` — `change_guard`: allowed/forbidden paths and change-size limits checked against a saved base commit
 - `docs/29-review-outcomes.md` — comparing review verdicts with what happened to the pull request (`chains.outcomes`)
 - `docs/29-project-scheduling.md` — per-project concurrency limits and non-preemptive priority (off by default)

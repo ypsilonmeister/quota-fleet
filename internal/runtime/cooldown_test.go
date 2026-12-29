@@ -10,6 +10,7 @@ import (
 	"github.com/ypsilonmeister/quota-fleet/internal/adapter"
 	"github.com/ypsilonmeister/quota-fleet/internal/config"
 	"github.com/ypsilonmeister/quota-fleet/internal/evaluator"
+	"github.com/ypsilonmeister/quota-fleet/internal/quota"
 	"github.com/ypsilonmeister/quota-fleet/internal/store"
 )
 
@@ -1000,5 +1001,163 @@ func TestClassifyRateLimitAndRetryAfter(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// PR #227 carry-over e2e check: drives claimed jobs through Shepherd hitting provider
+// rate limits and verifies cooldown_events rows (triggered, extended, cleared) persisted
+// and ingested cleanly by store.SimulateReader.
+func TestShepherdCooldownEventsEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	yes := true
+	dbPath := filepath.Join(t.TempDir(), "fleet.db")
+	cfg := &config.Config{
+		InstanceID: "cd-e2e",
+		Limits:     config.LimitsConfig{MaxClaimed: 4, AttemptsCap: 3},
+		Quota: config.QuotaConfig{
+			GateMode: config.GateModeEnforce,
+			Cooldown: config.CooldownConfig{Enabled: &yes},
+		},
+		Pools: map[string]config.PoolConfig{
+			"codex": {AppliesTo: []config.PoolTarget{{Agent: "codex"}}},
+		},
+	}
+	st, err := store.Open(ctx, dbPath, store.Options{InstanceID: "cd-e2e", Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InitInstanceID(ctx, "cd-e2e"); err != nil {
+		t.Fatal(err)
+	}
+
+	windowStart := time.Now().UTC().Add(-time.Second)
+
+	// Create and claim two concurrent codex jobs so job2 can extend job1's active cooldown.
+	if _, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "j1", Title: "j1", Agent: "codex", Pool: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "j2", Title: "j2", Agent: "codex", Pool: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	job1, ok, err := st.Claim(ctx, 2)
+	if err != nil || !ok {
+		t.Fatalf("claim job1: ok=%t err=%v", ok, err)
+	}
+	job2, ok, err := st.Claim(ctx, 2)
+	if err != nil || !ok {
+		t.Fatalf("claim job2: ok=%t err=%v", ok, err)
+	}
+
+	mock := adapter.NewMock(adapter.MockOptions{})
+	mock.SetJobBehavior(job1.ID, adapter.MockBehavior{
+		Evidence: &adapter.Evidence{ErrLogTail: "You've hit your usage limit. Try again in 10 minutes."},
+	})
+	mock.SetJobBehavior(job2.ID, adapter.MockBehavior{
+		Evidence: &adapter.Evidence{ErrLogTail: "You've hit your usage limit. Try again in 30 minutes."},
+	})
+	if _, err := mock.Launch(ctx, job1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mock.Launch(ctx, job2, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	eval := &scriptedEvaluator{handler: func(int) (evaluator.Result, error) { return evaluator.Result{Passed: false}, nil }}
+	notify := &recordingNotifier{}
+	s := NewShepherd(ShepherdOptions{
+		Config:    cfg,
+		Store:     st,
+		Adapter:   mock,
+		Evaluator: eval,
+		Notifier:  notify,
+		Logger:    discardLogger(),
+	})
+
+	// 1. Job 1 hits rate limit -> triggers cooldown (event='triggered').
+	if res := s.finishExitedJobFrom(ctx, job1, adapter.RunState{ExitCode: 1}, "shepherd"); res == nil {
+		t.Fatal("job1 did not finish")
+	}
+
+	// 2. Concurrent job 2 hits a longer retry_after -> extends active cooldown (event='extended').
+	if res := s.finishExitedJobFrom(ctx, job2, adapter.RunState{ExitCode: 1}, "shepherd"); res == nil {
+		t.Fatal("job2 did not finish")
+	}
+
+	// 3. Snapshot recovery clears the cooldown (event='cleared', reason_code='snapshot_recovered').
+	future := time.Now().UTC().Add(time.Minute)
+	eighty := 80
+	snap := &quota.Snapshot{
+		Format:      quota.FormatV1,
+		GeneratedAt: future,
+		MeasuredAt:  future,
+		Pools: map[string]quota.PoolSnapshot{
+			"codex": {Status: "ok", WeeklyRemainingPercent: 80, ShortRemainingPercent: &eighty, MeasuredAt: future},
+		},
+	}
+	evalOpts := quota.EvalOptions{Now: future, StaleAfter: 45 * time.Minute, Pools: cfg.Pools, Format: quota.FormatV1}
+	if err := st.LoadCooldowns(ctx, snap, &evalOpts); err != nil {
+		t.Fatalf("LoadCooldowns snapshot recovery: %v", err)
+	}
+
+	// 4. Trigger once more and clear manually (event='cleared', reason_code='manual').
+	if _, _, err := st.CreateJob(ctx, store.CreateJobParams{RequestID: "j3", Title: "j3", Agent: "codex", Pool: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	job3, ok, err := st.Claim(ctx, 2)
+	if err != nil || !ok {
+		t.Fatalf("claim job3: ok=%t err=%v", ok, err)
+	}
+	mock.SetJobBehavior(job3.ID, adapter.MockBehavior{
+		Evidence: &adapter.Evidence{ErrLogTail: "usage_limit_reached"},
+	})
+	if _, err := mock.Launch(ctx, job3, nil); err != nil {
+		t.Fatal(err)
+	}
+	if res := s.finishExitedJobFrom(ctx, job3, adapter.RunState{ExitCode: 1}, "shepherd"); res == nil {
+		t.Fatal("job3 did not finish")
+	}
+	if cleared, err := st.ClearCooldown(ctx, "codex"); err != nil || !cleared {
+		t.Fatalf("ClearCooldown: cleared=%t err=%v", cleared, err)
+	}
+
+	windowEnd := time.Now().UTC().Add(time.Second)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify read-only SimulateReader ingests all 5 cooldown_events cleanly.
+	reader, err := store.NewSimulateReader(dbPath)
+	if err != nil {
+		t.Fatalf("NewSimulateReader: %v", err)
+	}
+	defer reader.Close()
+
+	ds, err := reader.Read(ctx, store.SimReadOptions{
+		InstanceID: "cd-e2e",
+		From:       windowStart,
+		To:         windowEnd,
+	})
+	if err != nil {
+		t.Fatalf("SimulateReader.Read: %v", err)
+	}
+	if len(ds.CooldownEvents) != 5 {
+		t.Fatalf("expected 5 cooldown_events (triggered, extended, cleared/snapshot_recovered, triggered, cleared/manual), got %d: %+v",
+			len(ds.CooldownEvents), ds.CooldownEvents)
+	}
+	e0, e1, e2, e3, e4 := ds.CooldownEvents[0], ds.CooldownEvents[1], ds.CooldownEvents[2], ds.CooldownEvents[3], ds.CooldownEvents[4]
+	if e0.Event != "triggered" || e0.ConsecutiveHits != 1 || e0.JobID == nil || *e0.JobID != job1.ID {
+		t.Errorf("event[0] = %+v, want triggered hits=1 job=%d", e0, job1.ID)
+	}
+	if e1.Event != "extended" || e1.JobID == nil || *e1.JobID != job2.ID || !e1.ActiveUntil.After(e0.ActiveUntil) {
+		t.Errorf("event[1] = %+v, want extended job=%d active_until>%v", e1, job2.ID, e0.ActiveUntil)
+	}
+	if e2.Event != "cleared" || e2.ConsecutiveHits != 0 || e2.ReasonCode != "snapshot_recovered" {
+		t.Errorf("event[2] = %+v, want cleared/snapshot_recovered hits=0", e2)
+	}
+	if e3.Event != "triggered" || e3.ConsecutiveHits != 1 || e3.JobID == nil || *e3.JobID != job3.ID {
+		t.Errorf("event[3] = %+v, want triggered hits=1 job=%d", e3, job3.ID)
+	}
+	if e4.Event != "cleared" || e4.ConsecutiveHits != 0 || e4.ReasonCode != "manual" {
+		t.Errorf("event[4] = %+v, want cleared/manual hits=0", e4)
 	}
 }
