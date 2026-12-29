@@ -415,3 +415,106 @@ func TestSelectPureRecordsReviewTarget(t *testing.T) {
 		t.Fatalf("admission_request = %+v", got)
 	}
 }
+
+func TestDecidePureSimulationExtensions(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	snap := testSnapshot(now, 40, 90)
+	pools := testPools()
+
+	// 1. PaceApply applies in both Selector and Gate; HasSession suppresses Selector pace only.
+	policy := Policy{
+		GateMode:     config.GateModeEnforce,
+		SelectorMode: config.SelectorModeApply,
+		UsageFormat:  quota.FormatV1,
+		StaleAfter:   45 * time.Minute,
+		Pools:        pools,
+		PaceApply:    true,
+	}
+	// Selector pace picks claude when codex has high load and lower remaining.
+	out := DecidePure(DecideInput{
+		Policy:           policy,
+		Now:              now,
+		Snapshot:         snap,
+		SelectorPaceLoad: map[string]int{"codex": 4, "claude": 0},
+		GatePaceLoad:     map[string]int{"codex": 4, "claude": 0},
+		Request:          Request{Role: "implement", Weight: "standard"},
+	})
+	if out.Decision.Kind != KindCreate || out.Decision.Params.Pool != "claude" {
+		t.Fatalf("selector pace apply: kind=%s pool=%s", out.Decision.Kind, out.Decision.Params.Pool)
+	}
+
+	// HasSession suppresses Selector pace (picks table-order codex) without needing raw SessionID.
+	outSess := DecidePure(DecideInput{
+		Policy:           policy,
+		Now:              now,
+		Snapshot:         snap,
+		SelectorPaceLoad: map[string]int{"codex": 4, "claude": 0},
+		GatePaceLoad:     map[string]int{"codex": 4, "claude": 0},
+		Request:          Request{Role: "implement", Weight: "standard", HasSession: true},
+	})
+	if outSess.Decision.Kind != KindCreate || outSess.Decision.Params.Pool != "codex" {
+		t.Fatalf("has_session selector pace suppression: kind=%s pool=%s", outSess.Decision.Kind, outSess.Decision.Params.Pool)
+	}
+
+	// Gate pace apply picks claude over codex even with explicit codex + alt claude.
+	outGate := DecidePure(DecideInput{
+		Policy:       policy,
+		Now:          now,
+		Snapshot:     snap,
+		GatePaceLoad: map[string]int{"codex": 4, "claude": 0},
+		Request: Request{
+			Params: store.CreateJobParams{Agent: "codex", Model: "gpt-6.2-sol", Pool: "codex", AltPools: []string{"claude"}},
+		},
+	})
+	if outGate.Decision.Kind != KindCreate || outGate.Decision.Params.Pool != "claude" {
+		t.Fatalf("gate pace apply: kind=%s pool=%s", outGate.Decision.Kind, outGate.Decision.Params.Pool)
+	}
+
+	// 2. ResolveAltPools applies after SelectPure and validates overridden pools under v1+enforce.
+	exhaustedSnap := testSnapshot(now, 0, 80)
+	outAlt := DecidePure(DecideInput{
+		Policy: Policy{
+			GateMode:     config.GateModeEnforce,
+			SelectorMode: config.SelectorModeOff,
+			UsageFormat:  quota.FormatV1,
+			StaleAfter:   45 * time.Minute,
+			Pools:        pools,
+		},
+		Now:      now,
+		Snapshot: exhaustedSnap,
+		Request: Request{
+			Params: store.CreateJobParams{Agent: "codex", Model: "gpt-6.2-sol", Pool: "codex"},
+		},
+		ResolveAltPools: func(primary string, existing []string) []string {
+			if primary == "codex" {
+				return []string{"claude"}
+			}
+			return existing
+		},
+	})
+	if outAlt.Decision.Kind != KindCreate || outAlt.Decision.Params.Pool != "claude" {
+		t.Fatalf("ResolveAltPools detour: kind=%s pool=%s", outAlt.Decision.Kind, outAlt.Decision.Params.Pool)
+	}
+
+	// Invalid pool injected by ResolveAltPools is rejected under v1+enforce.
+	outBadAlt := DecidePure(DecideInput{
+		Policy: Policy{
+			GateMode:     config.GateModeEnforce,
+			SelectorMode: config.SelectorModeOff,
+			UsageFormat:  quota.FormatV1,
+			StaleAfter:   45 * time.Minute,
+			Pools:        pools,
+		},
+		Now:      now,
+		Snapshot: exhaustedSnap,
+		Request: Request{
+			Params: store.CreateJobParams{Agent: "codex", Model: "gpt-6.2-sol", Pool: "codex"},
+		},
+		ResolveAltPools: func(primary string, existing []string) []string {
+			return []string{"nonexistent"}
+		},
+	})
+	if outBadAlt.Decision.Kind != KindReject {
+		t.Fatalf("expected reject for undefined pool from ResolveAltPools, got %s", outBadAlt.Decision.Kind)
+	}
+}

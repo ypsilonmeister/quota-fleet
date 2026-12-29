@@ -127,6 +127,9 @@ type Request struct {
 	Params store.CreateJobParams
 	Role   string
 	Weight string
+	// HasSession records that the original request carried a session_id without needing
+	// to supply a raw or synthetic SessionID (used by simulate replay).
+	HasSession bool
 	// ReviewOf supplies the preceding job from the Chain Driver snapshot.
 	ReviewOf *store.Job
 }

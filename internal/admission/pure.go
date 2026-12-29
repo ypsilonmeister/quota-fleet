@@ -28,6 +28,10 @@ type Policy struct {
 	Projects          map[string]config.ProjectConfig
 	// ProjectLimits is scheduling.project_limits; its names are accepted projects too.
 	ProjectLimits config.ProjectLimitsConfig
+	// SelectorTable optionally overrides the built-in Selector candidate table (simulate only).
+	SelectorTable map[string]map[string][]selector.Candidate
+	// PaceApply promotes pace ranking winners to active selection in Selector and Gate (simulate only).
+	PaceApply bool
 }
 
 func (p Policy) normalized() Policy {
@@ -133,6 +137,10 @@ type DecideInput struct {
 	// CheckModelLaunch is the static config-only lineage check (adapter.CheckModelLaunch(cfg, job)).
 	// It performs no I/O or host probe; plan passes the same function as POST /jobs.
 	CheckModelLaunch func(*store.Job) error
+	// ResolveAltPools optionally transforms alt_pools after SelectPure resolves primaryPool
+	// and before v1 enforce pool validation and EvaluateGatePure (simulate --alt-pools only;
+	// nil in live serve and plan --dry-run).
+	ResolveAltPools func(primaryPool string, existing []string) []string
 }
 
 // PureOutput exposes both the exact Admission Decision and structured diagnostics for plan (#122) and replay (#112).
@@ -215,7 +223,7 @@ func admissionRequest(req Request) *store.AdmissionRequest {
 		Pool:       strings.TrimSpace(p.Pool),
 		AltPools:   slices.Clone(p.AltPools),
 		Effort:     strings.TrimSpace(p.Effort),
-		HasSession: p.SessionID != "",
+		HasSession: p.SessionID != "" || req.HasSession,
 	}
 	if !selector.ValidRole(out.Role) {
 		out.Role, out.InvalidHint = "", true
@@ -263,7 +271,7 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 
 	if agent != "" && model != "" {
 		if params.Pool == "" {
-			if pool := selector.PoolFor(agent, model); pool != "" && p.SelectorMode == config.SelectorModeApply {
+			if pool := selector.PoolForWithTable(p.SelectorTable, agent, model); pool != "" && p.SelectorMode == config.SelectorModeApply {
 				params.Pool = pool
 			}
 		}
@@ -288,7 +296,7 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 			parentJob.Pool = resolve(fixParent.Agent, fixParent.Model)
 		}
 		if parentJob.Pool == "" {
-			parentJob.Pool = selector.PoolFor(fixParent.Agent, fixParent.Model)
+			parentJob.Pool = selector.PoolForWithTable(p.SelectorTable, fixParent.Agent, fixParent.Model)
 		}
 	}
 
@@ -308,7 +316,8 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 	}
 
 	var paceLoad map[string]int
-	if p.Pace.ShadowEnabled() && !parentFollowed && in.Request.Params.SessionID == "" && snap != nil && snapErr == nil {
+	hasSession := in.Request.HasSession || in.Request.Params.SessionID != ""
+	if (p.Pace.ShadowEnabled() || p.PaceApply) && !parentFollowed && !hasSession && snap != nil && snapErr == nil {
 		paceLoad = in.SelectorPaceLoad
 	}
 	role, weight := strings.TrimSpace(in.Request.Role), strings.TrimSpace(in.Request.Weight)
@@ -320,6 +329,8 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 		ReviewOf:    reviewFilter,
 		Pace:        p.Pace,
 		PaceLoad:    paceLoad,
+		Table:       p.SelectorTable,
+		ApplyPace:   p.PaceApply,
 		Role:        role,
 		Weight:      weight,
 		Agent:       agent,
@@ -336,7 +347,7 @@ func SelectPure(in DecideInput, params *store.CreateJobParams) (*selector.Result
 	if parentFollowed && !res.Abstain && snap != nil && snapErr == nil {
 		res.EvaluatedPools = appendUniquePool(res.EvaluatedPools, parentJob.Pool)
 		if ev := quota.EvaluatePool(parentJob.Pool, snap, evalOpts); ev.Status == quota.PoolExhausted || ev.Status == quota.PoolBudget {
-			if alt, ok := selector.SwitchTarget(selector.RoleFix, strings.TrimSpace(in.Request.Weight), parentJob, snap, evalOpts); ok {
+			if alt, ok := selector.SwitchTargetWithTable(p.SelectorTable, selector.RoleFix, strings.TrimSpace(in.Request.Weight), parentJob, snap, evalOpts); ok {
 				res.EvaluatedPools = appendUniquePool(res.EvaluatedPools, alt.Pool)
 				why := "is exhausted"
 				if ev.Status == quota.PoolBudget {
@@ -451,12 +462,15 @@ func evaluateGatePure(in DecideInput, primaryPool string, altPools []string, bud
 
 	eval := quota.EvaluateGate(primaryPool, altPools, in.Snapshot, opts)
 	var rankingPtr *quota.PaceRanking
-	if eval.Decision == quota.DecisionWouldPass && !eval.Bypassed && p.Pace.ShadowEnabled() && in.Snapshot != nil && in.GatePaceLoad != nil {
+	if eval.Decision == quota.DecisionWouldPass && !eval.Bypassed && (p.Pace.ShadowEnabled() || p.PaceApply) && in.Snapshot != nil && in.GatePaceLoad != nil {
 		ranking := quota.RankHealthy(eval.Pools, opts, p.Pace, in.GatePaceLoad)
 		rankingPtr = &ranking
 		if ranking.Index >= 0 {
 			shadowPool := eval.Pools[ranking.Index].Pool
 			comparison := ranking.Describe(eval.SelectedPool, shadowPool)
+			if p.PaceApply {
+				eval.SelectedPool = shadowPool
+			}
 			if eval.Reason == "" {
 				eval.Reason = comparison
 			} else {
@@ -510,9 +524,11 @@ func DecidePure(in DecideInput) PureOutput {
 		out.Decision = Decision{Kind: KindReject, Reject: err}
 		return out
 	}
-	if err := p.validateExplicitPools(in.Request.Params.Pool, in.Request.Params.AltPools); err != nil {
-		out.Decision = Decision{Kind: KindReject, Reject: err}
-		return out
+	if in.ResolveAltPools == nil {
+		if err := p.validateExplicitPools(in.Request.Params.Pool, in.Request.Params.AltPools); err != nil {
+			out.Decision = Decision{Kind: KindReject, Reject: err}
+			return out
+		}
 	}
 	params := in.Request.Params
 	// An explicit project must be declared; an inherited one is not checked (docs/29).
@@ -546,9 +562,20 @@ func DecidePure(in DecideInput) PureOutput {
 		return out
 	}
 
+	altPools := in.Request.Params.AltPools
+	if in.ResolveAltPools != nil {
+		altPools = in.ResolveAltPools(strings.TrimSpace(params.Pool), altPools)
+		params.AltPools = slices.Clone(altPools)
+		if err := p.validateExplicitPools(params.Pool, altPools); err != nil {
+			out.Decision = Decision{Kind: KindReject, Reject: err}
+			finalizeRecovered()
+			return out
+		}
+	}
+
 	d := Decision{Kind: KindCreate, Params: params}
 	reqPool := strings.TrimSpace(params.Pool)
-	if reqPool == "" && !hasNonEmptyAltPool(in.Request.Params.AltPools) {
+	if reqPool == "" && !hasNonEmptyAltPool(altPools) {
 		out.Decision = d
 		finalizeRecovered()
 		return out
@@ -556,7 +583,7 @@ func DecidePure(in DecideInput) PureOutput {
 
 	switch p.GateMode {
 	case config.GateModeDryRun:
-		eval, ranking := EvaluateGatePure(in, reqPool, in.Request.Params.AltPools)
+		eval, ranking := EvaluateGatePure(in, reqPool, altPools)
 		out.GateEval = &eval
 		out.PaceRanking = ranking
 		for _, ev := range eval.Pools {
@@ -565,7 +592,7 @@ func DecidePure(in DecideInput) PureOutput {
 		d.SnapshotErr = in.SnapshotErr
 		d.Gate = GateRecord(config.GateModeDryRun, eval)
 	case config.GateModeEnforce:
-		eval, ranking := EvaluateGatePure(in, reqPool, in.Request.Params.AltPools)
+		eval, ranking := EvaluateGatePure(in, reqPool, altPools)
 		out.GateEval = &eval
 		out.PaceRanking = ranking
 		for _, ev := range eval.Pools {

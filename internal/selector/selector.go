@@ -109,16 +109,91 @@ func ValidWeight(w string) bool {
 	return false
 }
 
+// canonicalRoles and canonicalWeights define deterministic traversal order for custom tables.
+var (
+	canonicalRoles   = []string{RoleImplement, RoleReview, RoleJudge, RoleFix, RolePublish, RoleMisc}
+	canonicalWeights = []string{WeightLight, WeightStandard, WeightHeavy}
+)
+
+// ValidateTable validates a custom role x weight candidate table (used by simulate --selector-table).
+func ValidateTable(t map[string]map[string][]Candidate) error {
+	if len(t) == 0 {
+		return fmt.Errorf("selector table must not be empty")
+	}
+	total := 0
+	for role, weights := range t {
+		if role == "" || !ValidRole(role) {
+			return fmt.Errorf("selector table: unsupported role %q", role)
+		}
+		if len(weights) == 0 {
+			return fmt.Errorf("selector table: role %q has no weight entries", role)
+		}
+		for weight, cands := range weights {
+			if weight == "" || !ValidWeight(weight) {
+				return fmt.Errorf("selector table: role %q has unsupported weight %q", role, weight)
+			}
+			if len(cands) == 0 {
+				return fmt.Errorf("selector table: role %q weight %q has no candidates", role, weight)
+			}
+			for i, c := range cands {
+				if strings.TrimSpace(c.Agent) == "" || strings.TrimSpace(c.Model) == "" || strings.TrimSpace(c.Pool) == "" {
+					return fmt.Errorf("selector table: role %q weight %q candidate[%d] must set agent, model, and pool", role, weight, i)
+				}
+				total++
+			}
+		}
+	}
+	if total == 0 {
+		return fmt.Errorf("selector table must contain at least one candidate")
+	}
+	return nil
+}
+
 // Candidates returns the table row for role/weight. Empty role means implement, empty
 // weight means standard (docs/10 §2: no inference from title or instructions).
 func Candidates(role, weight string) []Candidate {
+	return candidatesFrom(nil, role, weight)
+}
+
+func candidatesFrom(t map[string]map[string][]Candidate, role, weight string) []Candidate {
 	if role == "" {
 		role = RoleImplement
 	}
 	if weight == "" {
 		weight = WeightStandard
 	}
-	return append([]Candidate(nil), table[role][weight]...)
+	if t == nil {
+		return append([]Candidate(nil), table[role][weight]...)
+	}
+	weights, ok := t[role]
+	if !ok && (role == RoleFix || role == RolePublish || role == RoleMisc) {
+		weights = t[RoleImplement]
+	}
+	return append([]Candidate(nil), weights[weight]...)
+}
+
+func allCandidatesFrom(t map[string]map[string][]Candidate) []Candidate {
+	if t == nil {
+		return allCandidates
+	}
+	var out []Candidate
+	seen := make(map[Candidate]struct{})
+	for _, role := range canonicalRoles {
+		weights, ok := t[role]
+		if !ok {
+			continue
+		}
+		for _, weight := range canonicalWeights {
+			for _, c := range weights[weight] {
+				if _, dup := seen[c]; dup {
+					continue
+				}
+				seen[c] = struct{}{}
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }
 
 // Input is what the Selector needs for one decision.
@@ -136,6 +211,12 @@ type Input struct {
 	Eval     quota.EvalOptions
 	Pace     config.PaceConfig
 	PaceLoad map[string]int
+	// Table optionally overrides the built-in role x weight candidate table (used by simulate).
+	// Nil uses the built-in table.
+	Table map[string]map[string][]Candidate
+	// ApplyPace promotes the pace ranking winner from shadow observation to the selected candidate
+	// (used by simulate --pace-mode=apply). False preserves shadow-only behavior.
+	ApplyPace bool
 	// ResolvePool maps agent+model to a pool via pools.applies_to. May be nil.
 	ResolvePool func(agent, model string) string
 }
@@ -174,7 +255,7 @@ func Select(in Input) Result {
 	head := fmt.Sprintf("role=%s weight=%s", orDefault(in.Role, RoleImplement+"(default)"), orDefault(in.Weight, WeightStandard+"(default)"))
 
 	var cands []Candidate
-	for _, c := range Candidates(in.Role, in.Weight) {
+	for _, c := range candidatesFrom(in.Table, in.Role, in.Weight) {
 		if in.compatible(c) {
 			cands = append(cands, c)
 		}
@@ -187,7 +268,7 @@ func Select(in Input) Result {
 	if len(cands) == 0 {
 		// The role/weight row has nothing compatible with the explicit fields: widen to
 		// every known candidate (fixed, deterministic order) before giving up.
-		for _, c := range allCandidates {
+		for _, c := range allCandidatesFrom(in.Table) {
 			if in.compatible(c) {
 				cands = append(cands, c)
 			}
@@ -290,14 +371,20 @@ func Select(in Input) Result {
 	}
 
 	if healthy != nil {
-		res := Result{Candidate: in.complete(*healthy), Reason: fmt.Sprintf("%s; chose %s/%s on pool %s; %s", head, healthy.Agent, healthy.Model, healthy.Pool, strings.Join(notes, ", ")), EvaluatedPools: evaluatedPools}
+		base := in.complete(*healthy)
+		res := Result{Candidate: base, Reason: fmt.Sprintf("%s; chose %s/%s on pool %s; %s", head, healthy.Agent, healthy.Model, healthy.Pool, strings.Join(notes, ", ")), EvaluatedPools: evaluatedPools}
 		if ranking := quota.RankHealthy(paceEvals, in.Eval, in.Pace, in.PaceLoad); ranking.Index >= 0 {
 			shadow := in.complete(paceCandidates[ranking.Index])
 			target := func(c Candidate) string { return fmt.Sprintf("%s/%s@%s", c.Agent, c.Model, c.Pool) }
-			comparison := ranking.Describe(target(res.Candidate), target(shadow))
+			comparison := ranking.Describe(target(base), target(shadow))
 			res.Shadow = &shadow
-			res.Reason += "; " + comparison
-			if shadow != res.Candidate {
+			if in.ApplyPace {
+				res.Candidate = shadow
+				res.Reason += "; pace_applied; " + comparison
+			} else {
+				res.Reason += "; " + comparison
+			}
+			if shadow != base {
 				res.PaceDiff = comparison
 			}
 		}
@@ -372,11 +459,16 @@ var allCandidates = []Candidate{codexSol, agyNeonMedium, claudeSonnet, claudeOpu
 // the line follows the model, not the agent). It searches the role x weight row, then the
 // other weights of the role, then every known candidate. It only proposes; nothing is applied.
 func SwitchTarget(role, weight string, current Candidate, usage *quota.Snapshot, eval quota.EvalOptions) (Candidate, bool) {
-	search := Candidates(role, weight)
-	for _, w := range []string{WeightLight, WeightStandard, WeightHeavy} {
-		search = append(search, Candidates(role, w)...)
+	return SwitchTargetWithTable(nil, role, weight, current, usage, eval)
+}
+
+// SwitchTargetWithTable is SwitchTarget using an optional custom candidate table.
+func SwitchTargetWithTable(t map[string]map[string][]Candidate, role, weight string, current Candidate, usage *quota.Snapshot, eval quota.EvalOptions) (Candidate, bool) {
+	search := candidatesFrom(t, role, weight)
+	for _, w := range canonicalWeights {
+		search = append(search, candidatesFrom(t, role, w)...)
 	}
-	search = append(search, allCandidates...)
+	search = append(search, allCandidatesFrom(t)...)
 
 	from := modelLine(current)
 	for _, c := range search {
@@ -406,7 +498,13 @@ func modelLine(c Candidate) string {
 
 // PoolFor returns the pool of a known table candidate matching agent and model, or "".
 func PoolFor(agent, model string) string {
-	for _, c := range allCandidates {
+	return PoolForWithTable(nil, agent, model)
+}
+
+// PoolForWithTable returns the pool of a candidate in t (or the built-in table when t is nil)
+// matching agent and model, or "".
+func PoolForWithTable(t map[string]map[string][]Candidate, agent, model string) string {
+	for _, c := range allCandidatesFrom(t) {
 		if strings.EqualFold(c.Agent, agent) && c.Model == model {
 			return c.Pool
 		}

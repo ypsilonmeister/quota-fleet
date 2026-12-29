@@ -150,3 +150,95 @@ func TestValidators(t *testing.T) {
 		t.Error("validators misbehave")
 	}
 }
+
+func TestCustomTableWideningSwitchTargetAndValidation(t *testing.T) {
+	customA := Candidate{Agent: "claude", Model: "claude-custom-1", Pool: "custom-claude"}
+	customB := Candidate{Agent: "codex", Model: "gpt-custom-1", Pool: "custom-codex"}
+	customTable := map[string]map[string][]Candidate{
+		RoleImplement: {
+			WeightStandard: {customA},
+			WeightHeavy:    {customB},
+		},
+	}
+	if err := ValidateTable(customTable); err != nil {
+		t.Fatalf("valid table rejected: %v", err)
+	}
+	if err := ValidateTable(nil); err == nil {
+		t.Fatal("expected empty table error")
+	}
+	if err := ValidateTable(map[string]map[string][]Candidate{"bad": {WeightStandard: {customA}}}); err == nil {
+		t.Fatal("expected unsupported role error")
+	}
+	if err := ValidateTable(map[string]map[string][]Candidate{RoleImplement: {"bad": {customA}}}); err == nil {
+		t.Fatal("expected unsupported weight error")
+	}
+	if err := ValidateTable(map[string]map[string][]Candidate{RoleImplement: {WeightStandard: {{Agent: "codex"}}}}); err == nil {
+		t.Fatal("expected incomplete candidate error")
+	}
+
+	s := snap(map[string]quota.PoolSnapshot{
+		"custom-claude": pool(50, 50),
+		"custom-codex":  pool(60, 60),
+	})
+	// fix falls back to implement row in custom table.
+	in := input(RoleFix, WeightStandard, s)
+	in.Table = customTable
+	got := Select(in)
+	if got.Candidate != customA {
+		t.Fatalf("custom fix fallback = %+v, want %+v", got.Candidate, customA)
+	}
+
+	// Widening searches customTable candidates (not built-in allCandidates).
+	in = input(RoleImplement, WeightStandard, s)
+	in.Table = customTable
+	in.Agent = "codex"
+	got = Select(in)
+	if got.Candidate != customB {
+		t.Fatalf("custom widening = %+v, want %+v", got.Candidate, customB)
+	}
+
+	// SwitchTargetWithTable uses customTable.
+	s.Pools["custom-claude"] = pool(0, 0)
+	alt, ok := SwitchTargetWithTable(customTable, RoleFix, WeightStandard, customA, s, quota.EvalOptions{Now: now, StaleAfter: 45 * time.Minute})
+	if !ok || alt != customB {
+		t.Fatalf("SwitchTargetWithTable = (%+v, %t), want (%+v, true)", alt, ok, customB)
+	}
+}
+
+func TestSelectApplyPace(t *testing.T) {
+	wReset := now.Add(72 * time.Hour)
+	sReset := now.Add(4 * time.Hour)
+	mkPool := func(pct int) quota.PoolSnapshot {
+		return quota.PoolSnapshot{
+			WeeklyRemainingPercent: pct,
+			WeeklyResetAt:          &wReset,
+			ShortRemainingPercent:  &pct,
+			ShortResetAt:           &sReset,
+			MeasuredAt:             now,
+		}
+	}
+	s := snap(map[string]quota.PoolSnapshot{
+		quota.PoolCodex:     mkPool(50),
+		quota.PoolAgyGemini: mkPool(90),
+		quota.PoolClaude:    mkPool(50),
+	})
+	in := input(RoleImplement, WeightStandard, s)
+	in.PaceLoad = map[string]int{quota.PoolCodex: 5, quota.PoolAgyGemini: 0, quota.PoolClaude: 5}
+
+	shadowOnly := Select(in)
+	if shadowOnly.Pool != quota.PoolCodex || shadowOnly.Shadow == nil || shadowOnly.Shadow.Pool != quota.PoolAgyGemini {
+		t.Fatalf("shadow-only = %+v (shadow=%+v)", shadowOnly.Candidate, shadowOnly.Shadow)
+	}
+
+	in.ApplyPace = true
+	applied := Select(in)
+	if applied.Pool != quota.PoolAgyGemini {
+		t.Fatalf("apply-pace selected = %+v, want agy-gemini", applied.Candidate)
+	}
+	if !strings.Contains(applied.Reason, "pace_applied") {
+		t.Fatalf("expected pace_applied in reason, got %s", applied.Reason)
+	}
+	if applied.PaceDiff == "" {
+		t.Fatalf("expected PaceDiff to record difference from table order")
+	}
+}
